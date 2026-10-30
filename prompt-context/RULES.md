@@ -4,12 +4,12 @@ Ce document définit les règles in-négociables que l'IA doit suivre lors de l'
 
 ## 1. Qualité du code Rust (Idiomatic Rust)
 - **Zéro `unwrap()` / `expect()` en production** : Interdit d'utiliser `.unwrap()` ou `.expect()` dans le code de la bibliothèque (`src/`). Utiliser systématiquement la propagation d'erreurs (`?`), des types `Result` / `Option` explicites, ou un pattern matching propre (`match` / `if let`). Les `unwrap()` sont tolérés uniquement dans les blocs de tests (`#[cfg(test)]`).
-- **Gestion des erreurs propre** : Utiliser des enums d'erreurs personnalisées (ex: via `thiserror` ou `anyhow` selon le cas d'usage défini dans l'architecture).
+- **Gestion des erreurs propre** : Utiliser une enum `Error` dédiée (`thiserror` autorisé). Pas d'`anyhow` : c'est une bibliothèque, l'appelant (Rust ou FFI) doit pouvoir distinguer chaque erreur.
 - **Gestion stricte de la mémoire** : Éviter les `.clone()` superflus. Préférer les emprunts (`&` et `&mut`) et respecter les règles du borrow checker de Rust. Si un `.clone()` est indispensable, justifier brièvement son utilité dans un commentaire.
 - **Documentation du code public** : Tout type, structure, énumération, trait ou fonction publique (`pub`) doit être documenté avec des commentaires de documentation Rust (`///`), incluant si pertinent une section `Examples`.
 
 ## 2. Qualité et Sécurité
-- **Pas de code mort (`dead_code`)** : Ne pas laisser de fonctions ou de variables non utilisées sans l'attribut explicite `#[allow(dead_code)]` et un commentaire explicatif.
+- **Pas de code mort (`dead_code`)** : Du code mort ne peut pas être couvert (objectif 100 %). Pas de `#[allow(dead_code)]` sans validation explicite de l'utilisateur.
 - **Clippy compliant** : Le code généré doit compiler sans aucun avertissement de `cargo clippy`.
 - **Typage fort** : Ne pas utiliser de types primitifs fourre-tout quand un type dédié ou un type-wrapper plus expressif peut garantir la sécurité au niveau de la compilation (ex: pattern *newtype*).
 
@@ -18,10 +18,16 @@ Ce document définit les règles in-négociables que l'IA doit suivre lors de l'
 - **Testabilité** : Écrire du code modulaire et découplé pour faciliter les tests unitaires et le *mutation testing* (`cargo-mutants`).
 
 ## 4. Workflow de Validation pour l'IA
-Avant de valider une tâche, l'IA doit s'assurer que les commandes suivantes passent avec succès :
-1. `cargo fmt --check` (Formatage correct)
+Cette liste est la référence unique des contrôles : les autres documents y renvoient.
+
+Avant de valider une tâche, l'IA doit s'assurer que les contrôles suivants passent avec succès :
+1. `cargo fmt --check` (Formatage correct ; en cas d'échec, lancer `cargo fmt`)
 2. `cargo clippy --all-targets -- -D warnings` (Aucun warning clippy)
 3. `cargo test` (Tous les tests passent)
+4. Couverture à 100 % selon `STRATEGIE_TESTS.md` §2
+5. Aucun mutant survivant non trié selon `STRATEGIE_TESTS.md` §3
+
+Les commandes exactes des contrôles 4 et 5 sont vérifiées puis inscrites ici en P10.
 
 ## 5. Style de communication de l'IA
 - Ne pas récrire l'intégralité d'un fichier s'il est grand : fournir uniquement les blocs modifiés ou les fonctions concernées avec un contexte clair, sauf demande explicite de réécriture complète.

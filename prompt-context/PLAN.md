@@ -8,7 +8,7 @@ Pour chaque sous-étape :
 
 1. Présenter l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat.
 2. N'effectuer que cette sous-étape.
-3. Exécuter les tests pertinents et présenter les résultats ainsi que le diff.
+3. Exécuter les tests pertinents et présenter les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8).
 4. Expliquer les choix en langage clair, les limites et les éventuels écarts.
 5. Attendre une réponse explicite de l'utilisateur (`VALIDÉ Pxx`) avant de démarrer l'étape suivante.
 
@@ -22,13 +22,15 @@ Si un critère échoue, la tâche reste ouverte. Il faut corriger ou revenir sur
 
 Travail limité à :
 
-- relever les arguments réellement transmis à `RRDs::create` et `RRDs::update` ;
+- relever tous les appels `RRDs::...` du dépôt et des scripts auxiliaires, pas seulement `create` et `update` ;
+- relever les arguments réellement transmis à `RRDs::create` et `RRDs::update` et leurs variantes ;
+- relever le traitement d'erreur associé : `RRDs::error()`, valeurs de retour, `eval`/`die`, journaux ;
 - relever les sources de données, types DS et définitions RRA fournis par les configurations prises en charge ;
 - identifier comment la valeur numérique, la valeur inconnue (`U`) et l'horodatage sont construits ;
 - consigner versions de RPi-Monitor, RRDtool et lecteur JavaScript utilisées dans le test de référence.
 
 **Livrable :** inventaire documenté, exemples de commandes équivalentes et liste des cas encore inconnus.  
-**Acceptation humaine :** l'utilisateur confirme que l'inventaire représente le périmètre visé.
+**Acceptation humaine :** l'utilisateur confirme que l'inventaire représente le périmètre visé et qu'aucune fonction appelée n'est oubliée.
 
 ### P01 — Décider ce que « natif » et « compatible » veulent dire
 
@@ -41,7 +43,8 @@ Décisions à valider :
 - types DS requis en première version ;
 - création sur disque uniquement ;
 - politique en cas de fichier existant ou corrompu ;
-- système cible : Linux/Raspberry Pi en priorité, ou multi-plateforme dès le départ.
+- système cible : Linux/Raspberry Pi en priorité, ou multi-plateforme dès le départ ;
+- architectures cibles (armhf, arm64, x86_64) : le format RRD reprend la disposition mémoire C native (taille de `long`, alignement, endianness), un fichier armhf n'a donc pas le même layout qu'un fichier arm64.
 
 **Recommandation :** choisir la compatibilité RRD standard et garder `rrdtool` seulement comme oracle de test. Si cette compatibilité est impérative, le format privé n'est pas une solution de remplacement.
 
@@ -53,7 +56,7 @@ Décisions à valider :
 
 Le prototype ne doit faire qu'une chose : écrire le squelette minimal d'un fichier RRD versionné, puis faire vérifier son acceptation par les outils consommateurs choisis. Il n'a pas encore besoin de réaliser des mises à jour correctes.
 
-Vérifications :
+Vérifications, faites sur chaque architecture cible retenue en P01 et pas seulement sur la machine de développement :
 
 - le fichier est reconnu par la version cible de `rrdtool` ;
 - les métadonnées peuvent être inspectées sans erreur ;
@@ -61,6 +64,20 @@ Vérifications :
 - la documentation du format et les dépendances à la version sont recensées.
 
 **Critère d'arrêt :** si cette preuve échoue, ne pas lancer l'implémentation du moteur complet. Expliquer le blocage, comparer les options et demander une décision humaine.
+
+### P03 — Prototype « go/no-go » de la liaison Perl ↔ Rust
+
+**But :** prouver que `rpimonitord` pourra appeler le crate, avant d'écrire le moteur.
+
+Le prototype ne fait qu'une chose : exposer une fonction Rust triviale (par exemple la version d'ABI) en ABI C, l'appeler depuis un programme C, puis depuis Perl, sur la cible réelle.
+
+Décisions à prendre sur preuves (options et critères : `INTEGRATION_PERL.md` §3) :
+
+- mécanisme de liaison Perl ;
+- bibliothèque Rust statique ou partagée.
+
+**Critère d'arrêt :** identique à P02.  
+**Acceptation humaine :** le module est chargé sur la cible réelle et le choix est consigné dans `decisions.md`.
 
 ## Jalon 1 — socle de développement
 
@@ -234,7 +251,7 @@ Tester sur Linux x86_64 et l'architecture ARM64/ARMv7 réellement visée, les pe
 
 Mesurer la création et la mise à jour dans un scénario représentatif. Ne faire aucune optimisation avant d'avoir des mesures reproductibles et des tests qui protègent la sémantique.
 
-## Jalon 7 — livraison
+## Jalon 7 — livraison du crate
 
 ### P70 — Finaliser documentation et API
 
@@ -250,37 +267,57 @@ Présenter : résumé du comportement supporté, rapport de compatibilité, rapp
 
 **Aucun remplacement en production ne doit être activé automatiquement.** Une expérimentation de migration doit être un changement distinct, explicite et réversible.
 
-## Structure de dépôt proposée
+## Jalon 8 — pont Perl
 
-```text
-rrd-rust/
-├── Cargo.toml
-├── Cargo.lock
-├── rust-toolchain.toml
-├── README.md
-├── CONTRIBUTING.md
-├── docs/
-│   ├── CONTRACT.md
-│   ├── FORMAT.md
-│   ├── DECISIONS.md
-│   └── TESTING.md
-├── src/
-│   ├── lib.rs
-│   ├── error.rs
-│   ├── spec.rs
-│   ├── validate.rs
-│   ├── format/
-│   ├── create.rs
-│   ├── update/
-│   └── io.rs
-├── tests/
-│   ├── api/
-│   ├── differential/
-│   └── fixtures/
-└── fuzz/
-```
+### P80 — Définir le contrat FFI
 
-Cette structure est indicative. La garder plus petite si les modules ne justifient pas encore de sous-répertoires. Ne pas générer à l'avance des modules vides.
+Proposer l'API C de `create` et `update` dans `include/rrrdb.h` : types simples, codes d'erreur, règles de propriété de la mémoire et version d'ABI. Aucun objet Rust (`String`, `Vec`…) n'est exposé et aucune panique ne traverse la frontière. Conception : `INTEGRATION_PERL.md` §2.
+
+**Acceptation humaine :** le contrat est simple, suffisant pour `create`/`update` et stable.
+
+### P81 — Implémenter la couche FFI Rust
+
+Implémenter les fonctions du contrat P80 au-dessus de l'API publique du crate, sans logique RRD propre.
+
+**Tests :** pointeurs nuls, chaînes invalides, arguments absents ou incohérents, tailles limites, codes de retour et messages, panique capturée (`INTEGRATION_PERL.md` §10, « Rust et FFI »).
+
+### P82 — Construire le module Perl `RPiMonitor::RRD::Rust`
+
+Construire le module Perl et sa liaison selon le mécanisme retenu en P03 (`INTEGRATION_PERL.md` §6.4).
+
+**Tests :** chargement depuis le chemin d'installation prévu, conversion des arguments, `create` puis `update`, propagation des erreurs à Perl, exécution sous l'utilisateur du service (`INTEGRATION_PERL.md` §10, « Perl/XS »).  
+**Acceptation humaine :** les scénarios du crate sont accessibles depuis Perl et la gestion d'erreur est validée.
+
+### P83 — Brancher `rpimonitord`
+
+Préparer le patch de `rpimonitord` : import du module, appels `create` et `update`, ajustement ciblé de la gestion d'erreur relevée en P00 (`INTEGRATION_PERL.md` §4). Rien de ce que liste §4.5 ne change dans cette étape.
+
+**Acceptation humaine :** patch limité et chaque modification justifiée.
+
+## Jalon 9 — installation et migration
+
+### P90 — Build et paquet reproductibles
+
+Construire le paquet pour une architecture cible et l'installer sur une machine propre (`INTEGRATION_PERL.md` §6 et §7).
+
+**Tests :** vérifications de `INTEGRATION_PERL.md` §6.5, dont l'absence de `rrdtool` et de `librrd` dans le chemin d'exécution.  
+**Acceptation humaine :** les fichiers vont aux bons emplacements ; aucun compilateur n'est requis au runtime en mode paquet.
+
+### P91 — Adapter `install.sh`
+
+Patch limité à la détection, l'installation et les précontrôles (`INTEGRATION_PERL.md` §8).
+
+**Acceptation humaine :** l'installation réussit sur une cible propre et échoue sans casser le service si un prérequis manque.
+
+### P92 — Migration pilote
+
+Exécuter RPi-Monitor avec le nouveau backend sur une cible réelle, puis exécuter la procédure de retour arrière (`INTEGRATION_PERL.md` §8.3).
+
+**Acceptation humaine :** les fichiers sont lus par l'interface web, le retour arrière a réussi et les critères de `INTEGRATION_PERL.md` §11 sont satisfaits.
+
+## Structure du dépôt
+
+La seule référence est `AGENTS.md` §1. Ne créer un sous-répertoire que lorsque les modules le justifient, et ne pas générer à l'avance des modules vides.
 
 ## Convention de commit
 

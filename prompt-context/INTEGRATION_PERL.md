@@ -1,6 +1,6 @@
-# Plan d’intégration du crate Rust dans RPi-Monitor
+# Intégration du crate Rust dans RPi-Monitor — conception
 
-> **Statut : plan uniquement.** Ce document décrit l’architecture cible, la compilation, les fichiers à livrer, l’installation et les modifications Perl envisagées. Il ne crée aucun code et ne modifie pas RPi-Monitor. Le développement ne commencera qu’après validation humaine des choix indiqués ci-dessous.
+> **Statut : référence de conception des étapes P03 et P80–P92 de `PLAN.md`.** Ce document décrit l’architecture cible, la compilation, les fichiers à livrer, l’installation et les modifications Perl envisagées. Les étapes, leur ordre et leur validation sont dans `PLAN.md`.
 
 ## 1. Objectif et périmètre
 
@@ -124,40 +124,25 @@ Toute modification supplémentaire devra faire l’objet d’une étape distinct
 
 ## 5. Structure de fichiers envisagée
 
-Une organisation possible du dépôt dédié :
+L’arborescence du dépôt est définie dans `AGENTS.md` §1 (référence unique). Seuls les sous-arbres propres à l’intégration sont détaillés ici (cas d’une liaison XS) :
 
 ```text
-rrd-rust/
-├── Cargo.toml
-├── Cargo.lock
-├── rust-toolchain.toml          # version de Rust choisie et épinglée
-├── src/
-│   ├── lib.rs                   # façade publique Rust et frontière FFI
-│   ├── api/                     # opérations create/update
-│   ├── format/                  # structure et compatibilité du format RRD
-│   └── storage/                 # lecture/écriture et gestion des erreurs
+rrrdb/
 ├── include/
-│   └── rpimonitor_rrd.h         # contrat C publié (généré ou vérifié)
-├── perl/
-│   ├── Makefile.PL              # construction de l’extension Perl
-│   ├── Rust.xs                  # pont XS → API C Rust
-│   ├── lib/
-│   │   └── RPiMonitor/RRD/Rust.pm
-│   └── t/
-│       ├── 00-load.t
-│       ├── 10-create.t
-│       ├── 20-update.t
-│       └── 30-errors.t
-├── tests/
-│   ├── fixtures/                # configurations et fichiers RRD de test
-│   └── integration/             # tests de compatibilité
-├── scripts/
-│   ├── build.sh                 # commandes de build reproductibles
-│   └── package.sh               # staging ou construction du paquet
-└── README.md
+│   └── rrrdb.h                  # contrat C publié (généré ou vérifié)
+└── perl/
+    ├── Makefile.PL              # construction de l’extension Perl
+    ├── Rust.xs                  # pont XS → API C Rust
+    ├── lib/
+    │   └── RPiMonitor/RRD/Rust.pm
+    └── t/
+        ├── 00-load.t
+        ├── 10-create.t
+        ├── 20-update.t
+        └── 30-errors.t
 ```
 
-Cette arborescence est indicative : les noms et la séparation des modules seront validés avant d’être figés. Il faut conserver `Cargo.lock` pour rendre les builds d’application reproductibles, épingler la version de Rust choisie et documenter les outils nécessaires.
+Ces sous-arbres sont indicatifs : les noms seront validés avant d’être figés. Il faut conserver `Cargo.lock` pour rendre les builds d’application reproductibles, épingler la version de Rust choisie et documenter les outils nécessaires.
 
 ## 6. Compilation : séquence prévue
 
@@ -193,18 +178,16 @@ Pour les premières validations, compiler nativement sur une machine cible de te
 Une fois le type de liaison validé, configurer `Cargo.toml` pour produire la bibliothèque destinée à la liaison C. Avec l’hypothèse statique, le livrable intermédiaire attendu est typiquement :
 
 ```text
-target/<cible>/release/librpimonitor_rrd.a
+target/<cible>/release/librrrdb.a
 ```
 
 La bibliothèque Rust devra être compilée en mode release avec le verrouillage des dépendances, par exemple à l’aide de `cargo build --release --locked --lib --target <cible>`. L’argument `--target` sera omis uniquement pour un build natif lorsque cela est approprié.
 
-Le crate doit fournir une interface C déclarée dans `include/rpimonitor_rrd.h`. Ce fichier doit correspondre exactement aux symboles exportés et aux types FFI. Si un générateur d’en-tête est utilisé, la génération et la vérification de l’en-tête feront partie des contrôles CI.
+Le crate doit fournir une interface C déclarée dans `include/rrrdb.h`. Ce fichier doit correspondre exactement aux symboles exportés et aux types FFI. Si un générateur d’en-tête est utilisé, la génération et la vérification de l’en-tête feront partie des contrôles CI.
 
-Commandes indicatives de contrôle Rust, à ajuster à la configuration réelle du workspace :
+Les contrôles Rust (format, lint, tests, couverture, mutation) sont ceux de `RULES.md` §4. La commande propre à l’intégration est la production de l’artefact :
 
 ```sh
-cargo test --locked
-cargo clippy --all-targets --all-features -- -D warnings
 cargo build --release --locked --lib --target <cible>
 ```
 
@@ -257,7 +240,7 @@ Il faut séparer les **sources**, les **artefacts de build** et les **fichiers r
 | `Cargo.toml` et `Cargo.lock` | Définition du crate et versions verrouillées des dépendances Rust. |
 | `rust-toolchain.toml` | Version de Rust retenue pour les builds reproductibles. |
 | Sources `src/**/*.rs` | Moteur RRD, validation, I/O et interface FFI. |
-| `include/rpimonitor_rrd.h` | Contrat entre Rust et le pont C/XS. |
+| `include/rrrdb.h` | Contrat entre Rust et le pont C/XS. |
 | `perl/Rust.xs` | Adaptateur entre les arguments Perl et les fonctions C. |
 | `perl/lib/RPiMonitor/RRD/Rust.pm` | Module Perl chargeable, façade visible par `rpimonitord`. |
 | `perl/Makefile.PL` | Construction de l’extension pour la configuration Perl présente. |
@@ -267,7 +250,7 @@ Il faut séparer les **sources**, les **artefacts de build** et les **fichiers r
 
 ### 7.2 Artefacts intermédiaires de build
 
-Avec le lien statique retenu, la sortie Rust `librpimonitor_rrd.a` est un artefact intermédiaire servant à lier l’extension XS. Elle est nécessaire au build, mais pas nécessairement à l’exécution si son contenu est intégré à l’extension.
+Avec le lien statique retenu, la sortie Rust `librrrdb.a` est un artefact intermédiaire servant à lier l’extension XS. Elle est nécessaire au build, mais pas nécessairement à l’exécution si son contenu est intégré à l’extension.
 
 Les fichiers intermédiaires C générés par `xsubpp`, les objets et le répertoire `target/` ne sont pas des livrables runtime. Ils ne doivent pas être copiés en bloc sur les systèmes des utilisateurs.
 
@@ -279,7 +262,7 @@ Le paquet destiné à l’installation devrait au minimum contenir :
 - l’extension Perl native compilée pour l’architecture et la version/configuration Perl supportées ;
 - les métadonnées de version et, si utile, un fichier de licence ou de notices.
 
-Dans l’hypothèse statique, `librpimonitor_rrd.a`, les sources Rust, Cargo, le compilateur et les en-têtes de développement ne sont pas requis pour exécuter RPi-Monitor.
+Dans l’hypothèse statique, `librrrdb.a`, les sources Rust, Cargo, le compilateur et les en-têtes de développement ne sont pas requis pour exécuter RPi-Monitor.
 
 Si le choix final est une `cdylib`, le paquet devra aussi contenir la bibliothèque Rust partagée et configurer son chemin de chargement de façon déterministe. Ce cas devra être documenté séparément, car il ajoute un fichier runtime et une dépendance de chargement.
 
@@ -315,23 +298,7 @@ Le script ne doit pas supprimer `rrdtool` ou ses bibliothèques dans cette étap
 
 ## 9. Étapes avec validation humaine obligatoire
 
-Aucune étape ne commence tant que l’utilisateur n’a pas validé les résultats de la précédente.
-
-| Étape | Livrable à examiner | Critère de validation humaine |
-|---|---|---|
-| 0. Audit du dépôt | Inventaire de tous les appels `RRDs::...`, de leurs arguments et de leur traitement d’erreur. | Le périmètre exact est approuvé ; aucune fonction appelée n’est oubliée. |
-| 1. Contrat FFI | Proposition d’API C, codes d’erreur, propriété mémoire et version d’ABI. | Le contrat est simple, suffisant pour `create`/`update` et stable. |
-| 2. Prototype de liaison | Crate minimal compilé puis appelé depuis un programme C et depuis Perl/XS. | Le module peut être chargé sur la cible réelle ; la stratégie statique/partagée est choisie sur des preuves. |
-| 3. Contrat de compatibilité RRD | Exemples de commandes, fichiers témoins et attentes de lecture. | La méthode de comparaison avec les outils/consommateurs existants est approuvée. |
-| 4. Validation des arguments | Tests dédiés aux options et valeurs que RPi-Monitor transmet. | Les cas acceptés et rejetés sont clairs ; aucune entrée invalide n’est acceptée silencieusement. |
-| 5. Création native | Implémentation de `create` et tests unitaires/intégration correspondants. | Les fichiers sont créés avec la structure attendue et peuvent être lus par le consommateur existant. |
-| 6. Mise à jour native | Implémentation de `update`, valeurs normales, temporelles et `U`. | Les résultats correspondent au contrat accepté, y compris les erreurs. |
-| 7. Pont Perl terminé | Module `.pm`, XS et tests Perl. | Les mêmes scénarios d’utilisation sont accessibles depuis Perl ; la gestion d’erreur est validée. |
-| 8. Installation reproductible | Build de paquet pour une architecture cible et tests sur une machine propre. | Les fichiers vont aux bons emplacements ; aucun compilateur n’est requis au runtime en mode paquet. |
-| 9. Adaptation de `install.sh` | Patch limité à l’installation, la détection et les précontrôles. | L’installation réussit sur une cible propre et échoue sans casser le service si un prérequis manque. |
-| 10. Migration pilote | Rapport de tests RPi-Monitor réel et procédure de retour arrière. | Les fichiers sont lus par l’interface web et le comportement est accepté avant de généraliser. |
-
-À chaque étape, présenter avant de continuer : le changement réalisé, les fichiers touchés, les commandes lancées, les résultats de tests, les limitations connues et les décisions demandées à l’utilisateur.
+Les étapes, leur ordre et leurs critères de validation humaine sont dans `PLAN.md` : P00 (audit), P03 (prototype de liaison), P80–P83 (pont Perl), P90–P92 (installation et migration).
 
 ## 10. Tests à prévoir pour l’intégration
 
@@ -385,4 +352,4 @@ Le changement applicatif Perl devrait rester réduit : chargement de `RPiMonitor
 
 La modification de `install.sh` viendra plus tard, quand le format du paquet, le chemin d’installation Perl et le mode de liaison auront été validés sur une vraie cible. Le plan privilégie des paquets précompilés pour les installations de production et conserve la compilation depuis les sources comme option de développement.
 
-Aucun changement n’est à appliquer maintenant : le premier jalon est l’audit du dépôt et la validation de cette architecture.
+Aucun changement n’est à appliquer maintenant : le premier jalon est P00, l’audit du dépôt.

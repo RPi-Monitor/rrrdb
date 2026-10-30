@@ -1,6 +1,5 @@
-# Plan de développement — crate Rust natif compatible avec RRDTool pour RPi-Monitor
+# Vue d'ensemble — crate Rust natif compatible avec RRDTool pour RPi-Monitor
 
-**Version du plan :** 1.0  
 **Langue :** français  
 **Approche :** incrémentale, test-first, avec validation humaine obligatoire à chaque étape
 
@@ -29,11 +28,13 @@ Si la compatibilité binaire native ne peut pas être démontrée lors du protot
 
 ## Documents du dossier
 
-- [`PLAN.md`](PLAN.md) — étapes ordonnées, tâches petites et critères d'acceptation.
+- [`PLAN.md`](PLAN.md) — seul plan : étapes ordonnées (crate, puis intégration Perl et installation) et critères d'acceptation.
 - [`STRATEGIE_TESTS.md`](STRATEGIE_TESTS.md) — définition opérationnelle des objectifs de couverture de code et de mutation à 100 %.
 - [`CONTRAT_COMPATIBILITE.md`](CONTRAT_COMPATIBILITE.md) — périmètre fonctionnel initial, comportement à caractériser et protocole de comparaison.
-- [`PLAN_INTEGRATION_RUST_PERL_RPI_MONITOR.md`](PLAN_INTEGRATION_RUST_PERL_RPI_MONITOR.md) — Stratégie de remplacement de librrd par notre crate 
-- [`RULES.md`](RULES.md) — Règle de codage à respecter 
+- [`INTEGRATION_PERL.md`](INTEGRATION_PERL.md) — conception du remplacement de `RRDs` par le crate dans RPi-Monitor (FFI, module Perl, build, `install.sh`).
+- [`RULES.md`](RULES.md) — règles de codage et contrôles de validation.
+- [`current-task.md`](current-task.md) — étape active et état d'avancement.
+- [`decisions.md`](decisions.md) — registre des décisions validées.
 
 ## Références de départ
 

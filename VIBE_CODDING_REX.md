@@ -98,3 +98,38 @@ Contenu du fichier copié partiellement
 
 Contenu du fichier copié
 
+## Mistral AI
+
+>  Il y a plusieurs plans. Je veux les fusionner et surtout, je veux que tu fasse une revue de chacun de ces fichiers. et que tu me dise comment les améliorer et pourquoi.
+  Limite tes modification à l'essential dans un premier temps et à la fin propose les améliorations qu'il serait bien de mettre en place (mais sans urgence).
+
+Acceptation des modifications proposées. Rapport de fin :
+
+<details>
+Améliorations possible
+
+1. Avant P03 : essayer d'abord FFI::Platypus + cdylib. Contrairement à XS, il n'y a pas de C à compiler, et le module ne dépend pas de la version de Perl.
+2. Avant P11 : prévoir dans l'API de pouvoir simuler des erreurs de lecture/écriture. Sans cela, ces chemins d'erreur ne peuvent pas atteindre 100 % de couverture.
+3. En P10 :
+   - faire vérifier les règles par le compilateur (missing_docs, unwrap_used, unsafe_code) plutôt que par la mémoire de l'IA ;
+   - créer un .gitignore et envoyer les rapports dans reports/ ;
+   - choisir entre nightly partout ou nightly seulement pour la couverture des branches.
+4. Avant le jalon 8 : fixer ce que couvre l'exigence de 100 %. Je recommande : tout le Rust, FFI compris ; côté Perl, des tests d'intégration sans seuil de couverture.
+5. Avant P81 : une règle unsafe, cantonné au module FFI, avec catch_unwind à la frontière.
+6. Une règle de langue : code, commentaires et commits en anglais ; prompt-context/ en français.
+7. RULES §5 : remplacer la consigne héritée des IA web par « diff minimal, ne pas reformater ce qui n'est pas touché ».
+8. Emplacement des livrables : préciser où vont ceux de P00, P01 et P12.
+9. Version de RPi-Monitor : figer le commit étudié, au lieu de liens vers main qui bouge.
+10. Licence : choisir celle du crate et fixer la règle d'usage du source rrdtool (GPLv2+).
+11. Mutations manuelles : les écrire comme des tests nommés plutôt que d'ouvrir une branche par mutation.
+12. Cosmétique : émojis, « Formattage », « in-négociables ».
+
+Ce qu'il te reste à faire
+
+- Relire le diff : git diff plus les deux fichier non suivi INTEGRATION_PERL.md.
+- Choisir dans la liste ci-dessus ce qui doit être fait, et quand.
+- Donner l'ordre de commit. Je propose trois commits :
+  a. fusion du plan (PLAN, INTEGRATION_PERL, README) ;
+  b. source unique des contrôles (RULES, AGENTS, STRATEGIE, CONTRAT) ;
+  c. initialisation de current-task et decisions.
+</details>

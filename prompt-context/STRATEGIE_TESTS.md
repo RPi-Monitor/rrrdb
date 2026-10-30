@@ -41,7 +41,7 @@ Portes de qualité :
 1. **Score de mutation de 100 % sur les mutants éligibles et non équivalents.** Aucun survivant accepté par défaut.
 2. **Zéro mutant survivant non trié.** Tout survivant doit être corrigé par un meilleur test, ou faire l'objet d'une analyse documentée et d'une décision humaine explicite.
 3. **Tous les mutants non viables et équivalents sont comptabilisés.** Une exclusion n'est pas un mutant tué : le rapport doit afficher la catégorie séparément.
-4. **Aucun `skip` silencieux.** Tout `#[mutants::skip]`, filtre de module ou exclusion liée au moteur de mutation nécessite une justification, un ticket et une approbation. Le but est de couvrir tous les modules de production éligibles, pas seulement d'obtenir un joli ratio.
+4. **Aucun `skip` silencieux.** Tout `#[mutants::skip]`, filtre de module ou exclusion liée au moteur de mutation nécessite une justification, une entrée dans `decisions.md` et une approbation. Le but est de couvrir tous les modules de production éligibles, pas seulement d'obtenir un joli ratio.
 5. **Mutations ciblées manuelles en plus de l'outil**, notamment pour les règles arithmétiques et temporelles critiques que les mutations automatiques ne représentent pas suffisamment.
 
 Pour éviter une interprétation trompeuse, publier à la fois le score (mutants tués / mutants éligibles non équivalents), le nombre total de mutants éligibles, le nombre non viables, les équivalents approuvés et la liste des survivants. Le pourcentage seul n'est pas suffisant.
@@ -106,13 +106,11 @@ Chaque mutation manuelle doit être appliquée séparément à une copie ou bran
 
 Au minimum, chaque pull request doit lancer :
 
-1. `cargo fmt --check` ;
-2. `cargo clippy --all-targets --all-features -- -D warnings` ;
-3. `cargo test --workspace --all-features` ;
-4. tests d'intégration et tests différentiels disponibles ;
-5. rapport de couverture avec seuil strict et vérification de lignes/régions/branches ;
-6. mutations dans le périmètre du changement, puis campagne complète avant release ;
-7. vérification que les fichiers de rapports et la liste des exclusions sont produits.
+1. les contrôles de `RULES.md` §4 ;
+2. tests d'intégration et tests différentiels disponibles ;
+3. rapport de couverture avec seuil strict et vérification de lignes/régions/branches ;
+4. mutations dans le périmètre du changement, puis campagne complète avant release ;
+5. vérification que les fichiers de rapports et la liste des exclusions sont produits.
 
 Les noms exacts des commandes et le support des branches doivent être validés avec la toolchain effectivement choisie en P10. Ne pas copier une commande non vérifiée dans un badge de CI en la considérant comme preuve.
 

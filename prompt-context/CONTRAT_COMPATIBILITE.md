@@ -82,6 +82,7 @@ Critères :
 - inspection par `rrdtool info` ou équivalent de la version de référence ;
 - résultats de lecture/inspection cohérents avec le comportement attendu ;
 - lecture avec la version cible de `javascriptrrd` ;
+- layout binaire de chaque architecture cible (taille de `long`, alignement, endianness) : le format RRD reprend la disposition mémoire C native ;
 - compatibilité vérifiée sur les fixtures et versions annoncées.
 
 ### Option B — format privé
