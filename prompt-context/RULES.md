@@ -7,6 +7,7 @@ Ce document définit les règles in-négociables que l'IA doit suivre lors de l'
 - **Gestion des erreurs propre** : Utiliser une enum `Error` dédiée (`thiserror` autorisé). Pas d'`anyhow` : c'est une bibliothèque, l'appelant (Rust ou FFI) doit pouvoir distinguer chaque erreur.
 - **Gestion stricte de la mémoire** : Éviter les `.clone()` superflus. Préférer les emprunts (`&` et `&mut`) et respecter les règles du borrow checker de Rust. Si un `.clone()` est indispensable, justifier brièvement son utilité dans un commentaire.
 - **Documentation du code public** : Tout type, structure, énumération, trait ou fonction publique (`pub`) doit être documenté avec des commentaires de documentation Rust (`///`), incluant si pertinent une section `Examples`.
+- **Langue du code et des documents utilisateur** : commentaires de code (`//`, `///`, `//!`), messages d'erreur et documents destinés aux utilisateurs finaux (`README.md`, `docs/`) rédigés en **anglais**. Seuls les documents de pilotage IA (`AGENTS.md`, `prompt-context/`) restent en français (voir `AGENTS.md` §3.5).
 
 ## 2. Qualité et Sécurité
 - **Pas de code mort (`dead_code`)** : Du code mort ne peut pas être couvert (objectif 100 %). Pas de `#[allow(dead_code)]` sans validation explicite de l'utilisateur.
@@ -27,7 +28,9 @@ Avant de valider une tâche, l'IA doit s'assurer que les contrôles suivants pas
 4. Couverture à 100 % selon `STRATEGIE_TESTS.md` §2
 5. Aucun mutant survivant non trié selon `STRATEGIE_TESTS.md` §3
 
-Les commandes exactes des contrôles 4 et 5 sont vérifiées puis inscrites ici en P10.
+Les commandes exactes des contrôles 4 et 5, vérifiées en P10 (toolchain 1.97.1), passent par un script unique qui génère aussi les pages HTML de visualisation :
+4. `./scripts/generate-reports.sh` — couverture : `cargo llvm-cov --all-targets --html --output-dir reports/coverage` (page `reports/coverage/html/index.html`) puis `cargo llvm-cov report --lcov --output-path reports/coverage/lcov.info` (cargo-llvm-cov 0.9.1 ; variante branches : `--branch`, peut nécessiter nightly — voir `STRATEGIE_TESTS.md` §2)
+5. `./scripts/generate-reports.sh` — mutation : `cargo mutants --output reports/mutation` puis `python3 scripts/render_reports_html.py` (page `reports/mutation/index.html`, cargo-mutants 27.1.0) ; page d'entrée de tous les rapports : `reports/index.html`
 
 ## 5. Workflow de commit
 - Aucun commit sans accord explicite préalable de l'utilisateur.

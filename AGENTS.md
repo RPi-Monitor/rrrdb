@@ -73,3 +73,7 @@ rrrdb/
 
 4. **Mise à jour du contexte après modification :**
    * À la fin de chaque étape validée (`VALIDÉ Pxx`), mettre à jour le fichier `prompt-context/current-task.md` (état « terminée », prochaine étape) et la livrer via le commit de clôture prévu par `PLAN.md` (règle de conduite, étape 4) et `RULES.md` §5.
+
+5. **Langue :**
+   * Interaction avec l'IA et documents de pilotage (`prompt-context/`, le présent fichier) : **français**.
+   * Commentaires de code, messages d'erreur et documents destinés aux utilisateurs finaux du crate (`README.md`, `docs/`) : **anglais**.
