@@ -1,7 +1,7 @@
 # Tâche courante
 
-- **Étape active :** P02 — Prototype « go/no-go » du format (`PLAN.md`)
+- **Étape active :** P03 — Prototype « go/no-go » de la liaison Perl ↔ Rust (`PLAN.md`)
 - **État :** non démarrée
-- **Dernière étape validée :** P01 — décisions consignées dans `decisions.md` (ADR-001 à ADR-007) : format RRD standard `0003`, GAUGE+DERIVE uniquement, Linux/RPi prioritaire, armhf/arm64/x86_64, politique fichier existant déléguée à l'appelant. Étape P23 ajoutée au plan pour l'extension future des types DS.
-- **En attente de l'utilisateur :** validation explicite de P02 avant démarrage
-- **Prochaine action :** présenter le périmètre du prototype P02 (écrire un squelette minimal de fichier RRD versionné, vérifié par `rrdtool` et `javascriptrrd` sur chaque architecture cible).
+- **Dernière étape validée :** P02 — squelette RRD `0003` en Rust natif (layout C avec padding d'alignement) reconnu par l'oracle `rrdtool` 1.7.2/1.11.0 sur amd64, arm64 et armhf (Docker/QEMU, code monté en volume). `run-tests.sh` affiche le rapport sur stdout, images env Docker buildées une seule fois. Contrat `javascriptrrd` (magic float offset 16, version 0003) asserté en tests ; validation end-to-end prévue en P51.
+- **En attente de l'utilisateur :** `DÉMARRE P03`
+- **Prochaine action :** présenter le périmètre du prototype P03 (fonction Rust triviale exposée en ABI C, appelée depuis C puis depuis Perl sur la cible réelle ; choix du mécanisme de liaison consigné dans `decisions.md`).
