@@ -1,7 +1,7 @@
 # Tâche courante
 
-- **Étape active :** P02 — Prototype « go/no-go » du format (`PLAN.md`)
-- **État :** non démarrée
-- **Dernière étape validée :** P01 — décisions consignées dans `decisions.md` (ADR-001 à ADR-007) : format RRD standard `0003`, GAUGE+DERIVE uniquement, Linux/RPi prioritaire, armhf/arm64/x86_64, politique fichier existant déléguée à l'appelant. Étape P23 ajoutée au plan pour l'extension future des types DS.
-- **En attente de l'utilisateur :** validation explicite de P02 avant démarrage
-- **Prochaine action :** présenter le périmètre du prototype P02 (écrire un squelette minimal de fichier RRD versionné, vérifié par `rrdtool` et `javascriptrrd` sur chaque architecture cible).
+- **Étape active :** P10 — Créer le crate minimal (`PLAN.md`)
+- **État :** P02 terminée et clôturée (`VALIDÉ P02` reçu) ; P10 en attente de `DÉMARRE P10`
+- **Dernière étape validée :** P02 — prototype « go/no-go » du format : squelette de fichier RRD `0003` en layout C natif, reconnu par `rrdtool` et `javascriptrrd` sur x86_64/arm64/armhf (commits P02).
+- **En attente de l'utilisateur :** `DÉMARRE P10`
+- **Prochaine action :** présenter le périmètre de P10 (`Cargo.toml`, `rust-toolchain.toml`, `src/lib.rs` + test de fumée, structure de tests, README technique, commandes `fmt`/`clippy`/`test`/couverture/mutation) avant tout travail.
