@@ -44,12 +44,13 @@ pub enum ConsolidationFunction {
 }
 
 impl ConsolidationFunction {
-    /// Name as stored in the RRD file (`cf_nam[20]`).
+    /// Name as stored in the RRD file (`cf_nam[20]`): rrdtool writes
+    /// `AVERAGE`/`MAX`/`MIN`/`LAST` (not `MAXIMUM`/`MINIMUM`).
     pub fn as_str(&self) -> &'static str {
         match self {
             ConsolidationFunction::Average => "AVERAGE",
-            ConsolidationFunction::Maximum => "MAXIMUM",
-            ConsolidationFunction::Minimum => "MINIMUM",
+            ConsolidationFunction::Maximum => "MAX",
+            ConsolidationFunction::Minimum => "MIN",
             ConsolidationFunction::Last => "LAST",
         }
     }
@@ -251,8 +252,8 @@ mod tests {
         assert_eq!(DsType::Gauge.as_str(), "GAUGE");
         assert_eq!(DsType::Derive.as_str(), "DERIVE");
         assert_eq!(ConsolidationFunction::Average.as_str(), "AVERAGE");
-        assert_eq!(ConsolidationFunction::Maximum.as_str(), "MAXIMUM");
-        assert_eq!(ConsolidationFunction::Minimum.as_str(), "MINIMUM");
+        assert_eq!(ConsolidationFunction::Maximum.as_str(), "MAX");
+        assert_eq!(ConsolidationFunction::Minimum.as_str(), "MIN");
         assert_eq!(ConsolidationFunction::Last.as_str(), "LAST");
     }
 
