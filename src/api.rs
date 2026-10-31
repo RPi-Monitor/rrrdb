@@ -252,6 +252,22 @@ impl CreateSpec {
         if self.step == 0 {
             return Err(Error::InvalidSpec("step must be > 0".into()));
         }
+        // The RRD format stores step/rows/pdp_cnt as native `unsigned long`
+        // and last_up as native `time_t` (ADR-007): on 32-bit targets, values
+        // above u32::MAX would not fit and must be rejected upfront.
+        if !crate::fits_ulong(self.step, crate::ULONG_SIZE) {
+            return Err(Error::InvalidSpec(format!(
+                "step ({}) exceeds the native unsigned long range",
+                self.step
+            )));
+        }
+        if let Timestamp::At(t) = self.start {
+            if !crate::fits_time_t(t, crate::TIME_T_SIZE) {
+                return Err(Error::InvalidSpec(format!(
+                    "start timestamp {t} exceeds the native time_t range"
+                )));
+            }
+        }
         if self.data_sources.is_empty() {
             return Err(Error::InvalidSpec(
                 "at least one data source is required".into(),
@@ -273,6 +289,18 @@ impl CreateSpec {
         }
         for rra in &self.archives {
             rra.validate()?;
+            if !crate::fits_ulong(rra.pdp_per_cdp, crate::ULONG_SIZE) {
+                return Err(Error::InvalidSpec(format!(
+                    "pdp_per_cdp ({}) exceeds the native unsigned long range",
+                    rra.pdp_per_cdp
+                )));
+            }
+            if !crate::fits_ulong(rra.rows, crate::ULONG_SIZE) {
+                return Err(Error::InvalidSpec(format!(
+                    "rows ({}) exceeds the native unsigned long range",
+                    rra.rows
+                )));
+            }
         }
         // Data size of each RRA (rows * ds_cnt * 8 bytes) and their total must
         // not overflow: the rrdtool oracle fails with "cannot allocate memory"
@@ -500,6 +528,18 @@ mod tests {
         spec.archives.push(rra());
         spec.archives[1].rows = u64::MAX / 8;
         assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn native_long_and_time_t_range_helpers_are_size_checked() {
+        // Exercised with explicit sizes so the 32-bit rule is tested on every host.
+        assert!(crate::fits_ulong(u64::MAX, 8));
+        assert!(crate::fits_ulong(u32::MAX as u64, 4));
+        assert!(!crate::fits_ulong(u32::MAX as u64 + 1, 4));
+        assert!(crate::fits_time_t(i64::MAX, 8));
+        assert!(crate::fits_time_t(i64::from(i32::MAX), 4));
+        assert!(!crate::fits_time_t(i64::from(i32::MAX) + 1, 4));
+        assert!(!crate::fits_time_t(i64::from(i32::MIN) - 1, 4));
     }
 
     #[test]

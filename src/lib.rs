@@ -45,8 +45,40 @@ const ULONG_ALIGN: usize = 8;
 const ULONG_ALIGN: usize = 4;
 
 /// On Linux, C `time_t` has the same size/alignment as `long`.
-const TIME_T_SIZE: usize = ULONG_SIZE;
+pub(crate) const TIME_T_SIZE: usize = ULONG_SIZE;
 const TIME_T_ALIGN: usize = ULONG_ALIGN;
+
+/// Encodes `v` as a little-endian native `unsigned long` of `size` bytes.
+/// Returns `None` if `v` does not fit in `size` bytes.
+fn encode_ulong(v: u64, size: usize) -> Option<Vec<u8>> {
+    match size {
+        8 => Some(v.to_le_bytes().to_vec()),
+        4 => u32::try_from(v).ok().map(|x| x.to_le_bytes().to_vec()),
+        _ => None,
+    }
+}
+
+/// Encodes `v` as a little-endian native `time_t` of `size` bytes (two's
+/// complement). Returns `None` if `v` does not fit in `size` bytes.
+fn encode_time_t(v: i64, size: usize) -> Option<Vec<u8>> {
+    match size {
+        8 => Some((v as u64).to_le_bytes().to_vec()),
+        4 => i32::try_from(v)
+            .ok()
+            .map(|x| (x as u32).to_le_bytes().to_vec()),
+        _ => None,
+    }
+}
+
+/// Returns true if `v` fits in a native `unsigned long` of `size` bytes.
+pub(crate) fn fits_ulong(v: u64, size: usize) -> bool {
+    encode_ulong(v, size).is_some()
+}
+
+/// Returns true if `v` fits in a native `time_t` of `size` bytes.
+pub(crate) fn fits_time_t(v: i64, size: usize) -> bool {
+    encode_time_t(v, size).is_some()
+}
 
 /// Alignment of a native C `double` on the target (8 on x86_64, arm64 and armhf EABI).
 const DOUBLE_ALIGN: usize = std::mem::align_of::<f64>();
@@ -94,14 +126,19 @@ impl<W: Write> AlignedWriter<W> {
     }
 
     /// Writes a native `unsigned long` (little-endian, native size/alignment).
+    ///
+    /// Fails with `InvalidInput` if `v` does not fit in a native `unsigned
+    /// long` on this target (e.g. > u32::MAX on 32-bit): silently truncating
+    /// would corrupt the file layout (ADR-007).
     fn write_ulong(&mut self, v: u64) -> io::Result<()> {
         self.pad_to(ULONG_ALIGN)?;
-        let bytes: &[u8] = match ULONG_SIZE {
-            8 => &v.to_le_bytes(),
-            4 => &(v as u32).to_le_bytes(),
-            _ => unreachable!("ULONG_SIZE is 4 or 8"),
-        };
-        self.write_bytes(bytes)
+        let bytes = encode_ulong(v, ULONG_SIZE).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"),
+            )
+        })?;
+        self.write_bytes(&bytes)
     }
 
     /// Writes a native `double` (little-endian, native alignment).
@@ -211,7 +248,16 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
 
     // --- live_head (version 0003: last_up + last_up_usec) ---
     w.pad_to(TIME_T_ALIGN)?;
-    w.write_bytes(&(spec.start as u64).to_le_bytes()[..TIME_T_SIZE])?; // last_up (time_t)
+    let last_up = encode_time_t(spec.start, TIME_T_SIZE).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "start timestamp {} does not fit in a {TIME_T_SIZE}-byte time_t",
+                spec.start
+            ),
+        )
+    })?;
+    w.write_bytes(&last_up)?; // last_up (time_t)
     w.write_ulong(0)?; // last_up_usec
 
     // --- pdp_prep[1] ---
@@ -306,5 +352,53 @@ mod tests {
         let mut w = AlignedWriter::new(&mut buf);
         let result = w.write_fixed_str(&"x".repeat(21), 20);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn encode_ulong_rejects_values_too_large_for_the_target_size() {
+        assert_eq!(encode_ulong(42, 8).unwrap(), 42u64.to_le_bytes().to_vec());
+        assert_eq!(
+            encode_ulong(u32::MAX as u64, 4).unwrap(),
+            u32::MAX.to_le_bytes().to_vec()
+        );
+        // 32-bit target: anything above u32::MAX must be rejected, not truncated.
+        assert!(encode_ulong(u32::MAX as u64 + 1, 4).is_none());
+        assert!(encode_ulong(u64::MAX, 4).is_none());
+        // Unsupported sizes are rejected too.
+        assert!(encode_ulong(0, 3).is_none());
+    }
+
+    #[test]
+    fn encode_time_t_rejects_values_too_large_for_the_target_size() {
+        assert_eq!(
+            encode_time_t(-1, 8).unwrap(),
+            (-1i64 as u64).to_le_bytes().to_vec()
+        );
+        assert_eq!(
+            encode_time_t(i64::from(i32::MIN), 4).unwrap(),
+            (i32::MIN as u32).to_le_bytes().to_vec()
+        );
+        assert!(encode_time_t(i64::from(i32::MAX) + 1, 4).is_none());
+        assert!(encode_time_t(i64::from(i32::MIN) - 1, 4).is_none());
+    }
+
+    #[test]
+    fn fits_helpers_match_the_requested_native_size() {
+        // Exercised with explicit sizes so the 32-bit rule is tested on every host.
+        assert!(fits_ulong(u64::MAX, 8));
+        assert!(fits_ulong(u32::MAX as u64, 4));
+        assert!(!fits_ulong(u32::MAX as u64 + 1, 4));
+        assert!(fits_time_t(i64::MAX, 8));
+        assert!(fits_time_t(i64::from(i32::MAX), 4));
+        assert!(!fits_time_t(i64::from(i32::MAX) + 1, 4));
+    }
+
+    #[test]
+    fn write_ulong_accepts_the_full_range_on_64_bit_targets() {
+        let mut buf = Vec::new();
+        let mut w = AlignedWriter::new(&mut buf);
+        w.write_ulong(u64::MAX).unwrap();
+        assert_eq!(buf.len(), ULONG_SIZE);
+        assert_eq!(&buf[..], &u64::MAX.to_le_bytes()[..ULONG_SIZE]);
     }
 }
