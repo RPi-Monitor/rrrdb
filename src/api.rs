@@ -30,6 +30,23 @@ impl DsType {
     }
 }
 
+impl std::str::FromStr for DsType {
+    type Err = Error;
+
+    /// Parses a DS type name as stored in the RRD file (`dst[20]`).
+    ///
+    /// V1 accepts only `GAUGE` and `DERIVE` (ADR-003); every other documented
+    /// type (COUNTER, ABSOLUTE, COMPUTE, DCOUNTER, DDERIVE) is rejected with
+    /// [`Error::UnsupportedDsType`] instead of being treated as `GAUGE`.
+    fn from_str(s: &str) -> Result<DsType, Error> {
+        match s {
+            "GAUGE" => Ok(DsType::Gauge),
+            "DERIVE" => Ok(DsType::Derive),
+            other => Err(Error::UnsupportedDsType(other.to_string())),
+        }
+    }
+}
+
 /// Consolidation function of an RRA (the four functions read by javascriptrrd).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsolidationFunction {
@@ -84,8 +101,17 @@ impl DataSourceSpec {
                 self.name.len()
             )));
         }
-        if self.name.contains('\0') {
-            return Err(Error::InvalidSpec("data source name contains NUL".into()));
+        // Character set observed on the rrdtool oracle: [a-zA-Z0-9_-] only
+        // (space, '.', ':', '/', '@', non-ASCII are rejected by rrdtool create).
+        if !self
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(Error::InvalidSpec(format!(
+                "data source name '{}' must use only [a-zA-Z0-9_-]",
+                self.name
+            )));
         }
         if self.heartbeat == 0 {
             return Err(Error::InvalidSpec(format!(
@@ -271,7 +297,31 @@ mod tests {
         assert!(ds(&too_long).validate().is_err());
         let max_len = "x".repeat(DS_NAME_MAX_LEN);
         assert!(ds(&max_len).validate().is_ok());
-        assert!(ds("a\0b").validate().is_err());
+    }
+
+    #[test]
+    fn ds_name_charset_is_restricted() {
+        // Accepted by the rrdtool oracle: [a-zA-Z0-9_-]
+        assert!(ds("a-b_c9").validate().is_ok());
+        // Rejected by the rrdtool oracle: space, '.', ':', '/', '@', non-ASCII, NUL
+        for bad in ["a b", "a.b", "a:b", "a/b", "a@b", "é", "a\0b"] {
+            assert!(ds(bad).validate().is_err(), "name {bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn ds_type_from_str_accepts_only_v1_types() {
+        assert_eq!("GAUGE".parse::<DsType>().unwrap(), DsType::Gauge);
+        assert_eq!("DERIVE".parse::<DsType>().unwrap(), DsType::Derive);
+        for unsupported in [
+            "COUNTER", "ABSOLUTE", "COMPUTE", "DCOUNTER", "DGERIVE", "gauge",
+        ] {
+            let err = unsupported.parse::<DsType>().unwrap_err();
+            assert!(
+                matches!(err, Error::UnsupportedDsType(_)),
+                "type {unsupported:?} must be rejected as unsupported"
+            );
+        }
     }
 
     #[test]
