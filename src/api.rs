@@ -1,0 +1,346 @@
+//! Typed public API of rrrdb (ADR-008): specifications for `create` and
+//! values for `update`.
+//!
+//! No RRDtool-style string parsing is exposed: every input is a Rust type.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use crate::error::Error;
+
+/// Maximum length in bytes of a data source name (`ds_nam[20]` minus the NUL terminator).
+pub const DS_NAME_MAX_LEN: usize = 19;
+
+/// Data source type supported in V1 (ADR-003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DsType {
+    /// Absolute value at each step (`GAUGE`).
+    Gauge,
+    /// Rate computed from a monotonically increasing counter (`DERIVE`).
+    Derive,
+}
+
+impl DsType {
+    /// Name as stored in the RRD file (`dst[20]`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DsType::Gauge => "GAUGE",
+            DsType::Derive => "DERIVE",
+        }
+    }
+}
+
+/// Consolidation function of an RRA (the four functions read by javascriptrrd).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsolidationFunction {
+    /// Average of the PDPs in the consolidation interval.
+    Average,
+    /// Maximum of the PDPs in the consolidation interval.
+    Maximum,
+    /// Minimum of the PDPs in the consolidation interval.
+    Minimum,
+    /// Last PDP of the consolidation interval.
+    Last,
+}
+
+impl ConsolidationFunction {
+    /// Name as stored in the RRD file (`cf_nam[20]`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ConsolidationFunction::Average => "AVERAGE",
+            ConsolidationFunction::Maximum => "MAXIMUM",
+            ConsolidationFunction::Minimum => "MINIMUM",
+            ConsolidationFunction::Last => "LAST",
+        }
+    }
+}
+
+/// Specification of one data source (DS).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataSourceSpec {
+    /// DS name (1..=19 bytes, no NUL).
+    pub name: String,
+    /// DS type.
+    pub ds_type: DsType,
+    /// Heartbeat in seconds: maximum delay between two updates before the
+    /// value becomes unknown.
+    pub heartbeat: u64,
+    /// Optional lower bound (`None` = unknown/unbounded).
+    pub min: Option<f64>,
+    /// Optional upper bound (`None` = unknown/unbounded).
+    pub max: Option<f64>,
+}
+
+impl DataSourceSpec {
+    /// Validates the invariants of a DS specification.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.name.is_empty() {
+            return Err(Error::InvalidSpec("data source name is empty".into()));
+        }
+        if self.name.len() > DS_NAME_MAX_LEN {
+            return Err(Error::InvalidSpec(format!(
+                "data source name too long ({} > {DS_NAME_MAX_LEN} bytes)",
+                self.name.len()
+            )));
+        }
+        if self.name.contains('\0') {
+            return Err(Error::InvalidSpec("data source name contains NUL".into()));
+        }
+        if self.heartbeat == 0 {
+            return Err(Error::InvalidSpec(format!(
+                "heartbeat must be > 0 for data source '{}'",
+                self.name
+            )));
+        }
+        for v in [self.min, self.max].into_iter().flatten() {
+            if v.is_nan() {
+                return Err(Error::InvalidSpec(format!(
+                    "bound of data source '{}' must not be NaN",
+                    self.name
+                )));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min, self.max) {
+            if min >= max {
+                return Err(Error::InvalidSpec(format!(
+                    "min ({min}) must be < max ({max}) for data source '{}'",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Specification of one round robin archive (RRA).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArchiveSpec {
+    /// Consolidation function.
+    pub cf: ConsolidationFunction,
+    /// Fraction of unknown PDPs allowed in a consolidated point, in [0, 1).
+    pub xff: f64,
+    /// Number of PDPs consolidated into one CDP (`steps`).
+    pub pdp_per_cdp: u64,
+    /// Number of rows kept in the ring buffer.
+    pub rows: u64,
+}
+
+impl ArchiveSpec {
+    /// Validates the invariants of an RRA specification.
+    pub fn validate(&self) -> Result<(), Error> {
+        if !(0.0..1.0).contains(&self.xff) {
+            return Err(Error::InvalidSpec(format!(
+                "xff must be in [0, 1), got {}",
+                self.xff
+            )));
+        }
+        if self.pdp_per_cdp == 0 {
+            return Err(Error::InvalidSpec("pdp_per_cdp must be > 0".into()));
+        }
+        if self.rows == 0 {
+            return Err(Error::InvalidSpec("rows must be > 0".into()));
+        }
+        Ok(())
+    }
+}
+
+/// A value submitted to `update`: either a known measurement or unknown (`U`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UpdateValue {
+    /// Known measurement.
+    Value(f64),
+    /// Unknown value (`U` in RRDtool terms): never silently treated as zero.
+    Unknown,
+}
+
+/// Timestamp of an operation: either the current time or an explicit one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timestamp {
+    /// Use the current time when the operation runs.
+    Now,
+    /// Explicit Unix timestamp (seconds).
+    At(i64),
+}
+
+/// Specification of a `create` operation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateSpec {
+    /// Target file path.
+    pub path: PathBuf,
+    /// Timestamp used to initialize the file (`last_up`).
+    pub start: Timestamp,
+    /// Base step in seconds (`pdp_step`).
+    pub step: u64,
+    /// Data sources (at least one, unique names).
+    pub data_sources: Vec<DataSourceSpec>,
+    /// Archives (at least one).
+    pub archives: Vec<ArchiveSpec>,
+    /// Explicit replacement policy: when `false`, creating over an existing
+    /// file fails with [`Error::FileExists`] (ADR-005).
+    pub overwrite: bool,
+}
+
+impl CreateSpec {
+    /// Validates the whole specification: base invariants plus every DS and RRA.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.step == 0 {
+            return Err(Error::InvalidSpec("step must be > 0".into()));
+        }
+        if self.data_sources.is_empty() {
+            return Err(Error::InvalidSpec(
+                "at least one data source is required".into(),
+            ));
+        }
+        if self.archives.is_empty() {
+            return Err(Error::InvalidSpec(
+                "at least one archive is required".into(),
+            ));
+        }
+        for ds in &self.data_sources {
+            ds.validate()?;
+        }
+        let mut names = HashSet::new();
+        for ds in &self.data_sources {
+            if !names.insert(ds.name.as_str()) {
+                return Err(Error::DuplicateDataSource(ds.name.clone()));
+            }
+        }
+        for rra in &self.archives {
+            rra.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ds(name: &str) -> DataSourceSpec {
+        DataSourceSpec {
+            name: name.into(),
+            ds_type: DsType::Gauge,
+            heartbeat: 600,
+            min: None,
+            max: None,
+        }
+    }
+
+    fn rra() -> ArchiveSpec {
+        ArchiveSpec {
+            cf: ConsolidationFunction::Average,
+            xff: 0.5,
+            pdp_per_cdp: 1,
+            rows: 10,
+        }
+    }
+
+    fn create_spec() -> CreateSpec {
+        CreateSpec {
+            path: PathBuf::from("/tmp/rrrdb_test.rrd"),
+            start: Timestamp::At(0),
+            step: 10,
+            data_sources: vec![ds("value")],
+            archives: vec![rra()],
+            overwrite: false,
+        }
+    }
+
+    #[test]
+    fn ds_type_and_cf_names_match_rrd_file_strings() {
+        assert_eq!(DsType::Gauge.as_str(), "GAUGE");
+        assert_eq!(DsType::Derive.as_str(), "DERIVE");
+        assert_eq!(ConsolidationFunction::Average.as_str(), "AVERAGE");
+        assert_eq!(ConsolidationFunction::Maximum.as_str(), "MAXIMUM");
+        assert_eq!(ConsolidationFunction::Minimum.as_str(), "MINIMUM");
+        assert_eq!(ConsolidationFunction::Last.as_str(), "LAST");
+    }
+
+    #[test]
+    fn valid_specs_pass_validation() {
+        assert!(ds("value").validate().is_ok());
+        assert!(rra().validate().is_ok());
+        assert!(create_spec().validate().is_ok());
+    }
+
+    #[test]
+    fn ds_name_must_be_non_empty_and_short_enough() {
+        assert!(ds("").validate().is_err());
+        let too_long = "x".repeat(DS_NAME_MAX_LEN + 1);
+        assert!(ds(&too_long).validate().is_err());
+        let max_len = "x".repeat(DS_NAME_MAX_LEN);
+        assert!(ds(&max_len).validate().is_ok());
+        assert!(ds("a\0b").validate().is_err());
+    }
+
+    #[test]
+    fn ds_heartbeat_must_be_positive() {
+        let mut spec = ds("value");
+        spec.heartbeat = 0;
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn ds_bounds_must_be_ordered_and_not_nan() {
+        let mut spec = ds("value");
+        spec.min = Some(f64::NAN);
+        assert!(spec.validate().is_err());
+        spec.min = Some(10.0);
+        spec.max = Some(5.0);
+        assert!(spec.validate().is_err());
+        spec.max = Some(10.0);
+        assert!(spec.validate().is_err());
+        spec.max = Some(20.0);
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn rra_xff_must_be_in_zero_one() {
+        let mut spec = rra();
+        spec.xff = -0.1;
+        assert!(spec.validate().is_err());
+        spec.xff = 1.0;
+        assert!(spec.validate().is_err());
+        spec.xff = 0.0;
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn rra_counts_must_be_positive() {
+        let mut spec = rra();
+        spec.pdp_per_cdp = 0;
+        assert!(spec.validate().is_err());
+        spec.pdp_per_cdp = 1;
+        spec.rows = 0;
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn create_spec_requires_step_ds_and_archives() {
+        let mut spec = create_spec();
+        spec.step = 0;
+        assert!(spec.validate().is_err());
+        spec.step = 10;
+        spec.data_sources.clear();
+        assert!(spec.validate().is_err());
+        spec.data_sources = vec![ds("value")];
+        spec.archives.clear();
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn create_spec_rejects_duplicate_ds_names() {
+        let mut spec = create_spec();
+        spec.data_sources.push(ds("value"));
+        let err = spec.validate().unwrap_err();
+        assert!(matches!(err, Error::DuplicateDataSource(_)));
+    }
+
+    #[test]
+    fn update_value_and_timestamp_are_plain_data() {
+        assert_eq!(UpdateValue::Value(1.5), UpdateValue::Value(1.5));
+        assert_ne!(UpdateValue::Value(1.5), UpdateValue::Unknown);
+        assert_eq!(Timestamp::Now, Timestamp::Now);
+        assert_eq!(Timestamp::At(42), Timestamp::At(42));
+    }
+}

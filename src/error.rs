@@ -1,0 +1,96 @@
+//! Public error type of the rrrdb crate.
+
+use std::fmt;
+
+/// Errors returned by the public API of rrrdb.
+///
+/// Validation errors and I/O errors are separate variants so that callers can
+/// distinguish a bad specification from a filesystem problem (ADR-005).
+#[derive(Debug)]
+pub enum Error {
+    /// A specification failed validation (details in the message).
+    InvalidSpec(String),
+    /// Two data sources share the same name.
+    DuplicateDataSource(String),
+    /// A data source type is not supported in V1 (ADR-003).
+    UnsupportedDsType(String),
+    /// The target file already exists and `overwrite` was not requested (ADR-005).
+    FileExists(String),
+    /// The file exists but is not a readable, valid RRD file.
+    CorruptFile(String),
+    /// Underlying I/O error.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidSpec(msg) => write!(f, "invalid specification: {msg}"),
+            Error::DuplicateDataSource(name) => write!(f, "duplicate data source name: {name}"),
+            Error::UnsupportedDsType(t) => write!(f, "unsupported data source type in V1: {t}"),
+            Error::FileExists(path) => write!(f, "file already exists: {path}"),
+            Error::CorruptFile(path) => write!(f, "corrupt RRD file: {path}"),
+            Error::Io(err) => write!(f, "I/O error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Error::Io(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn display_formats_each_variant() {
+        assert_eq!(
+            Error::InvalidSpec("bad".into()).to_string(),
+            "invalid specification: bad"
+        );
+        assert_eq!(
+            Error::DuplicateDataSource("ds".into()).to_string(),
+            "duplicate data source name: ds"
+        );
+        assert_eq!(
+            Error::UnsupportedDsType("COUNTER".into()).to_string(),
+            "unsupported data source type in V1: COUNTER"
+        );
+        assert_eq!(
+            Error::FileExists("/tmp/x.rrd".into()).to_string(),
+            "file already exists: /tmp/x.rrd"
+        );
+        assert_eq!(
+            Error::CorruptFile("/tmp/x.rrd".into()).to_string(),
+            "corrupt RRD file: /tmp/x.rrd"
+        );
+    }
+
+    #[test]
+    fn io_variant_displays_with_prefix() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        assert!(Error::Io(io_err).to_string().starts_with("I/O error: "));
+    }
+
+    #[test]
+    fn io_error_converts_and_chains() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        let err: Error = io_err.into();
+        assert!(matches!(err, Error::Io(_)));
+        assert!(err.source().is_some());
+        assert!(Error::InvalidSpec("x".into()).source().is_none());
+    }
+}

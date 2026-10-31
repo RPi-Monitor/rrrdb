@@ -5,6 +5,15 @@
 //!
 //! P02: minimal RRD file skeleton — header + 1 DS + 1 RRA, no update logic.
 
+pub mod api;
+pub mod error;
+
+pub use api::{
+    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
+    DS_NAME_MAX_LEN,
+};
+pub use error::Error;
+
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;

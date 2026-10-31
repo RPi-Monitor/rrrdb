@@ -151,9 +151,9 @@ def render_index_page(outcomes) -> str:
             f"<p class='meta'>generated on {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}"
             f" — {html.escape(rustc_version())}</p>",
             "<ul>",
-            f"<li><a href='{COVERAGE_HTML}'>Code coverage (HTML)</a> — {cov}"
+            f"<li><a href='../{COVERAGE_HTML}'>Code coverage (HTML)</a> — {cov}"
             " (<code>reports/coverage/lcov.info</code> for external tools)</li>",
-            f"<li><a href='{MUTATION_HTML}'>Mutation report (HTML)</a> — "
+            f"<li><a href='../{MUTATION_HTML}'>Mutation report (HTML)</a> — "
             f"{total} mutants: {caught} killed, {missed} missed, {unviable} unviable</li>",
             "</ul>",
             "</body></html>",
