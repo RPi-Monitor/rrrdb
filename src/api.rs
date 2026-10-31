@@ -12,6 +12,25 @@ use crate::error::Error;
 pub const DS_NAME_MAX_LEN: usize = 19;
 
 /// Data source type supported in V1 (ADR-003).
+///
+/// # Extension contract (P22)
+///
+/// The remaining documented RRDtool DS types are **not implemented in V1** and
+/// are rejected by [`FromStr`] with [`Error::UnsupportedDsType`] (never treated
+/// as `GAUGE`). Their documented PDP semantics (rrdcreate documentation):
+///
+/// | Type | PDP semantics |
+/// |---|---|
+/// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection |
+/// | `DCOUNTER` | same as `COUNTER`, wrap-around handled in double precision |
+/// | `ABSOLUTE` | rate = (v − v_prev) / Δt, no wrap-around detection |
+/// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative |
+/// | `COMPUTE` | RPN expression over the other DS of the same file |
+///
+/// Each future type must arrive with its own PDP semantics tests **and** a
+/// differential comparison against the rrdtool oracle before being accepted;
+/// adding a variant to this enum is the only API change allowed for an
+/// extension (no breaking change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsType {
     /// Absolute value at each step (`GAUGE`).
@@ -349,13 +368,26 @@ mod tests {
         assert_eq!("GAUGE".parse::<DsType>().unwrap(), DsType::Gauge);
         assert_eq!("DERIVE".parse::<DsType>().unwrap(), DsType::Derive);
         for unsupported in [
-            "COUNTER", "ABSOLUTE", "COMPUTE", "DCOUNTER", "DGERIVE", "gauge",
+            "COUNTER", "ABSOLUTE", "COMPUTE", "DCOUNTER", "DDERIVE", "gauge",
         ] {
             let err = unsupported.parse::<DsType>().unwrap_err();
             assert!(
                 matches!(err, Error::UnsupportedDsType(_)),
                 "type {unsupported:?} must be rejected as unsupported"
             );
+        }
+    }
+
+    #[test]
+    fn future_ds_types_are_explicitly_rejected_in_v1() {
+        // P22: every documented-but-not-implemented type gets a structured
+        // rejection, so it can never be silently treated as GAUGE (ADR-003).
+        for t in ["COUNTER", "DCOUNTER", "ABSOLUTE", "COMPUTE", "DDERIVE"] {
+            let err = t.parse::<DsType>().unwrap_err();
+            match err {
+                Error::UnsupportedDsType(name) => assert_eq!(name, t),
+                other => panic!("expected UnsupportedDsType for {t}, got {other:?}"),
+            }
         }
     }
 
