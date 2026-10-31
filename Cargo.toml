@@ -1,0 +1,8 @@
+[package]
+name = "rrrdb"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust implementation of the RRD create/update operations used by RPi-Monitor"
+license = "MIT"
+
+[dependencies]
