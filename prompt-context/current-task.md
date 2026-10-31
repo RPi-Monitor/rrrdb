@@ -1,7 +1,7 @@
 # Tâche courante
 
-- **Étape active :** P20 — Valider les spécifications DS (`PLAN.md`)
-- **État :** P12 terminée et clôturée (`VALIDÉ P12` reçu) ; P20 en attente de `DÉMARRE P20`
-- **Dernière étape validée :** P12 — corpus de fixtures rrdtool committé (`a35edd2`) : 6 cas déterministes (timestamps fixés, `cur_row` normalisé), manifeste + procédure de régénération, oracle RRDtool 1.11.0 ; correction `MAX`/`MIN` dans `cf_nam` (`13f5529`) ; 20 tests OK, fmt/clippy OK, rapports HTML OK (mutation 96,0 %, 4 survivants du prototype P02 à trier en P30+).
-- **En attente de l'utilisateur :** `DÉMARRE P20`
-- **Prochaine action :** présenter le périmètre de P20 (validation DS : noms, unicité, type autorisé, heartbeat, bornes min/max, rejets structurés) avant tout travail.
+- **Étape active :** P21 — Valider les spécifications RRA (`PLAN.md`)
+- **État :** P20 terminée et clôturée (`VALIDÉ P20` reçu) ; P21 en attente de `DÉMARRE P21`
+- **Dernière étape validée :** P20 — règles de validation DS dérivées de l'oracle rrdtool 1.11.0 et committées (`a269b54`) : nom 1..=19 cars `[a-zA-Z0-9_-]`, heartbeat > 0, min < max strict, bornes non NaN, `FromStr for DsType` rejetant les types hors V1 (`UnsupportedDsType`, ADR-003) ; 22 tests OK, fmt/clippy OK, couverture 100 % lignes sur `api.rs`, mutation 96,2 %.
+- **En attente de l'utilisateur :** `DÉMARRE P21`
+- **Prochaine action :** présenter le périmètre de P21 (validation RRA : fonction, `xff`, `steps`, `rows`, compatibilité avec le pas de base, tailles et débordements arithmétiques) avant tout travail.
