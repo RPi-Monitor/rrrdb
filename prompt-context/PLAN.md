@@ -133,6 +133,19 @@ Caractériser puis coder le parsing des valeurs envoyées par le chemin RPi-Moni
 
 **Tests :** une entrée et un résultat attendu par cas, incluant les erreurs.
 
+### P23 — Prévoir l'extension des types DS (COUNTER, ABSOLUTE, COMPUTE)
+
+**But :** poser les jalons pour supporter les types DS documentés mais absents des templates embarqués, sans les implémenter en V1.
+
+Travail limité à :
+
+- lister les types DS restants (COUNTER, ABSOLUTE, COMPUTE, DCOUNTER, DDERIVE) avec leur sémantique PDP documentée ;
+- définir le contrat d'extension : chaque nouveau type doit arriver avec ses tests de sémantique et sa comparaison différentielle avec l'oracle ;
+- réserver la place dans l'API (enum DS type) pour les accepter plus tard sans casser la compatibilité ;
+- rejeter explicitement ces types en V1 avec une erreur structurée dédiée.
+
+**Acceptation :** l'énumération des types est extensible sans rupture, et le rejet de COUNTER/ABSOLUTE/COMPUTE en V1 est testé.
+
 ## Jalon 3 — format et opération `create`
 
 ### P30 — Modéliser le format RRD en types Rust privés
