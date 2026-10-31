@@ -2,15 +2,14 @@
 
 Ce document est un plan d'exécution, pas une instruction de tout développer en une fois. Chaque ligne d'étape est une unité de travail qui doit pouvoir être lue, comprise, testée et acceptée avant de poursuivre.
 
-## Règle de conduite : une étape, une validation
+## Règle de conduite : une étape, deux validations (DÉMARRE / VALIDÉ)
 
 Pour chaque sous-étape :
 
-1. Présenter l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat.
-2. N'effectuer que cette sous-étape.
-3. Exécuter les tests pertinents et présenter les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8).
-4. Expliquer les choix en langage clair, les limites et les éventuels écarts.
-5. Attendre une réponse explicite de l'utilisateur (`VALIDÉ Pxx`) avant de démarrer l'étape suivante.
+1. **Présentation + DÉMARRE** : l'IA présente l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat, puis demande explicitement `DÉMARRE Pxx`. Aucun travail ne commence avant cette autorisation.
+2. **Développement** : après `DÉMARRE Pxx`, l'IA effectue la sous-étape. Avant chaque commit, elle explique ce qui a été fait et demande l'accord explicite de l'utilisateur. Les commits sont petits et atomiques (une unité logique par commit).
+3. **Tests + VALIDÉ** : l'IA exécute les tests pertinents, présente les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8), explique les choix en langage clair, les limites et les éventuels écarts, puis demande `VALIDÉ Pxx`.
+4. **Clôture** : uniquement après `VALIDÉ Pxx`, l'IA met à jour `current-task.md` (étape suivante, état) et consigne les décisions dans `decisions.md` si applicable. Aucune modification de `current-task.md` en dehors de la réception d'un `VALIDÉ Pxx`.
 
 Si un critère échoue, la tâche reste ouverte. Il faut corriger ou revenir sur la décision précédente plutôt que de passer à l'étape suivante. Un changement de conception exige une décision explicite et une mise à jour des documents.
 

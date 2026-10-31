@@ -1,7 +1,7 @@
 # Vue d'ensemble — crate Rust natif compatible avec RRDTool pour RPi-Monitor
 
 **Langue :** français  
-**Approche :** incrémentale, test-first, avec validation humaine obligatoire à chaque étape
+**Approche :** incrémentale, test-first, avec double validation humaine à chaque étape (`DÉMARRE Pxx` avant le travail, `VALIDÉ Pxx` après les tests) et accord préalable pour chaque commit
 
 ## Objectif
 

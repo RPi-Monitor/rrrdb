@@ -29,6 +29,11 @@ Avant de valider une tâche, l'IA doit s'assurer que les contrôles suivants pas
 
 Les commandes exactes des contrôles 4 et 5 sont vérifiées puis inscrites ici en P10.
 
-## 5. Style de communication de l'IA
+## 5. Workflow de commit
+- Aucun commit sans accord explicite préalable de l'utilisateur.
+- Avant chaque demande de commit, l'IA explique ce qui a été fait (fichiers, nature du changement).
+- Commits petits et atomiques : une unité logique par commit, jamais de commit fourre-tout.
+
+## 6. Style de communication de l'IA
 - Ne pas récrire l'intégralité d'un fichier s'il est grand : fournir uniquement les blocs modifiés ou les fonctions concernées avec un contexte clair, sauf demande explicite de réécriture complète.
 - Être explicite sur les choix d'architecture ou les dépendances tierces ajoutées dans `Cargo.toml`.
