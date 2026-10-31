@@ -1,2 +1,12 @@
 target/**
 reports/**
+tests/ffi/target/
+tests/ffi/lib/
+tests/ffi/perl/blib/
+tests/ffi/perl/Makefile
+tests/ffi/perl/Makefile.old
+tests/ffi/perl/MYMETA.*
+tests/ffi/perl/pm_to_blib
+tests/ffi/perl/Rust.c
+tests/ffi/perl/Rust.o
+tests/ffi/perl/Rust.bs

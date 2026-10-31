@@ -5,4 +5,8 @@ edition = "2021"
 description = "Native Rust implementation of the RRD create/update operations used by RPi-Monitor"
 license = "MIT"
 
+[lib]
+# rlib pour les tests Rust, staticlib + cdylib pour la liaison FFI (P03).
+crate-type = ["rlib", "staticlib", "cdylib"]
+
 [dependencies]

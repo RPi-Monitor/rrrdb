@@ -6,6 +6,8 @@
 //! P02 : squelette minimal d'un fichier RRD — header + 1 DS + 1 RRA, sans logique
 //! de mise à jour.
 
+pub mod ffi;
+
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
