@@ -14,7 +14,7 @@ pub use api::{
 };
 pub use error::Error;
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -216,8 +216,12 @@ impl Default for SkeletonSpec {
 /// `prep` structures and pointer, then data initialized to NaN (unknown).
 ///
 /// No update computation is performed (P02).
+///
+/// ADR-005: never truncates an existing file — fails with
+/// [`io::ErrorKind::AlreadyExists`] instead; replacement is an explicit
+/// decision of the caller (the `overwrite` option of [`crate::CreateSpec`]).
 pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
-    let file = File::create(path)?;
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut w = AlignedWriter::new(BufWriter::new(file));
 
     // --- stat_head ---
@@ -319,6 +323,7 @@ mod tests {
     fn skeleton_file_has_valid_magic_and_version() {
         let dir = std::env::temp_dir();
         let path = dir.join("rrrdb_p02_test_magic.rrd");
+        let _ = std::fs::remove_file(&path);
         let spec = SkeletonSpec::default();
         write_skeleton(&path, &spec).unwrap();
 
@@ -441,5 +446,17 @@ mod tests {
         w.write_ulong(u64::MAX).unwrap();
         assert_eq!(buf.len(), ULONG_SIZE);
         assert_eq!(&buf[..], &u64::MAX.to_le_bytes()[..ULONG_SIZE]);
+    }
+
+    #[test]
+    fn write_skeleton_refuses_to_overwrite_an_existing_file() {
+        // ADR-005: an existing file must fail with AlreadyExists and its
+        // content must be left untouched.
+        let path = std::env::temp_dir().join("rrrdb_p02_test_no_overwrite.rrd");
+        std::fs::write(&path, b"sentinel").unwrap();
+        let err = write_skeleton(&path, &SkeletonSpec::default()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"sentinel");
+        std::fs::remove_file(&path).unwrap();
     }
 }

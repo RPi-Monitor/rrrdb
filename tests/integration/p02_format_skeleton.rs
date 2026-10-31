@@ -13,6 +13,8 @@ fn temp_rrd(name: &str) -> PathBuf {
 #[test]
 fn skeleton_is_recognized_by_rrdtool_info() {
     let path = temp_rrd("rrrdb_p02_integration.rrd");
+    // write_skeleton never overwrites (ADR-005): clean up any leftover first.
+    let _ = std::fs::remove_file(&path);
     let spec = rrrdb::SkeletonSpec::default();
     rrrdb::write_skeleton(&path, &spec).unwrap();
 
