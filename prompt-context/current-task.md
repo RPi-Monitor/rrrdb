@@ -1,7 +1,7 @@
 # Tâche courante
 
-- **Étape active :** P10 — Créer le crate minimal (`PLAN.md`)
-- **État :** livrée, en attente de validation — `VALIDÉ P10` annulé par l'utilisateur (les commits du code P10 doivent passer d'abord)
-- **Dernière étape validée :** P02 — prototype « go/no-go » du format : squelette de fichier RRD `0003` en layout C natif, reconnu par `rrdtool` et `javascriptrrd` sur x86_64/arm64/armhf (commits P02).
-- **En attente de l'utilisateur :** accord pour les commits du code P10 (proposition ci-dessous), puis `VALIDÉ P10`
-- **Prochaine action :** commiter les modifications P10 en commits atomiques, clôturer P10, puis présenter P11 (API publique typée : `CreateSpec`, `DataSourceSpec`, `ArchiveSpec`, `UpdateValue`, `Timestamp`, `Error`).
+- **Étape active :** P11 — Définir les types publics et les erreurs (`PLAN.md`)
+- **État :** P10 terminée et clôturée (`VALIDÉ P10` reçu) ; P11 en attente de `DÉMARRE P11`
+- **Dernière étape validée :** P10 — crate minimal commité en 4 commits atomiques : toolchain épinglée 1.97.1 + test de fumée (`19c215c`), rapports HTML couverture/mutation via `scripts/generate-reports.sh` (`d0c45d2`), commandes vérifiées + règle de langue dans les docs de pilotage (`45279dd`), commentaires anglais (`9df32d2`). Contrôles : fmt/clippy/test OK ; rapports HTML générés (mutation 95,1 %, 4 survivants du prototype P02 à trier en P30+).
+- **En attente de l'utilisateur :** `DÉMARRE P11`
+- **Prochaine action :** présenter le périmètre de P11 (API publique typée : `CreateSpec`, `DataSourceSpec`, `ArchiveSpec`, `UpdateValue`, `Timestamp`, énumération `Error`) avant tout travail.
