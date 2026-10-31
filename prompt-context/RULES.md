@@ -29,7 +29,7 @@ Avant de valider une tâche, l'IA doit s'assurer que les contrôles suivants pas
 5. Aucun mutant survivant non trié selon `STRATEGIE_TESTS.md` §3
 
 Les commandes exactes des contrôles 4 et 5, vérifiées en P10 (toolchain 1.97.1), passent par un script unique qui génère aussi les pages HTML de visualisation :
-4. `./scripts/generate-reports.sh` — couverture : `cargo llvm-cov --all-targets --html --output-dir reports/coverage` (page `reports/coverage/html/index.html`) puis `cargo llvm-cov report --lcov --output-path reports/coverage/lcov.info` (cargo-llvm-cov 0.9.1 ; variante branches : `--branch`, peut nécessiter nightly — voir `STRATEGIE_TESTS.md` §2)
+4. `./scripts/generate-reports.sh` — couverture **combinée multi-largeurs** (ADR-013) : run hôte `cargo +nightly llvm-cov --branch --all-targets --html --output-dir reports/coverage/html` (page `reports/coverage/html/index.html`) puis `report --branch --lcov` → `reports/coverage/lcov.x86_64.info` ; run proxy 32 bits `cargo +nightly llvm-cov --branch --all-targets --target i686-unknown-linux-gnu --lcov` → `reports/coverage/lcov.i686.info` ; merge (max par ligne/branche, `scripts/merge-lcov.awk`) → `reports/coverage/lcov.info`, **métrique de référence** à 100 % lignes/régions/branches sans exclusion (cargo-llvm-cov 0.9.1 ; branches mesurées sur nightly — voir `STRATEGIE_TESTS.md` §2)
 5. `./scripts/generate-reports.sh` — mutation : `cargo mutants --output reports/mutation` puis `python3 scripts/render_reports_html.py` (page `reports/mutation/index.html`, cargo-mutants 27.1.0) ; page d'entrée de tous les rapports : `reports/index.html`
 
 ## 5. Workflow de commit

@@ -23,6 +23,8 @@ Pour le code de production écrit pour le crate :
 
 Outil de départ recommandé : [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov). La documentation précise que la couverture de branches est une fonctionnalité optionnelle/instable et peut demander Nightly : il faut donc figer et vérifier la toolchain au début du projet. Les rapports doivent indiquer la version de Rust, LLVM et `cargo-llvm-cov`.
 
+**Métrique de référence (ADR-013) : couverture combinée multi-largeurs.** Le rapport chiffré de référence est le lcov combiné (max par ligne/branche) des runs x86_64 et 32 bits — proxy i686 en local, armhf via docker en CI (P62) — produit par `./scripts/generate-reports.sh` (`reports/coverage/lcov.info`). Les chemins 32 bits y sont réellement exécutés : le seuil de 100 % est atteint **sans aucune exclusion** (ADR-009, qui excluait ces chemins du seul rapport x86_64, est remplacé). La couverture de branches est mesurée sur nightly avec `--branch`.
+
 Ne pas traiter les tests eux-mêmes, les fixtures, le code généré ou les benchmarks comme code métier à couvrir. Ces catégories peuvent être exclues de la métrique de production selon des règles clairement écrites. Ne pas marquer une fonction comme exclue simplement parce qu'elle est difficile à tester.
 
 ## 3. Définition stricte du 100 % en mutation

@@ -814,11 +814,9 @@ pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<
     let pdp_prep_off = pos;
     pos = pos.checked_add(ds_cnt.checked_mul(PdpPrep::ENCODED_LEN as u64)?)?;
     let cdp_prep_off = pos;
-    pos = pos.checked_add(
-        ds_cnt
-            .checked_mul(rra_cnt)?
-            .checked_mul(CdpPrep::ENCODED_LEN as u64)?,
-    )?;
+    let cdp_cnt = ds_cnt.checked_mul(rra_cnt)?;
+    let cdp_bytes = cdp_cnt.checked_mul(CdpPrep::ENCODED_LEN as u64)?;
+    pos = pos.checked_add(cdp_bytes)?;
     let rra_ptr_off = align_up_u64(pos, RraPtr::ALIGN as u64)?;
     pos = rra_ptr_off.checked_add(rra_cnt.checked_mul(RraPtr::ENCODED_LEN as u64)?)?;
     let data_off = align_up_u64(pos, DOUBLE_ALIGN as u64)?;
@@ -1369,6 +1367,19 @@ mod tests {
         assert!(compute_layout(1, u64::MAX, &[10]).is_none());
         assert!(compute_layout(1, 1, &[u64::MAX]).is_none());
         assert!(compute_layout(u64::MAX, u64::MAX, &[]).is_none());
+    }
+
+    #[test]
+    fn layout_rejects_ds_rra_product_overflow() {
+        // ds_cnt * rra_cnt overflows u64 even though each section size fits:
+        // 2^32 * 120 < u64::MAX but 2^32 * 2^32 == 2^64 overflows.
+        assert!(compute_layout(1 << 32, 1 << 32, &[]).is_none());
+        // ds_cnt * rra_cnt fits u64 but * CdpPrep::ENCODED_LEN (80) overflows.
+        let ds = 1u64 << 32;
+        let rra = u64::MAX / 80 / ds + 1;
+        assert!(compute_layout(ds, rra, &[]).is_none());
+        // A moderate product fits on every target (also in a 32-bit usize).
+        assert!(compute_layout(1000, 1000, &[]).is_some());
     }
 
     #[test]

@@ -462,6 +462,14 @@ mod tests {
     }
 
     #[test]
+    fn create_spec_accepts_timestamp_now() {
+        // Covers the `Timestamp::Now` branch of the start validation.
+        let mut spec = create_spec();
+        spec.start = Timestamp::Now;
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
     fn create_spec_requires_step_ds_and_archives() {
         let mut spec = create_spec();
         spec.step = 0;
@@ -550,6 +558,22 @@ mod tests {
     fn rows_above_the_native_ulong_range_are_rejected_on_32_bit() {
         let mut spec = create_spec();
         spec.archives[0].rows = u64::from(u32::MAX) + 1;
+        assert!(spec.validate().is_err());
+    }
+
+    // 32-bit-only paths (ADR-009): step/start/pdp_per_cdp above the native
+    // range are rejected; covered by the i686/armhf coverage runs (P62).
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn step_start_and_pdp_per_cdp_above_the_native_range_are_rejected_on_32_bit() {
+        let mut spec = create_spec();
+        spec.step = u64::from(u32::MAX) + 1;
+        assert!(spec.validate().is_err());
+        spec.step = 10;
+        spec.start = Timestamp::At(i64::from(i32::MAX) + 1);
+        assert!(spec.validate().is_err());
+        spec.start = Timestamp::At(0);
+        spec.archives[0].pdp_per_cdp = u64::from(u32::MAX) + 1;
         assert!(spec.validate().is_err());
     }
 
