@@ -34,6 +34,8 @@ pub use format::{FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use format::{
     AlignedWriter, CdpPrep, DsDef, FixedStr, LiveHead, PdpPrep, RraDef, RraPtr, RrdFile, StatHead,
@@ -145,6 +147,159 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
     format::compute_layout(1, 1, &[row_cnt]).map(|l| l.total_len)
 }
 
+/// Creates a new RRD file (version `0003`) from a specification (P32).
+///
+/// The spec is validated first; the file image is then built entirely in
+/// memory and written **atomically**: a temporary file is created in the
+/// target directory, fully written, then renamed over the target. A failure
+/// at any point never leaves a partial file at `spec.path` nor a leftover
+/// temporary file (the temp file is removed on error).
+///
+/// ADR-005: if the target already exists and `spec.overwrite` is `false`,
+/// fails with [`Error::FileExists`] and leaves the existing file untouched.
+pub fn create(spec: &CreateSpec) -> Result<(), Error> {
+    spec.validate()?;
+
+    let last_up = match spec.start {
+        // A system clock before the Unix epoch is not an error here: fall
+        // back to 0 (the write path re-checks the native time_t range).
+        Timestamp::Now => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64),
+        Timestamp::At(t) => t,
+    };
+    let image = build_image(spec, last_up)?;
+
+    if !spec.overwrite && spec.path.exists() {
+        return Err(Error::FileExists(spec.path.display().to_string()));
+    }
+    write_image_atomic(&spec.path, &image.rrd_file())
+}
+
+/// Owned RRD file image built from a `CreateSpec`.
+#[derive(Debug)]
+struct FileImage {
+    head: StatHead,
+    ds_defs: Vec<DsDef>,
+    rra_defs: Vec<RraDef>,
+    live: LiveHead,
+    pdp_preps: Vec<PdpPrep>,
+    cdp_preps: Vec<CdpPrep>,
+    rra_ptrs: Vec<RraPtr>,
+    rows: Vec<u64>,
+}
+
+impl FileImage {
+    /// Borrowed view of this image, as expected by [`RrdFile::write_to`].
+    fn rrd_file(&self) -> RrdFile<'_> {
+        RrdFile {
+            head: self.head.clone(),
+            ds_defs: &self.ds_defs,
+            rra_defs: &self.rra_defs,
+            live: self.live.clone(),
+            pdp_preps: &self.pdp_preps,
+            cdp_preps: &self.cdp_preps,
+            rra_ptrs: &self.rra_ptrs,
+            rows: &self.rows,
+        }
+    }
+}
+
+/// Builds the file image for a spec. The layout is checked **before**
+/// allocating the prep vectors, so an overflowing spec fails cheaply.
+fn build_image(spec: &CreateSpec, last_up: i64) -> Result<FileImage, Error> {
+    let ds_cnt = spec.data_sources.len();
+    let rra_cnt = spec.archives.len();
+    let rows: Vec<u64> = spec.archives.iter().map(|r| r.rows).collect();
+    if format::compute_layout(ds_cnt as u64, rra_cnt as u64, &rows).is_none() {
+        return Err(Error::InvalidSpec(
+            "file layout overflows the target address space".into(),
+        ));
+    }
+
+    let mut ds_defs = Vec::with_capacity(ds_cnt);
+    for ds in &spec.data_sources {
+        // `None` bounds are stored as the oracle's NaN pattern (`U`).
+        let def = DsDef::new(
+            &ds.name,
+            ds.ds_type.as_str(),
+            ds.heartbeat,
+            ds.min.unwrap_or(NAN_UNKNOWN),
+            ds.max.unwrap_or(NAN_UNKNOWN),
+        )
+        .map_err(|e| Error::InvalidSpec(e.to_string()))?;
+        ds_defs.push(def);
+    }
+    let mut rra_defs = Vec::with_capacity(rra_cnt);
+    for rra in &spec.archives {
+        rra_defs.push(RraDef {
+            cf: cf_fixed(rra.cf),
+            row_cnt: rra.rows,
+            pdp_cnt: rra.pdp_per_cdp,
+            xff: rra.xff,
+        });
+    }
+    // Safe without checked_mul: compute_layout above proved ds_cnt*rra_cnt
+    // (and its byte size) fits in usize on this target.
+    let cdp_cnt = ds_cnt * rra_cnt;
+    Ok(FileImage {
+        head: StatHead {
+            ds_cnt: ds_cnt as u64,
+            rra_cnt: rra_cnt as u64,
+            pdp_step: spec.step,
+        },
+        ds_defs,
+        rra_defs,
+        live: LiveHead {
+            last_up,
+            last_up_usec: 0,
+        },
+        pdp_preps: vec![PdpPrep::unknown(); ds_cnt],
+        cdp_preps: vec![CdpPrep::unknown(); cdp_cnt],
+        rra_ptrs: vec![RraPtr { cur_row: 0 }; rra_cnt],
+        rows,
+    })
+}
+
+/// Builds the fixed-size CF field. CF names are compile-time constants
+/// shorter than `CF_NAM_LEN`, so this cannot fail.
+fn cf_fixed(cf: ConsolidationFunction) -> FixedStr<{ format::CF_NAM_LEN }> {
+    let s = cf.as_str().as_bytes();
+    let mut b = [0u8; format::CF_NAM_LEN];
+    b[..s.len()].copy_from_slice(s);
+    FixedStr::from_bytes(b)
+}
+
+/// Writes a file image atomically: temp file in the same directory (same
+/// filesystem, so `rename` is atomic), then rename over `path`. On any
+/// error the temp file is removed — no partial file, no temp leak.
+fn write_image_atomic(path: &Path, image: &RrdFile<'_>) -> Result<(), Error> {
+    let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::InvalidSpec(format!("invalid target path: {}", path.display())))?;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        ".{file_name}.rrrdb-tmp-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> Result<(), Error> {
+        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut w = AlignedWriter::new(BufWriter::new(file));
+        image.write_to(&mut w)?;
+        w.into_inner().flush()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // Best-effort cleanup: never leak the temporary file.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +388,241 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         // No partial file must be left behind.
         assert!(!path.exists());
+    }
+
+    fn minimal_spec(path: &Path) -> CreateSpec {
+        CreateSpec {
+            path: path.to_path_buf(),
+            start: Timestamp::At(0),
+            step: 10,
+            data_sources: vec![DataSourceSpec {
+                name: "value".into(),
+                ds_type: DsType::Gauge,
+                heartbeat: 600,
+                min: None,
+                max: None,
+            }],
+            archives: vec![ArchiveSpec {
+                cf: ConsolidationFunction::Average,
+                xff: 0.5,
+                pdp_per_cdp: 1,
+                rows: 10,
+            }],
+            overwrite: false,
+        }
+    }
+
+    /// Unique temporary directory for one test; removed by the caller.
+    fn test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rrrdb_p32_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn read_last_up(path: &Path, rows: u64) -> i64 {
+        let bytes = std::fs::read(path).unwrap();
+        let layout = format::compute_layout(1, 1, &[rows]).unwrap();
+        let mut r = format::AlignedReader::new(&bytes);
+        // Skip to the absolute live_head offset (pad_to only aligns).
+        let _ = r.read_bytes(layout.live_head_off).unwrap();
+        format::LiveHead::read_from(&mut r).unwrap().last_up
+    }
+
+    #[test]
+    fn create_minimal_writes_file_with_expected_layout_and_no_temp_leak() {
+        let dir = test_dir("ok");
+        let path = dir.join("min.rrd");
+        create(&minimal_spec(&path)).unwrap();
+
+        let meta = std::fs::metadata(&path).unwrap();
+        let layout = format::compute_layout(1, 1, &[10]).unwrap();
+        assert_eq!(meta.len() as usize, layout.total_len);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"RRD\0");
+        assert_eq!(&bytes[4..9], b"0003\0");
+        assert_eq!(read_last_up(&path, 10), 0);
+        // The directory holds exactly the target file: no temp file left.
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].as_ref().unwrap().file_name(), "min.rrd");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_rejects_invalid_spec_without_creating_file() {
+        let dir = test_dir("invalid");
+        let path = dir.join("x.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.step = 0;
+        let err = create(&spec).unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)));
+        assert!(!path.exists());
+        // No temp file either.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_rejects_overflowing_layout_without_creating_file() {
+        let dir = test_dir("overflow");
+        let path = dir.join("x.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.archives[0].rows = u64::MAX;
+        let err = create(&spec).unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_refuses_existing_file_without_overwrite() {
+        // ADR-005: FileExists, existing content untouched.
+        let dir = test_dir("exists");
+        let path = dir.join("x.rrd");
+        std::fs::write(&path, b"sentinel").unwrap();
+        let err = create(&minimal_spec(&path)).unwrap_err();
+        assert!(matches!(err, Error::FileExists(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"sentinel");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_overwrite_replaces_existing_file() {
+        let dir = test_dir("overwrite");
+        let path = dir.join("x.rrd");
+        std::fs::write(&path, b"sentinel").unwrap();
+        let mut spec = minimal_spec(&path);
+        spec.overwrite = true;
+        create(&spec).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"RRD\0");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_in_missing_directory_is_io_error_without_temp_leak() {
+        let dir = test_dir("missing");
+        let path = dir.join("no_such_subdir").join("x.rrd");
+        let err = create(&minimal_spec(&path)).unwrap_err();
+        assert!(matches!(err, Error::Io(_)));
+        assert!(!path.exists());
+        // The parent dir is untouched: no temp file.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_failure_during_rename_leaves_no_temp_file() {
+        // Target is an existing directory with overwrite=true: the rename
+        // fails, the temp file must be cleaned up.
+        let dir = test_dir("rename_fail");
+        let target = dir.join("occupied");
+        std::fs::create_dir(&target).unwrap();
+        let mut spec = minimal_spec(&target);
+        spec.overwrite = true;
+        let err = create(&spec).unwrap_err();
+        assert!(matches!(err, Error::Io(_)));
+        // Only the directory itself remains: no temp file leak.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn build_image_rejects_too_long_ds_name() {
+        // build_image is exercised directly (bypassing CreateSpec::validate)
+        // to cover the DsDef construction error path.
+        let dir = test_dir("img_name");
+        let path = dir.join("x.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.data_sources[0].name = "x".repeat(format::DS_NAM_LEN + 1);
+        let err = build_image(&spec, 0).unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn build_image_rejects_overflowing_layout() {
+        // Direct call (bypassing validate) to cover the layout overflow path.
+        let dir = test_dir("img_overflow");
+        let path = dir.join("x.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.archives[0].rows = u64::MAX;
+        let err = build_image(&spec, 0).unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_multi_ds_rra_file_size_matches_layout() {
+        // Guards cdp_cnt = ds_cnt * rra_cnt: with 2 DS and 2 RRA the cdp_prep
+        // section must hold 4 entries, so the total size matches the layout.
+        let dir = test_dir("multi");
+        let path = dir.join("multi.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.data_sources.push(DataSourceSpec {
+            name: "other".into(),
+            ds_type: DsType::Derive,
+            heartbeat: 300,
+            min: Some(0.0),
+            max: None,
+        });
+        spec.archives.push(ArchiveSpec {
+            cf: ConsolidationFunction::Maximum,
+            xff: 0.5,
+            pdp_per_cdp: 6,
+            rows: 20,
+        });
+        create(&spec).unwrap();
+
+        let meta = std::fs::metadata(&path).unwrap();
+        let layout = format::compute_layout(2, 2, &[10, 20]).unwrap();
+        assert_eq!(meta.len() as usize, layout.total_len);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_with_unusable_path_is_invalid_spec() {
+        // "/" has no file_name: rejected as InvalidSpec, nothing written.
+        let mut spec = minimal_spec(Path::new("/"));
+        spec.overwrite = true;
+        let err = create(&spec).unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)));
+    }
+
+    #[test]
+    fn create_with_now_start_sets_last_update_near_now() {
+        let dir = test_dir("now");
+        let path = dir.join("x.rrd");
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut spec = minimal_spec(&path);
+        spec.start = Timestamp::Now;
+        create(&spec).unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let last_up = read_last_up(&path, 10);
+        assert!(
+            before <= last_up && last_up <= after,
+            "last_up={last_up} not in [{before}, {after}]"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
