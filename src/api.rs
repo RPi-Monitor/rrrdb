@@ -521,12 +521,35 @@ mod tests {
         let mut spec = create_spec();
         spec.archives[0].rows = u64::MAX;
         assert!(spec.validate().is_err());
-        // Largest non-overflowing value with 1 DS is accepted
-        spec.archives[0].rows = u64::MAX / 8;
+        // Largest row count accepted on this target (native ulong range, and
+        // rows * ds_cnt * 8 still fits u64) with 1 DS is accepted
+        let max_rows = if crate::ULONG_SIZE == 8 {
+            u64::MAX / 8
+        } else {
+            u64::from(u32::MAX)
+        };
+        spec.archives[0].rows = max_rows;
         assert!(spec.validate().is_ok());
-        // Two archives whose data sizes sum past u64::MAX are rejected
+    }
+
+    // Only reachable on 64-bit targets: on 32-bit, rows is bounded by the
+    // native ulong range (u32::MAX), so two archives can never overflow u64.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn two_archives_whose_data_sizes_sum_past_u64_max_are_rejected() {
+        let mut spec = create_spec();
+        spec.archives[0].rows = u64::MAX / 8;
         spec.archives.push(rra());
         spec.archives[1].rows = u64::MAX / 8;
+        assert!(spec.validate().is_err());
+    }
+
+    // 32-bit-only path (ADR-009): covered by the armhf docker tests (P62).
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn rows_above_the_native_ulong_range_are_rejected_on_32_bit() {
+        let mut spec = create_spec();
+        spec.archives[0].rows = u64::from(u32::MAX) + 1;
         assert!(spec.validate().is_err());
     }
 

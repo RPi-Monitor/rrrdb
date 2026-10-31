@@ -3,13 +3,23 @@
 //! Checks that the generated file is recognized by the `rrdtool` oracle
 //! (test-only, never a runtime dependency of the crate).
 
+// The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
+// arm64, armhf). Other 32-bit ABIs (e.g. i386, double alignment 4) produce a
+// layout no supported reader expects, so the oracle check is skipped there.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use std::path::PathBuf;
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use std::process::Command;
 
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn temp_rrd(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
 }
 
+// The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
+// arm64, armhf). Other 32-bit ABIs (e.g. i386, double alignment 4) produce a
+// layout no supported reader expects, so the oracle check is skipped there.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn skeleton_is_recognized_by_rrdtool_info() {
     let path = temp_rrd("rrrdb_p02_integration.rrd");
@@ -22,7 +32,7 @@ fn skeleton_is_recognized_by_rrdtool_info() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[0..4], b"RRD\0");
     assert_eq!(&bytes[4..9], b"0003\0");
-    assert_eq!(bytes.len(), rrrdb::skeleton_len(spec.row_cnt));
+    assert_eq!(bytes.len(), rrrdb::skeleton_len(spec.row_cnt).unwrap());
 
     // Oracle: rrdtool info must recognize the file (available in tests only).
     let output = Command::new("rrdtool")
