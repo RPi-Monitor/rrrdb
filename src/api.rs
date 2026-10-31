@@ -73,6 +73,26 @@ impl ConsolidationFunction {
     }
 }
 
+impl std::str::FromStr for ConsolidationFunction {
+    type Err = Error;
+
+    /// Parses a CF name as stored in the RRD file (`cf_nam[20]`).
+    ///
+    /// Unknown functions are rejected (the rrdtool oracle rejects them with
+    /// "Unrecognized consolidation function").
+    fn from_str(s: &str) -> Result<Self, Error> {
+        match s {
+            "AVERAGE" => Ok(Self::Average),
+            "MAX" => Ok(Self::Maximum),
+            "MIN" => Ok(Self::Minimum),
+            "LAST" => Ok(Self::Last),
+            other => Err(Error::InvalidSpec(format!(
+                "unknown consolidation function: {other}"
+            ))),
+        }
+    }
+}
+
 /// Specification of one data source (DS).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataSourceSpec {
@@ -235,6 +255,21 @@ impl CreateSpec {
         for rra in &self.archives {
             rra.validate()?;
         }
+        // Data size of each RRA (rows * ds_cnt * 8 bytes) and their total must
+        // not overflow: the rrdtool oracle fails with "cannot allocate memory"
+        // on huge row counts, we reject them upfront with a structured error.
+        let ds_cnt = self.data_sources.len() as u64;
+        let mut total_data_bytes: u64 = 0;
+        for rra in &self.archives {
+            let bytes = rra
+                .rows
+                .checked_mul(ds_cnt)
+                .and_then(|v| v.checked_mul(8))
+                .ok_or_else(|| Error::InvalidSpec("archive data size overflows u64".into()))?;
+            total_data_bytes = total_data_bytes.checked_add(bytes).ok_or_else(|| {
+                Error::InvalidSpec("total archive data size overflows u64".into())
+            })?;
+        }
         Ok(())
     }
 }
@@ -385,6 +420,54 @@ mod tests {
         spec.data_sources.push(ds("value"));
         let err = spec.validate().unwrap_err();
         assert!(matches!(err, Error::DuplicateDataSource(_)));
+    }
+
+    #[test]
+    fn cf_from_str_accepts_rrd_file_names() {
+        assert_eq!(
+            "AVERAGE".parse::<ConsolidationFunction>().unwrap(),
+            ConsolidationFunction::Average
+        );
+        assert_eq!(
+            "MAX".parse::<ConsolidationFunction>().unwrap(),
+            ConsolidationFunction::Maximum
+        );
+        assert_eq!(
+            "MIN".parse::<ConsolidationFunction>().unwrap(),
+            ConsolidationFunction::Minimum
+        );
+        assert_eq!(
+            "LAST".parse::<ConsolidationFunction>().unwrap(),
+            ConsolidationFunction::Last
+        );
+        // Rejected by the rrdtool oracle ("Unrecognized consolidation function")
+        for bad in ["FOO", "MAXIMUM", "MINIMUM", "average"] {
+            assert!(bad.parse::<ConsolidationFunction>().is_err(), "cf {bad:?}");
+        }
+    }
+
+    #[test]
+    fn rra_xff_nan_is_rejected() {
+        // The rrdtool oracle accepts NaN here, but a NaN xff has no valid
+        // semantics: we deliberately reject it (documented divergence).
+        let mut spec = rra();
+        spec.xff = f64::NAN;
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn archive_data_size_must_not_overflow() {
+        // rows * ds_cnt * 8 overflows u64 with a single DS
+        let mut spec = create_spec();
+        spec.archives[0].rows = u64::MAX;
+        assert!(spec.validate().is_err());
+        // Largest non-overflowing value with 1 DS is accepted
+        spec.archives[0].rows = u64::MAX / 8;
+        assert!(spec.validate().is_ok());
+        // Two archives whose data sizes sum past u64::MAX are rejected
+        spec.archives.push(rra());
+        spec.archives[1].rows = u64::MAX / 8;
+        assert!(spec.validate().is_err());
     }
 
     #[test]
