@@ -53,3 +53,9 @@ Gabarit :
 - **Contexte :** le format RRD reprend le layout C natif (taille de `long`, alignement, endianness) : un fichier armhf (long 32 bits) diffère d'un fichier arm64/x86_64 (long 64 bits). Le magic float permet au lecteur de s'adapter.
 - **Décision :** les trois architectures sont cibles. Les tests de compatibilité (P02, P50, P62) doivent couvrir chaque architecture, pas seulement la machine de développement.
 - **Conséquences :** le code doit gérer explicitement la taille de `long` et l'endianness ; aucun `std::mem::size_of::<usize>()` implicite dans le format.
+
+## ADR-008 — Liaison Perl ↔ Rust : XS + staticlib (P03, 2026-10-31)
+
+- **Contexte :** `INTEGRATION_PERL.md` §3.2 — bibliothèque statique vs partagée, et mécanisme de liaison Perl (XS recommandé §2). Le prototype P03 devait trancher sur preuves.
+- **Décision :** module Perl XS (`ExtUtils::MakeMaker` + `xsubpp`) linkant la **staticlib** Rust directement dans l'extension `.so` — une seule bibliothèque native à installer, aucun `LD_LIBRARY_PATH` requis. La `cdylib` est aussi produite et prouvée (repli si besoin futur). Prouvé par `tests/ffi/run.sh` : appel C statique, C dynamique, et Perl (`abi_version from Perl = 1`).
+- **Conséquences :** le paquet installera uniquement l'extension Perl ; le crate expose une ABI C stable (`src/ffi.rs`, versionnée par `rrrdb_abi_version`), aucun objet Rust ne traverse la frontière.
