@@ -1,7 +1,7 @@
 # Tâche courante
 
-- **Étape active :** P21 — Valider les spécifications RRA (`PLAN.md`)
-- **État :** P20 terminée et clôturée (`VALIDÉ P20` reçu) ; P21 en attente de `DÉMARRE P21`
-- **Dernière étape validée :** P20 — règles de validation DS dérivées de l'oracle rrdtool 1.11.0 et committées (`a269b54`) : nom 1..=19 cars `[a-zA-Z0-9_-]`, heartbeat > 0, min < max strict, bornes non NaN, `FromStr for DsType` rejetant les types hors V1 (`UnsupportedDsType`, ADR-003) ; 22 tests OK, fmt/clippy OK, couverture 100 % lignes sur `api.rs`, mutation 96,2 %.
-- **En attente de l'utilisateur :** `DÉMARRE P21`
-- **Prochaine action :** présenter le périmètre de P21 (validation RRA : fonction, `xff`, `steps`, `rows`, compatibilité avec le pas de base, tailles et débordements arithmétiques) avant tout travail.
+- **Étape active :** P22 — Prévoir l'extension des types DS (COUNTER, ABSOLUTE, COMPUTE) (`PLAN.md`)
+- **État :** P21 terminée et clôturée (`VALIDÉ P21` reçu) ; P22 en attente de `DÉMARRE P22`
+- **Dernière étape validée :** P21 — règles RRA dérivées de l'oracle et committées (`a79e85c`) : `xff ∈ [0,1)`, `steps`/`rows` > 0, `FromStr for ConsolidationFunction`, tailles d'archives vérifiées en `checked` contre l'overflow u64 ; divergence documentée : `xff` NaN rejeté (accepté par l'oracle) ; 25 tests OK, fmt/clippy OK, couverture 100 % lignes sur `api.rs`, mutation 96,2 %.
+- **En attente de l'utilisateur :** `DÉMARRE P22`
+- **Prochaine action :** présenter le périmètre de P22 (lister les types DS restants avec sémantique PDP, contrat d'extension, place réservée dans l'enum, rejet explicite testé en V1) avant tout travail.
