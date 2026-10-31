@@ -5,6 +5,14 @@
 //!
 //! P02: minimal RRD file skeleton — header + 1 DS + 1 RRA, no update logic.
 
+// ADR-006: Linux little-endian targets only. The RRD layout written here is
+// little-endian (ADR-007); refuse to compile on big-endian hosts instead of
+// silently writing unreadable files.
+#[cfg(target_endian = "big")]
+compile_error!(
+    "rrrdb writes little-endian RRD files and only supports little-endian targets (ADR-006)"
+);
+
 pub mod api;
 pub mod error;
 
