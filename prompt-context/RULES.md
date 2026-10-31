@@ -33,6 +33,7 @@ Les commandes exactes des contrôles 4 et 5 sont vérifiées puis inscrites ici 
 - Aucun commit sans accord explicite préalable de l'utilisateur.
 - Avant chaque demande de commit, l'IA explique ce qui a été fait (fichiers, nature du changement).
 - Commits petits et atomiques : une unité logique par commit, jamais de commit fourre-tout.
+- **Commit de clôture** : la réponse `VALIDÉ Pxx` vaut accord explicite pour un unique commit atomique limité à `prompt-context/current-task.md` (passage de l'étape à « terminée »), avec le message normalisé `docs: close Pxx in current-task (Pxx)`. Tout autre commit reste soumis à l'accord préalable individuel.
 
 ## 6. Style de communication de l'IA
 - Ne pas récrire l'intégralité d'un fichier s'il est grand : fournir uniquement les blocs modifiés ou les fonctions concernées avec un contexte clair, sauf demande explicite de réécriture complète.

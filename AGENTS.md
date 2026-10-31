@@ -72,4 +72,4 @@ rrrdb/
    * Objectifs de couverture et de mutation : `prompt-context/STRATEGIE_TESTS.md`.
 
 4. **Mise à jour du contexte après modification :**
-   * À la fin d'une session ou d'une tâche importante, mettre à jour le fichier `prompt-context/current-task.md` pour indiquer l'état d'avancement et les prochaines étapes.
+   * À la fin de chaque étape validée (`VALIDÉ Pxx`), mettre à jour le fichier `prompt-context/current-task.md` (état « terminée », prochaine étape) et la livrer via le commit de clôture prévu par `PLAN.md` (règle de conduite, étape 4) et `RULES.md` §5.
