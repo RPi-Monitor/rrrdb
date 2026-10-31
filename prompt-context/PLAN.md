@@ -15,35 +15,35 @@ Si un critère échoue, la tâche reste ouverte. Il faut corriger ou revenir sur
 
 ## Jalon 0 — contrat et faisabilité
 
-### P00 — Établir l'inventaire de référence
+### P00 — Établir l'inventaire de référence du lecteur cible
 
-**But :** figer le comportement observé dans la version de RPi-Monitor ciblée.
+**But :** figer ce que le consommateur visé, `javascriptrrd` (version embarquée dans RPi-Monitor 2.13), lit réellement dans un fichier `.rrd`, ainsi que les profils de fichiers servis dans RPi-Monitor.
 
 Travail limité à :
 
-- relever tous les appels `RRDs::...` du dépôt et des scripts auxiliaires, pas seulement `create` et `update` ;
-- relever les arguments réellement transmis à `RRDs::create` et `RRDs::update` et leurs variantes ;
-- relever le traitement d'erreur associé : `RRDs::error()`, valeurs de retour, `eval`/`die`, journaux ;
-- relever les sources de données, types DS et définitions RRA fournis par les configurations prises en charge ;
-- identifier comment la valeur numérique, la valeur inconnue (`U`) et l'horodatage sont construits ;
-- consigner versions de RPi-Monitor, RRDtool et lecteur JavaScript utilisées dans le test de référence.
+- relever dans le code de `javascriptrrd` les champs lus (magic, version, `magic_float`, `ds_cnt`, `rra_cnt`, `pdp_step`, `ds_def`, `rra_def`, `live_head`, `pdp_prep`, `cdp_prep`, `rra_ptr`, données) et les versions de format acceptées (`0001`/`0003`/`0004`) ;
+- relever la détection d'endianness et de taille d'entiers natifs via le `magic_float`, et les fonctions de consolidation supportées (AVERAGE, MAXIMUM, MINIMUM, LAST) ;
+- relever les profils de fichiers `.rrd` servis par RPi-Monitor : DS (nom, type GAUGE/DERIVE, heartbeat, min/max) et RRA (AVERAGE, `xff`, `steps`, `rows`) des templates embarqués ;
+- consigner les versions de référence : `javascriptrrd` embarqué dans RPi-Monitor 2.13, RRDtool (oracle de test, version système Debian) ;
+- identifier les cas encore inconnus (champs ignorés par le lecteur, tolérance aux valeurs inconnues, etc.).
 
-**Livrable :** inventaire documenté, exemples de commandes équivalentes et liste des cas encore inconnus.  
-**Acceptation humaine :** l'utilisateur confirme que l'inventaire représente le périmètre visé et qu'aucune fonction appelée n'est oubliée.
+**Livrable :** inventaire documenté dans `INVENTAIRE_P00.md`, avec les références de code précises.  
+**Acceptation humaine :** l'utilisateur confirme que l'inventaire représente le périmètre du lecteur visé.
 
 ### P01 — Décider ce que « natif » et « compatible » veulent dire
 
-**But :** éviter de développer un moteur qui ne peut pas remplacer le stockage existant.
+**But :** éviter de développer un moteur dont le fichier produit ne serait pas lisible par le consommateur visé.
 
 Décisions à valider :
 
 - format RRD standard compatible en lecture/écriture, ou format privé ;
-- versions de RRDtool et navigateurs/lecteurs à supporter ;
+- versions de RRDtool (oracle) et de `javascriptrrd` à supporter ;
 - types DS requis en première version ;
-- création sur disque uniquement ;
+- écriture sur disque uniquement ;
 - politique en cas de fichier existant ou corrompu ;
 - système cible : Linux/Raspberry Pi en priorité, ou multi-plateforme dès le départ ;
-- architectures cibles (armhf, arm64, x86_64) : le format RRD reprend la disposition mémoire C native (taille de `long`, alignement, endianness), un fichier armhf n'a donc pas le même layout qu'un fichier arm64.
+- architectures cibles (armhf, arm64, x86_64) : le format RRD reprend la disposition mémoire C native (taille de `long`, alignement, endianness), un fichier armhf n'a donc pas le même layout qu'un fichier arm64 ;
+- forme du livrable : bibliothèque pure, API typée, sans pont vers un langage appelant.
 
 **Recommandation :** choisir la compatibilité RRD standard et garder `rrdtool` seulement comme oracle de test. Si cette compatibilité est impérative, le format privé n'est pas une solution de remplacement.
 
@@ -59,24 +59,10 @@ Vérifications, faites sur chaque architecture cible retenue en P01 et pas seule
 
 - le fichier est reconnu par la version cible de `rrdtool` ;
 - les métadonnées peuvent être inspectées sans erreur ;
-- un lecteur RRD représentatif de RPi-Monitor ne rejette pas le fichier ;
+- le lecteur `javascriptrrd` ne rejette pas le fichier ;
 - la documentation du format et les dépendances à la version sont recensées.
 
 **Critère d'arrêt :** si cette preuve échoue, ne pas lancer l'implémentation du moteur complet. Expliquer le blocage, comparer les options et demander une décision humaine.
-
-### P03 — Prototype « go/no-go » de la liaison Perl ↔ Rust
-
-**But :** prouver que `rpimonitord` pourra appeler le crate, avant d'écrire le moteur.
-
-Le prototype ne fait qu'une chose : exposer une fonction Rust triviale (par exemple la version d'ABI) en ABI C, l'appeler depuis un programme C, puis depuis Perl, sur la cible réelle.
-
-Décisions à prendre sur preuves (options et critères : `INTEGRATION_PERL.md` §3) :
-
-- mécanisme de liaison Perl ;
-- bibliothèque Rust statique ou partagée.
-
-**Critère d'arrêt :** identique à P02.  
-**Acceptation humaine :** le module est chargé sur la cible réelle et le choix est consigné dans `decisions.md`.
 
 ## Jalon 1 — socle de développement
 
@@ -91,14 +77,14 @@ Créer `Cargo.toml`, `src/lib.rs`, la structure de tests et le README technique.
 
 Proposer une API de haut niveau avant d'en implémenter les algorithmes, par exemple :
 
-- `CreateSpec` : chemin, horodatage de départ, pas de base, sources de données et archives ;
+- `CreateSpec` : chemin, horodatage de départ, pas de base, sources de données et archives, option de remplacement explicite ;
 - `DataSourceSpec` : nom, type, heartbeat, min/max ;
 - `ArchiveSpec` : fonction de consolidation, `xff`, nombre de pas consolidés et nombre de lignes ;
-- `UpdateValue` : valeur connue ou inconnue ;
-- `Timestamp` : temps courant ou horodatage explicite, si ce dernier est dans le contrat retenu ;
+- `UpdateValue` : valeur connue (`f64`) ou inconnue (`U`) ;
+- `Timestamp` : temps courant ou horodatage explicite ;
 - une énumération `Error` stable, avec erreurs de validation et d'E/S séparées.
 
-Ce sont des propositions de design, pas un engagement sur les noms : demander une validation humaine avant de les figer.
+Ce sont des propositions de design, pas un engagement sur les noms : demander une validation humaine avant de les figer. L'API est 100 % typée (ADR-008) : aucune chaîne au format RRDtool n'est parsée par l'API publique.
 
 **Tests :** tests des valeurs, des erreurs et de la validation des invariants de l'API, sans écriture de fichier.
 
@@ -114,7 +100,7 @@ Les résultats de référence doivent être stockés dans des fixtures textuelle
 
 ### P20 — Valider les spécifications DS
 
-Implémenter uniquement les règles de validation DS requises par le périmètre : noms, unicité, type autorisé, heartbeat et bornes min/max. Les contraintes exactes doivent être dérivées de la documentation amont et des cas de RPi-Monitor, pas inventées.
+Implémenter uniquement les règles de validation DS requises par le périmètre : noms, unicité, type autorisé, heartbeat et bornes min/max. Les contraintes exactes doivent être dérivées de la documentation amont et des profils de fichiers de l'inventaire P00, pas inventées.
 
 **Tests :** cas valides, champs vides, doublons, limites, ordre des bornes, valeur inconnue et erreur structurée attendue.
 
@@ -124,17 +110,9 @@ Implémenter uniquement la validation des archives : fonction, `xff`, `steps`, `
 
 **Tests :** valeurs minimales/maximales, valeurs nulles interdites, overflow, archives répétées et mélanges valides/invalides.
 
-### P22 — Définir le parseur d'entrée d'update
+### P22 — Prévoir l'extension des types DS (COUNTER, ABSOLUTE, COMPUTE)
 
-Caractériser puis coder le parsing des valeurs envoyées par le chemin RPi-Monitor : nombre, inconnu `U`, mauvais format, nombre de valeurs différent du nombre de DS, séparateurs, valeurs non finies si elles peuvent apparaître, espaces et erreurs de conversion.
-
-**Important :** la conversion de valeurs de l'application vers `U` doit reproduire le comportement réel de RPi-Monitor. Le parseur ne doit pas convertir silencieusement toute entrée invalide en zéro.
-
-**Tests :** une entrée et un résultat attendu par cas, incluant les erreurs.
-
-### P23 — Prévoir l'extension des types DS (COUNTER, ABSOLUTE, COMPUTE)
-
-**But :** poser les jalons pour supporter les types DS documentés mais absents des templates embarqués, sans les implémenter en V1.
+**But :** poser les jalons pour supporter les types DS documentés mais absents des profils embarqués, sans les implémenter en V1.
 
 Travail limité à :
 
@@ -163,17 +141,17 @@ Implémenter les structures de représentation du format et les conversions num�
 
 Prendre un `CreateSpec` déjà validé et créer le plus petit fichier qui comprend une seule DS et une seule RRA prise en charge.
 
-**Tests :** création réussie, inspection externe, chemin absent/inaccessible, fichier existant, création partielle interrompue et absence de fuite de fichier temporaire.
+**Tests :** création réussie, inspection externe, chemin absent/inaccessible, fichier existant (erreur `FileExists` et option de remplacement explicite), création partielle interrompue et absence de fuite de fichier temporaire.
 
-### P33 — Étendre `create` aux DS/RRA du périmètre RPi-Monitor
+### P33 — Étendre `create` aux profils du périmètre
 
-Étendre le cas minimal aux définitions rencontrées dans le corpus réel. Dans le code inspecté, les RRA sont construites autour de `AVERAGE` et de différents multiplicateurs de pas et nombres de lignes ; ces valeurs doivent venir de l'inventaire P00, pas être codées en dur sans justification.
+Étendre le cas minimal aux définitions rencontrées dans les profils de fichiers de l'inventaire P00. Dans ces profils, les RRA sont construites autour de `AVERAGE` et de différents multiplicateurs de pas et nombres de lignes ; ces valeurs doivent venir de l'inventaire P00, pas être codées en dur sans justification.
 
-**Tests :** une fixture par famille de configuration retenue et comparaison des métadonnées avec la référence.
+**Tests :** une fixture par famille de profil retenue et comparaison des métadonnées avec la référence.
 
 ### P34 — Sécuriser la création
 
-Ajouter la gestion des limites de taille, les vérifications des conversions, la politique de remplacement, la stratégie de fichier temporaire/renommage si nécessaire et les erreurs d'E/S reproductibles.
+Ajouter la gestion des limites de taille, les vérifications des conversions, la politique de remplacement explicite (ADR-005), la stratégie de fichier temporaire/renommage si nécessaire et les erreurs d'E/S reproductibles.
 
 **Tests :** erreurs injectées ou simulées, répertoire non accessible, disque plein simulé si possible, dépassement de taille et absence d'état final partiellement valide.
 
@@ -211,7 +189,7 @@ Mettre à jour les archives et leurs pointeurs circulaires : consolidation, `xff
 
 ### P45 — Exposer `update` de bout en bout
 
-Connecter parsing, règles temporelles, PDP, RRA et écriture du fichier pour le contrat défini par P00/P01.
+Connecter validation temporelle, PDP, RRA et écriture du fichier pour le contrat défini par P00/P01.
 
 **Tests :** scénarios complets, erreurs sans corruption du fichier et comparaison entre état avant/après et oracle.
 
@@ -239,11 +217,11 @@ Cas obligatoires :
 
 **Acceptation :** chaque différence est soit corrigée, soit reliée à une différence explicitement acceptée et documentée.
 
-### P51 — Vérifier avec le lecteur RPi-Monitor
+### P51 — Vérifier avec le lecteur `javascriptrrd`
 
-Ouvrir les fichiers produits par le crate avec la version de `javascriptrrd` visée et exécuter un parcours d'intégration sur les graphes/pages qui consultent les fichiers concernés.
+Ouvrir les fichiers produits par le crate avec la version cible de `javascriptrrd` (celle embarquée dans RPi-Monitor 2.13) et exécuter un parcours de lecture complet : métadonnées, DS, RRA, `last_up`, données consolidées.
 
-**Acceptation :** le lecteur existant ne requiert aucun changement pour lire les données du périmètre retenu, ou tout changement requis est soumis à une décision séparée.
+**Acceptation :** le lecteur cible lit les fichiers du périmètre retenu sans aucun changement, ou tout changement requis est soumis à une décision séparée.
 
 ## Jalon 6 — durcissement
 
@@ -253,7 +231,7 @@ Ajouter des tests basés sur des propriétés : encodage/décodage cohérent, po
 
 ### P61 — Fuzzing des entrées et fichiers
 
-Fuzzer le parseur, les structures de fichiers et les chemins d'erreur avec des limites de temps/mémoire. Stocker les cas minimaux qui trouvent un bug comme tests de régression.
+Fuzzer les structures de fichiers et les chemins d'erreur avec des limites de temps/mémoire. Stocker les cas minimaux qui trouvent un bug comme tests de régression.
 
 ### P62 — Vérification de la portabilité et des ressources
 
@@ -267,7 +245,7 @@ Mesurer la création et la mise à jour dans un scénario représentatif. Ne fai
 
 ### P70 — Finaliser documentation et API
 
-Documenter l'API publique, les erreurs, les versions de format supportées, les types DS/RRA inclus, les limites, les exemples et la procédure de reproduction des tests. Ajouter des exemples qui ne dépendent pas d'un environnement spécial.
+Documenter l'API publique, les erreurs, les versions de format supportées, les types DS/RRA inclus, les limites, des exemples Rust et la procédure de reproduction des tests. Ajouter des exemples qui ne dépendent pas d'un environnement spécial.
 
 ### P71 — CI et règles de protection
 
@@ -275,57 +253,14 @@ La CI doit exécuter au minimum : formatage, lint, tests normaux, tests différe
 
 ### P72 — Revue finale avec humain
 
-Présenter : résumé du comportement supporté, rapport de compatibilité, rapports de couverture et mutations, limites connues, changements d'API, risques restants et procédure de retour arrière.
+Présenter : résumé du comportement supporté, rapport de compatibilité (`rrdtool` oracle + `javascriptrrd`), rapports de couverture et mutations, limites connues, changements d'API, risques restants et procédure de retour arrière.
 
-**Aucun remplacement en production ne doit être activé automatiquement.** Une expérimentation de migration doit être un changement distinct, explicite et réversible.
+### P80 — Build et paquet reproductibles
 
-## Jalon 8 — pont Perl
+Construire le crate pour chaque architecture cible de façon reproductible (`Cargo.lock`, `rust-toolchain.toml`) et documenter la procédure de lecture des fichiers produits par `javascriptrrd`.
 
-### P80 — Définir le contrat FFI
-
-Proposer l'API C de `create` et `update` dans `include/rrrdb.h` : types simples, codes d'erreur, règles de propriété de la mémoire et version d'ABI. Aucun objet Rust (`String`, `Vec`…) n'est exposé et aucune panique ne traverse la frontière. Conception : `INTEGRATION_PERL.md` §2.
-
-**Acceptation humaine :** le contrat est simple, suffisant pour `create`/`update` et stable.
-
-### P81 — Implémenter la couche FFI Rust
-
-Implémenter les fonctions du contrat P80 au-dessus de l'API publique du crate, sans logique RRD propre.
-
-**Tests :** pointeurs nuls, chaînes invalides, arguments absents ou incohérents, tailles limites, codes de retour et messages, panique capturée (`INTEGRATION_PERL.md` §10, « Rust et FFI »).
-
-### P82 — Construire le module Perl `RPiMonitor::RRD::Rust`
-
-Construire le module Perl et sa liaison selon le mécanisme retenu en P03 (`INTEGRATION_PERL.md` §6.4).
-
-**Tests :** chargement depuis le chemin d'installation prévu, conversion des arguments, `create` puis `update`, propagation des erreurs à Perl, exécution sous l'utilisateur du service (`INTEGRATION_PERL.md` §10, « Perl/XS »).  
-**Acceptation humaine :** les scénarios du crate sont accessibles depuis Perl et la gestion d'erreur est validée.
-
-### P83 — Brancher `rpimonitord`
-
-Préparer le patch de `rpimonitord` : import du module, appels `create` et `update`, ajustement ciblé de la gestion d'erreur relevée en P00 (`INTEGRATION_PERL.md` §4). Rien de ce que liste §4.5 ne change dans cette étape.
-
-**Acceptation humaine :** patch limité et chaque modification justifiée.
-
-## Jalon 9 — installation et migration
-
-### P90 — Build et paquet reproductibles
-
-Construire le paquet pour une architecture cible et l'installer sur une machine propre (`INTEGRATION_PERL.md` §6 et §7).
-
-**Tests :** vérifications de `INTEGRATION_PERL.md` §6.5, dont l'absence de `rrdtool` et de `librrd` dans le chemin d'exécution.  
-**Acceptation humaine :** les fichiers vont aux bons emplacements ; aucun compilateur n'est requis au runtime en mode paquet.
-
-### P91 — Adapter `install.sh`
-
-Patch limité à la détection, l'installation et les précontrôles (`INTEGRATION_PERL.md` §8).
-
-**Acceptation humaine :** l'installation réussit sur une cible propre et échoue sans casser le service si un prérequis manque.
-
-### P92 — Migration pilote
-
-Exécuter RPi-Monitor avec le nouveau backend sur une cible réelle, puis exécuter la procédure de retour arrière (`INTEGRATION_PERL.md` §8.3).
-
-**Acceptation humaine :** les fichiers sont lus par l'interface web, le retour arrière a réussi et les critères de `INTEGRATION_PERL.md` §11 sont satisfaits.
+**Tests :** build reproductible sur une machine propre, vérification qu'aucun compilateur ni `rrdtool`/`librrd` n'est requis au runtime, et lecture d'un fichier produit par le lecteur cible.  
+**Acceptation humaine :** les artefacts sont produits aux bons emplacements et la compatibilité lecteur est démontrée.
 
 ## Structure du dépôt
 
@@ -335,8 +270,8 @@ La seule référence est `AGENTS.md` §1. Ne créer un sous-répertoire que lors
 
 Privilégier un commit par sous-étape acceptée, par exemple :
 
-- `docs: freeze RPi-Monitor create/update contract (P00)`
-- `test: characterize unknown updates (P22)`
+- `docs: characterize javascriptrrd reader contract (P00)`
+- `test: characterize unknown updates (P43)`
 - `feat: validate data-source specification (P20)`
 
 Un commit ne doit pas mêler plusieurs étapes non liées. Toute exception est expliquée dans le résumé de livraison.

@@ -1,6 +1,6 @@
 # Registre des décisions
 
-Une décision n'est consignée ici qu'après validation explicite de l'utilisateur. Une entrée par décision, la plus récente en bas. Une décision remplacée n'est jamais effacée : elle est marquée « remplacée par ADR-xxx ».
+Une décision n'est consignée ici qu'après validation explicite de l'utilisateur. Une entrée par décision, la plus récente en bas.
 
 Gabarit :
 
@@ -16,31 +16,31 @@ Gabarit :
 
 - **Contexte :** Option A (format RRD standard) vs Option B (format privé). Le lecteur `javascriptrrd` de RPi-Monitor lit directement les fichiers `.rrd` servis bruts par le serveur web.
 - **Décision :** Option A — le crate écrit le format binaire RRD standard, lisible par `rrdtool` et `javascriptrrd` sans patch. `rrdtool` reste oracle de test uniquement, jamais dépendance d'exécution.
-- **Conséquences :** le layout binaire doit respecter le format RRD (magic float, structures C natives). Un format privé est exclu : il ne remplacerait pas le stockage existant.
+- **Conséquences :** le layout binaire doit respecter le format RRD (magic float, structures C natives). Un format privé est exclu : il ne serait pas lisible par `javascriptrrd`.
 
 ## ADR-002 — Versions cibles supportées (P01, 2026-10-31)
 
-- **Contexte :** quelles versions de RRDtool, du format RRD, du lecteur JS et de RPi-Monitor cibler.
-- **Décision :** RPi-Monitor 2.13 ; format RRD version `0003` ; `javascriptrrd` embarqué dans RPi-Monitor 2.13 ; RRDtool = version système Debian du paquet `librrds-perl` sur la cible (version exacte figée avec l'oracle en P02/P12).
-- **Conséquences :** aucune promesse de compatibilité avec d'autres versions de RRDtool ou d'autres lecteurs. La version exacte de l'oracle sera consignée lors des tests de compatibilité.
+- **Contexte :** quelles versions du format RRD, du lecteur JS et de l'oracle de test cibler.
+- **Décision :** format RRD version `0003` ; consommateur cible = `javascriptrrd` embarqué dans RPi-Monitor 2.13 ; RRDtool = version système Debian du paquet `librrds-perl` sur la cible, utilisée comme oracle de test uniquement (version exacte figée avec l'oracle en P02/P12).
+- **Conséquences :** aucune promesse de compatibilité avec d'autres lecteurs ou d'autres versions de RRDtool. La version exacte de l'oracle sera consignée lors des tests de compatibilité.
 
 ## ADR-003 — Types DS de la V1 : GAUGE et DERIVE uniquement (P01, 2026-10-31)
 
-- **Contexte :** l'inventaire P00 montre que seuls GAUGE (82 occurrences) et DERIVE (10) sont émis par les templates embarqués. COUNTER, ABSOLUTE, COMPUTE sont documentés mais absents.
-- **Décision :** V1 supporte GAUGE et DERIVE. COUNTER, ABSOLUTE, COMPUTE, DCOUNTER, DDERIVE sont rejetés explicitement avec une erreur structurée (jamais traités comme GAUGE). L'étape P23 prévoit leur extension ultérieure avec tests différentiels.
+- **Contexte :** les templates embarqués de RPi-Monitor n'émettent que GAUGE (82 occurrences) et DERIVE (10). COUNTER, ABSOLUTE, COMPUTE sont documentés mais absents.
+- **Décision :** V1 supporte GAUGE et DERIVE. COUNTER, ABSOLUTE, COMPUTE, DCOUNTER, DDERIVE sont rejetés explicitement avec une erreur structurée (jamais traités comme GAUGE). L'étape P22 prévoit leur extension ultérieure avec tests différentiels.
 - **Conséquences :** l'enum des types DS doit être extensible sans rupture d'API. Toute extension exige ses propres tests de sémantique et sa comparaison avec l'oracle.
 
-## ADR-004 — Création sur disque uniquement (P01, 2026-10-31)
+## ADR-004 — Écriture sur disque uniquement (P01, 2026-10-31)
 
 - **Contexte :** supporter ou non `rrdcached` / daemon RRD en V1.
 - **Décision :** création et mise à jour sur fichier disque uniquement. Aucun support `rrdcached` en V1.
 - **Conséquences :** hors périmètre V1 : service daemon, intégration `rrdcached`.
 
-## ADR-005 — Politique fichier existant ou corrompu : responsabilité de l'appelant (P01, 2026-10-31)
+## ADR-005 — Politique fichier existant ou corrompu : erreur par défaut, remplacement opt-in (P01, 2026-10-31)
 
-- **Contexte :** `rpimonitord` fait `unlink $filename` avant chaque `RRDs::create`. Qui supprime un fichier existant/corrompu ?
-- **Décision :** `rrrdb` ne fait aucun `unlink` implicite. Il retourne une erreur structurée (`FileExists` / `CorruptFile`). C'est l'appelant (`rpimonitord`) qui supprime puis recrée, comme il le fait déjà.
-- **Conséquences :** le crate reste une bibliothèque neutre ; la politique de remplacement appartient à l'application appelante.
+- **Contexte :** qui décide de supprimer un fichier `.rrd` existant ou corrompu avant recréation ?
+- **Décision :** `rrrdb` ne fait aucun `unlink` implicite. Par défaut, `create` sur un chemin existant retourne une erreur structurée (`FileExists`) ; un remplacement explicite doit être demandé via une option dédiée de l'API (`CreateSpec`), et un fichier corrompu en lecture retourne `CorruptFile`.
+- **Conséquences :** le crate reste une bibliothèque neutre et sûre par défaut ; la politique de remplacement appartient à l'application appelante, via un choix explicite et journalisable.
 
 ## ADR-006 — Système cible : Linux / Raspberry Pi en priorité (P01, 2026-10-31)
 
@@ -53,3 +53,9 @@ Gabarit :
 - **Contexte :** le format RRD reprend le layout C natif (taille de `long`, alignement, endianness) : un fichier armhf (long 32 bits) diffère d'un fichier arm64/x86_64 (long 64 bits). Le magic float permet au lecteur de s'adapter.
 - **Décision :** les trois architectures sont cibles. Les tests de compatibilité (P02, P50, P62) doivent couvrir chaque architecture, pas seulement la machine de développement.
 - **Conséquences :** le code doit gérer explicitement la taille de `long` et l'endianness ; aucun `std::mem::size_of::<usize>()` implicite dans le format.
+
+## ADR-008 — Livrable : bibliothèque Rust pure, API 100 % typée (P01, 2026-10-31)
+
+- **Contexte :** le crate devait-il être branché dans `rpimonitord` via un pont Perl/XS (FFI C, module `RPiMonitor::RRD::Rust`, `install.sh`) ? Cette piste est abandonnée : ce qui importe est la compatibilité du fichier produit avec le lecteur `javascriptrrd`, pas le remplacement du code Perl appelant.
+- **Décision :** le livrable est une **bibliothèque Rust pure**. Pas de FFI, pas d'en-tête C, pas de module Perl, pas de binaire CLI. L'API publique est 100 % typée (`CreateSpec`, `UpdateValue`, `Timestamp`, enum `Error`) : aucun parseur de chaînes façon RRDtool (`N:valeur`, `DS:...`) n'est exposé. Le consommateur cible unique du fichier `.rrd` produit est `javascriptrrd`.
+- **Conséquences :** pas de répertoire `include/` ni `perl/` dans le dépôt ; pas d'étape de pont Perl ni d'installation dans RPi-Monitor. Le contrat d'entrée d'`update` est défini par les types Rust (valeur connue `f64` ou inconnue `U`), pas par une chaîne parsée. `rrdtool` reste oracle de test uniquement.

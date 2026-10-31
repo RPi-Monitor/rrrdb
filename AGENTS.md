@@ -12,14 +12,12 @@ Le dépôt suit l'organisation standard de l'écosystème Rust enrichie d'un esp
 rrrdb/
 ├── .github/                     # Configuration CI/CD (GitHub Actions)
 ├── docs/                        # Documentation technique & utilisateur
-├── include/                     # En-tête C du contrat FFI, rrrdb.h (créé en P80)
-├── perl/                        # Module Perl RPiMonitor::RRD::Rust et ses tests (créé en P82)
 ├── prompt-context/              # 🧠 Fichiers de pilotage et contexte de l'IA
 │   ├── README.md                # Vue d'ensemble : objectif, hypothèses, références, critères de succès
-│   ├── PLAN.md                  # Etapes ordonnées (crate, puis intégration Perl et installation), critères d'acceptation.
+│   ├── PLAN.md                  # Etapes ordonnées et critères d'acceptation.
 │   ├── STRATEGIE_TESTS.md       # Définition opérationnelle des objectifs de couverture de code et de mutation à 100 %.
 │   ├── CONTRAT_COMPATIBILITE.md # périmètre fonctionnel initial, comportement à caractériser et protocole de comparaison.
-│   ├── INTEGRATION_PERL.md      # Conception de l'intégration dans RPi-Monitor (FFI, Perl, build, install.sh)
+│   ├── INVENTAIRE_P00.md        # Inventaire de référence du lecteur cible (javascriptrrd) et des profils de fichiers.
 │   ├── current-task.md          # Tâche active & objectifs de la session
 │   ├── decisions.md             # Registre des décisions d'architecture (ADR)
 │   └── RULES.md                 # Règlements de qualité de code
@@ -61,7 +59,7 @@ rrrdb/
 1. **Prise de contexte obligatoire :**
    * Avant toute modification, lire `prompt-context/README.md`, `prompt-context/PLAN.md`, `prompt-context/RULES.md` et `prompt-context/current-task.md`.
    * Avant d'écrire des tests, lire `prompt-context/STRATEGIE_TESTS.md`.
-   * Lire les documents de référence que cite l'étape active (`CONTRAT_COMPATIBILITE.md`, `INTEGRATION_PERL.md`).
+   * Lire les documents de référence que cite l'étape active (`CONTRAT_COMPATIBILITE.md`, `INVENTAIRE_P00.md`).
    * En cas de doute sur un choix technique, consulter `prompt-context/decisions.md`.
    * Ne pas modifier les fichiers dont le nom est écrit en MAJUSCULE dans `prompt-context` sans validation préalable de l'utilisateur.
 

@@ -1,88 +1,64 @@
-# Inventaire de référence P00 — appels RRD dans RPi-Monitor 2.13
+# Inventaire de référence P00 — lecteur cible `javascriptrrd` et profils de fichiers RPi-Monitor 2.13
 
-**Dépôt étudié :** `/workspace/RPi-Monitor` (VERSION = 2.13)
-**Dépendance RRD identifiée :** paquet Debian `librrds-perl` (install.sh ligne 467) — version RRDtool = version système, non figée par le dépôt.
+**Dépôt étudié :** RPi-Monitor 2.13 (lecteur embarqué `src/usr/share/rpimonitor/web/js/javascriptrrd`).
+**Oracle de test :** paquet Debian `librrds-perl` (RRDtool version système) — utilisé uniquement dans les tests, jamais en production.
 
-## 1. Appels `RRDs::` — inventaire exhaustif
+## 1. Chaîne de consommation des fichiers `.rrd`
 
-Un seul fichier appelle le module Perl `RRDs` : `src/usr/bin/rpimonitord` (`use RRDs;` ligne 604).
+- Le serveur web embarqué de RPi-Monitor sert les fichiers `.rrd` **bruts** (`SendFile`) depuis le répertoire de statistiques.
+- Le navigateur lit ces fichiers via **`javascriptrrd`** (`web/js/javascriptrrd/rrdFile.js`) pour présenter les statistiques, sans génération de graphiques côté serveur.
+- **Consommateur cible unique du crate : `javascriptrrd`, version embarquée dans RPi-Monitor 2.13.**
 
-| Ligne | Appel | Contexte |
-|---|---|---|
-| 304 | `RRDs::create(...)` | sub `CreateRRD` (lignes 278-318) |
-| 860 | `RRDs::update($file, "N:".$value)` | sub `Status` (lignes 857-865) |
-| 863 | `RRDs::update($file, "N:U")` | sub `Status` |
+## 2. Ce que `javascriptrrd` lit dans un fichier `.rrd`
 
-Aucun autre appel `RRDs::` dans le dépôt (scripts, addons, cron, conf, docs). Les tests E2E Rust (`tests/rust-e2e/`) invoquent le binaire `rrdtool` **uniquement comme oracle de test** (`rrdtool info`), jamais en production.
+- Magic `RRD` (4 octets) + version (5 octets) : versions acceptées `0001`/`0003`/`0004`.
+- `magic_float` = double `8.642135e+130`, lu à l'offset 12 (align 4) ou 16 (align 8) → détecte la taille des entiers natifs (32/64 bits) et l'endianness (little-endian Intel/ARM LE attendu).
+- Fonctions de consolidation supportées : AVERAGE, MAXIMUM, MINIMUM, LAST (les profils RPi-Monitor n'utilisent que AVERAGE).
+- Layout attendu :
+  - header : `ds_cnt, rra_cnt, pdp_step (long), par[10] (double)` ;
+  - `ds_def[ds_cnt]` = `ds_nam[20], dst[20], par[10]` ;
+  - `rra_def[rra_cnt]` = `cf_nam[20], row_cnt (uint), pdp_cnt (uint), par[10]` ;
+  - `live_head` = `last_up (time_t), last_up_usec (int)` ;
+  - `pdp_prep[ds_cnt]` = `last_ds[30], scratch[10]` ;
+  - `cdp_prep[ds_cnt*rra_cnt]` = `scratch[10]` ;
+  - `rra_ptr[rra_cnt]` = `cur_row (uint)` ;
+  - puis les données (ring buffers).
+- Noms DS/DST lus comme chaînes C tronquées à 20 caractères (`getCStringAt(idx,20)`).
 
-## 2. Contrat `create` (sub `CreateRRD`, lignes 278-318)
-
-```perl
-my $current = time();
-my $start = $current - 60;
-unlink $filename;                       # fichier existant supprimé avant recréation
-RRDs::create( "$filename",
-              "--start", $start,
-              "--step",  $this->{'daemon'}->{'delay'},   # défaut 10 (ligne 105)
-              "DS:$name:$type:600:$min:$max",             # heartbeat 600 en dur
-              "RRA:AVERAGE:0.5:1:8640",    # 1 jour,   pas = step
-              "RRA:AVERAGE:0.5:6:2880",    # 2 jours,  1 min
-              "RRA:AVERAGE:0.5:60:2016",   # 2 sem.,   10 min
-              "RRA:AVERAGE:0.5:180:1488",  # 1 mois,   30 min
-              "RRA:AVERAGE:0.5:360:8784"   # 1 an,     1 h
-            );
-```
+## 3. Profils de fichiers `.rrd` servis (templates embarqués)
 
 - **Un seul DS par fichier** : chaque métrique a son propre `.rrd` (`stat/<name>.rrd`).
-- `dynamic.X.name=a,b,c` (virgules) → un fichier par nom, chacun avec 1 DS (lignes 141-150).
-- `dynamic.X.rrd=` vide (17 occurrences dans les templates) → pas de RRD créé (ligne 263 : `if (($next eq 'rrd') and $value)`).
-- **Types DS réellement utilisés dans les templates embarqués :** `GAUGE` (82), `DERIVE` (10, network/rclone/tor/wlan). La doc (`22_extraction.rst:106`) mentionne `GAUGE|COUNTER|DERIVE|ABSOLUTE|COMPUTE` comme valeurs de config possibles.
-- **min/max :** `U` par défaut ; `dynamic.X.min=0` / `dynamic.X.max=0` observés (ex. network.conf : DERIVE avec max=0 ou min=0).
-- `empty.rrd` (DS `empty`, GAUGE, U, U) recréé à **chaque démarrage** (ligne 121) et à la demande (ligne 460).
-- `step` = `daemon.delay` (défaut 10 s, configurable ; doc : changer delay ⇒ supprimer les .rrd).
+- `step` = délai de collecte du démon (défaut 10 s).
+- **Types DS réellement utilisés :** `GAUGE` (82 occurrences), `DERIVE` (10 : network/rclone/tor/wlan). La documentation mentionne `GAUGE|COUNTER|DERIVE|ABSOLUTE|COMPUTE` comme valeurs possibles, mais COUNTER/ABSOLUTE/COMPUTE sont absents des templates embarqués.
+- **heartbeat 600 s en dur** ; `min`/`max` = `U` par défaut (`dynamic.X.min=0` / `max=0` observés, ex. network.conf avec DERIVE).
+- **RRA produites** (toutes `AVERAGE`, `xff` = 0.5) :
 
-## 3. Contrat `update` (sub `Status`, lignes 857-865)
+| RRA | steps | rows | couverture |
+|---|---:|---:|---|
+| 1 | 1 | 8640 | 1 jour, pas = step |
+| 2 | 6 | 2880 | 2 jours, 1 min |
+| 3 | 60 | 2016 | 2 semaines, 10 min |
+| 4 | 180 | 1488 | 1 mois, 30 min |
+| 5 | 360 | 8784 | 1 an, 1 h |
 
-```perl
-foreach my $name ( split(',',$_->{'name'}) ) {
-  if ( looks_like_number( $this->{'dynamic'}->{$name} ) ) {
-    RRDs::update("$datastore/stat/$name.rrd", "N:".$this->{'dynamic'}->{$name});
-  } else {
-    RRDs::update("$datastore/stat/$name.rrd", "N:U");
-  }
-}
-```
+- Un fichier `empty.rrd` (DS `empty`, GAUGE, min/max `U`) sert de repli quand un fichier est absent.
 
-- Horodatage toujours **`N`** (temps courant) ; une seule valeur par update (1 DS/fichier).
-- Valeur non numérique (per `Scalar::Util::looks_like_number`) → **`N:U`** (unknown, pas zéro).
-- `daemon.readonly=1` → aucun update (ligne 854).
+## 4. Sémantique d'écriture attendue (contrat `create`/`update`)
 
-## 4. Traitement d'erreur
+- `create` : fichier initialisé à la taille finale prévue, données initialement inconnues (`U`), `last_up` = horodatage de départ.
+- `update` : horodatage courant ou explicite ; valeur numérique ou `U` (inconnu, **pas zéro**) ; une valeur par DS.
 
-- Aucun `eval`, aucun `RRDs::error()`, aucun `$SIG{__DIE__}` autour des appels `RRDs::create`/`update` : une erreur RRD fait `die` et remonte brutalement (tue le daemon si non intercepté ailleurs).
-- `unlink $filename` avant `create` : politique de remplacement = suppression + recréation.
-
-## 5. Consommateurs aval du fichier `.rrd`
-
-- Le serveur web embarqué sert les fichiers `.rrd` **bruts** (`SendFile`, lignes 431-460 ; `empty.rrd` en repli si fichier absent).
-- Lecture côté navigateur par `javascriptrrd` (`web/js/javascriptrrd/rrdFile.js`) :
-  - magic `RRD` (4 octets) + version `0001`/`0003`/`0004` (5 octets) ;
-  - `magic_float` = double `8.642135e+130` à l'offset 12 (align 4) ou 16 (align 8) → détecte int 32/64 bits, little-endian (Intel/ARM LE) ;
-  - CF supportées : AVERAGE, MAXIMUM, MINIMUM, LAST (RPi-Monitor n'utilise que AVERAGE) ;
-  - layout attendu : `ds_cnt, rra_cnt, pdp_step (long), par[10] (double)` ; `ds_def[ds_cnt]` = `ds_nam[20], dst[20], par[10]` ; `rra_def[rra_cnt]` = `cf_nam[20], row_cnt (uint), pdp_cnt (uint), par[10]` ; `live_head` = `last_up (time_t), last_up_usec (int)` ; `pdp_prep[ds_cnt]` = `last_ds[30], scratch[10]` ; `cdp_prep[ds_cnt*rra_cnt]` = `scratch[10]` ; `rra_ptr[rra_cnt]` = `cur_row (uint)` ; puis les données.
-  - noms DS/DST tronqués à 20 caractères (`getCStringAt(idx,20)`).
-
-## 6. Versions de référence à consigner
+## 5. Versions de référence à consigner
 
 | Composant | Version |
 |---|---|
-| RPi-Monitor | 2.13 (dépôt local) |
-| RRDtool / librrd | paquet Debian `librrds-perl`, version système (non figée par le dépôt) — à figer lors des tests de compatibilité |
-| javascriptrrd | version embarquée dans RPi-Monitor 2.13 |
+| `javascriptrrd` (consommateur cible) | version embarquée dans RPi-Monitor 2.13 |
+| RRDtool / librrd (oracle de test) | paquet Debian `librrds-perl`, version système — à figer lors des tests de compatibilité |
+| Format RRD écrit | version `0003` (ADR-002) |
 
-## 7. Cas encore inconnus / à caractériser
+## 6. Cas encore inconnus / à caractériser
 
-- Comportement exact de `RRDs::update` quand le fichier a été créé avec un `step` différent de `daemon.delay` courant (doc : supprimer les .rrd).
-- Valeurs extrêmes passées à `looks_like_number` (`Inf`, `NaN`, notation scientifique) → `N:<valeur>` telle quelle ; comportement de RRDtool à caractériser (P22).
-- Types COUNTER/ABSOLUTE/COMPUTE documentés mais absents des templates embarqués → hors périmètre V1 sauf demande explicite.
-- Version exacte du format RRD écrite par la version cible de RRDtool (0003 vs 0004) à confirmer avec l'oracle en P02/P12.
+- Tolérance exacte de `javascriptrrd` aux valeurs inconnues (NaN) dans les rings et aux `last_up` atypiques.
+- Comportement attendu quand le `step` du fichier diffère du pas de collecte courant.
+- Valeurs extrêmes (`Inf`, `NaN`, notation scientifique) : l'API étant typée (ADR-008), décider quelles valeurs `f64` sont acceptées ou rejetées par validation.
+- Types COUNTER/ABSOLUTE/COMPUTE documentés mais absents des templates embarqués → hors périmètre V1 sauf demande explicite (P22).

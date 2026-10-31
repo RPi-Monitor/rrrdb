@@ -1,54 +1,48 @@
 # Contrat de compatibilité initial
 
-Ce document délimite ce que le crate doit imiter et ce qui doit encore être confirmé. Il ne prétend pas couvrir l'ensemble des possibilités de RRDtool.
+Ce document délimite ce que le crate doit produire et ce qui doit encore être confirmé. Il ne prétend pas couvrir l'ensemble des possibilités de RRDtool.
 
-## 1. API directe identifiée
+## 1. Consommateur cible
 
-Le code serveur de RPi-Monitor utilise directement les appels Perl suivants du module `RRDs` :
+Le consommateur unique des fichiers `.rrd` produits est le lecteur JavaScript **`javascriptrrd`** embarqué dans RPi-Monitor 2.13 (`web/js/javascriptrrd/rrdFile.js`). Le serveur web de RPi-Monitor sert les fichiers `.rrd` bruts ; le navigateur les lit via `javascriptrrd`.
 
-| Fonction | Rôle dans le périmètre |
-|---|---|
-| `RRDs::create(...)` | Créer un fichier RRD configuré avec un pas de base, des DS et des archives RRA. |
-| `RRDs::update(...)` | Ajouter les nouvelles valeurs à la base RRD. RPi-Monitor envoie `N:<valeur>` pour une valeur numérique et `N:U` lorsqu'une valeur n'est pas exploitable comme valeur numérique, dans le chemin observé. |
-
-Les autres commandes RRDtool telles que `graph`, `fetch`, `info`, `last` ou `tune` ne doivent pas être incluses au périmètre initial comme API Rust indépendantes, sauf si l'inventaire du code/configuration de la version choisie révèle un appel qui l'exige.
-
-Le lecteur JavaScript `javascriptrrd` doit être considéré comme un consommateur aval. Si la compatibilité avec RPi-Monitor est exigée, le fichier généré doit lui rester lisible.
+Le contrat de compatibilité est donc : **tout fichier écrit par le crate doit être lisible sans modification par la version cible de `javascriptrrd`**. Les détails de ce que le lecteur consomme (magic, versions acceptées, `magic_float`, structures, CF supportées) sont dans `INVENTAIRE_P00.md` §5.
 
 ## 2. Sémantique générale de `create`
 
 La documentation RRDtool indique que `create` prépare un fichier RRD initialisé à la taille finale prévue, avec des données initialement inconnues. Le pas (`step`) définit l'intervalle de base ; chaque définition DS décrit une source de données ; les RRA définissent les archives consolidées conservées.
 
-Le contrat Rust de première version doit prendre en compte les catégories d'arguments suivantes :
+Le contrat Rust de première version doit prendre en compte les catégories d'arguments suivantes (API 100 % typée, ADR-008) :
 
 - chemin du fichier ;
 - heure de départ ;
 - pas de base ;
 - DS avec nom, type, heartbeat et min/max ;
-- RRA avec fonction de consolidation, facteur `xff`, nombre de pas par point consolidé et nombre de lignes.
+- RRA avec fonction de consolidation, facteur `xff`, nombre de pas par point consolidé et nombre de lignes ;
+- option explicite de remplacement en cas de fichier existant (ADR-005).
 
-### Paramètres observés dans le chemin étudié
+### Profils de fichiers observés
 
-Le code étudié construit les définitions DS dynamiquement et construit des RRA `AVERAGE` avec différents multiplicateurs du pas et nombres de lignes. Les valeurs doivent être reprises de la révision précise du code et de sa configuration. Le crate ne doit pas figer arbitrairement un unique tableau RRA pour toutes les installations.
+Les templates embarqués de RPi-Monitor produisent des fichiers d'un seul DS par fichier, avec des RRA `AVERAGE` à différents multiplicateurs du pas et nombres de lignes. Les valeurs exactes doivent être reprises de l'inventaire P00. Le crate ne doit pas figer arbitrairement un unique tableau RRA pour tous les profils.
 
-Exemples de formes de définitions rencontrées dans ce chemin :
+Formes de définitions rencontrées :
 
 ```text
 DS:<nom>:<type>:600:<min>:<max>
 RRA:AVERAGE:0.5:<steps>:<rows>
 ```
 
-Les exemples sont des formes de paramètres, pas des valeurs universelles. Le `heartbeat`, `min`, `max`, `steps` et `rows` effectifs doivent provenir de l'inventaire P00.
+Ce sont des formes de paramètres, pas des valeurs universelles. Le `heartbeat`, `min`, `max`, `steps` et `rows` effectifs doivent provenir de l'inventaire P00.
 
 ## 3. Sémantique générale de `update`
 
 La documentation amont décrit `update` comme une opération qui aligne/interpole les valeurs entrantes dans la base selon le pas et les propriétés des DS. `U` signifie que la valeur d'une source est inconnue ; ce n'est pas zéro.
 
-Le contrat Rust doit traiter, au moins pour le périmètre retenu :
+Le contrat Rust (typé) doit traiter, au moins pour le périmètre retenu :
 
-- une mise à jour avec le temps courant, lorsqu'elle est exprimée avec `N` dans le chemin compatible ;
+- une mise à jour avec le temps courant ou un horodatage explicite (`Timestamp`) ;
 - le nombre et l'ordre des valeurs par rapport aux DS ;
-- les valeurs numériques et inconnues ;
+- les valeurs numériques (`f64`) et inconnues (`UpdateValue::Unknown`) ;
 - les valeurs en dehors des contraintes min/max ;
 - le heartbeat et les intervalles sans données ;
 - les temps égaux ou antérieurs au dernier update ;
@@ -58,7 +52,7 @@ Le contrat Rust doit traiter, au moins pour le périmètre retenu :
 
 ## 4. Types DS : stratégie de portée
 
-Ne pas promettre tous les types DS de RRDtool dès la première version. P00 doit établir les types réellement émis dans les configurations RPi-Monitor supportées.
+Ne pas promettre tous les types DS de RRDtool dès la première version. P00 établit les types réellement présents dans les profils supportés.
 
 Ordre conseillé :
 
@@ -71,25 +65,15 @@ Les types `GAUGE`, `COUNTER`, `DERIVE` et `ABSOLUTE` ne sont pas interchangeable
 
 ## 5. Compatibilité de fichier
 
-C'est une décision de conception critique. Deux options existent :
-
-### Option A — fichier RRD compatible (recommandée)
-
-Le crate écrit le format binaire RRD adéquat et les consommateurs existants peuvent inspecter les fichiers sans patch privé.
+C'est une décision de conception critique (ADR-001 : format RRD standard retenu).
 
 Critères :
 
-- inspection par `rrdtool info` ou équivalent de la version de référence ;
+- lecture sans erreur par la version cible de `javascriptrrd` (consommateur cible) ;
+- inspection par `rrdtool info` ou équivalent de la version de référence (oracle de test) ;
 - résultats de lecture/inspection cohérents avec le comportement attendu ;
-- lecture avec la version cible de `javascriptrrd` ;
 - layout binaire de chaque architecture cible (taille de `long`, alignement, endianness) : le format RRD reprend la disposition mémoire C native ;
 - compatibilité vérifiée sur les fixtures et versions annoncées.
-
-### Option B — format privé
-
-Le crate utilise son propre stockage. Cette option réduit potentiellement le coût du format mais ne permet pas d'affirmer que le fichier est compatible RRDtool. Elle ne remplace pas directement la base RRD consommée par RPi-Monitor sans un adaptateur ou une évolution du lecteur.
-
-**Règle :** choisir A ou B explicitement au jalon P01. Ne pas les confondre dans l'API, la documentation ou les promesses de livraison.
 
 ## 6. Comparaison avec l'implémentation de référence
 
@@ -104,24 +88,24 @@ Pour un jeu d'entrées identique :
 5. conserver les différences acceptées avec une raison, une version d'outil et un cas de test ;
 6. ne jamais considérer une différence comme acceptable uniquement parce qu'elle rend le test plus facile.
 
-Pour les scénarios utilisant `N`, fixer ou injecter l'horloge si cela est possible, ou contrôler les différences de temps par une méthode documentée. Un test ne doit pas dépendre d'une course avec l'horloge système.
+Pour les scénarios utilisant le temps courant, fixer ou injecter l'horloge si cela est possible, ou contrôler les différences de temps par une méthode documentée. Un test ne doit pas dépendre d'une course avec l'horloge système.
 
-## 7. Hors périmètre de la V1 (sauf découverte contraire à P00)
+## 7. Hors périmètre de la V1
 
-- génération de graphes PNG/SVG par `RRDs::graph` ;
-- API publique d'exportation (`xport`) ;
+- génération de graphes PNG/SVG ;
+- API publique d'exportation ;
 - outils de maintenance (`tune`, `resize`, `restore`, `dump`) ;
 - tous les formats historiques ou toutes les versions historiques de fichiers RRD ;
-- toutes les fonctions de consolidation et types DS possibles sans justification par la configuration ;
+- toutes les fonctions de consolidation et types DS possibles sans justification par les profils de fichiers ;
 - service daemon ou intégration `rrdcached` ;
-- promesse de compatibilité avec toute version présente et future de RRDtool.
+- promesse de compatibilité avec toute version présente et future de RRDtool ou d'autres lecteurs ;
+- tout pont vers un langage appelant (FFI, module Perl, CLI) — le crate est une bibliothèque pure (ADR-008).
 
-Le lecteur JavaScript peut rester responsable de la visualisation tant que son accès aux fichiers produits est préservé et validé.
+Le lecteur JavaScript reste responsable de la visualisation tant que son accès aux fichiers produits est préservé et validé.
 
 ## 8. Références techniques
 
 - [RRDtool — rrdcreate](https://oss.oetiker.ch/rrdtool/doc/rrdcreate.en.html)
 - [RRDtool — rrdupdate](https://oss.oetiker.ch/rrdtool/doc/rrdupdate.en.html)
 - [Source amont de la création RRD](https://github.com/oetiker/rrdtool/blob/master/src/rrd_create.c)
-- [RPi-Monitor — rpimonitord](https://github.com/RPi-Monitor/RPi-Monitor/blob/main/src/usr/bin/rpimonitord)
-- [RPi-Monitor — lecteur JavaScript RRD](https://github.com/RPi-Monitor/RPi-Monitor/tree/main/src/usr/share/rpimonitor/web/js/javascriptrrd)
+- [RPi-Monitor — lecteur JavaScript RRD `javascriptrrd`](https://github.com/RPi-Monitor/RPi-Monitor/tree/main/src/usr/share/rpimonitor/web/js/javascriptrrd)
