@@ -36,7 +36,8 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use format::{
-    AlignedWriter, CdpPrep, DsDef, FixedStr, LiveHead, PdpPrep, RraDef, RraPtr, StatHead,
+    AlignedWriter, CdpPrep, DsDef, FixedStr, LiveHead, PdpPrep, RraDef, RraPtr, RrdFile, StatHead,
+    NAN_UNKNOWN,
 };
 
 /// Parameters of the P02 skeleton: 1 `GAUGE` DS, 1 `AVERAGE` RRA.
@@ -49,8 +50,8 @@ pub struct SkeletonSpec {
     pub ds_name: &'static str,
     /// Data source type (`GAUGE` or `DERIVE` in V1).
     pub ds_type: &'static str,
-    /// DS heartbeat in seconds.
-    pub heartbeat: f64,
+    /// DS heartbeat in seconds (stored as a native `unsigned long`).
+    pub heartbeat: u64,
     /// RRA consolidation function (`AVERAGE` in V1).
     pub rra_cf: &'static str,
     /// RRA `xff` factor.
@@ -68,7 +69,7 @@ impl Default for SkeletonSpec {
             start: 0,
             ds_name: "value",
             ds_type: "GAUGE",
-            heartbeat: 600.0,
+            heartbeat: 600,
             rra_cf: "AVERAGE",
             xff: 0.5,
             pdp_cnt: 1,
@@ -97,12 +98,14 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
         rra_cnt: 1,
         pdp_step: spec.step,
     };
+    // `U` bounds are stored as the oracle's NaN bit pattern so the file is
+    // byte-identical to `rrdtool create ... DS:...:U:U`.
     let ds = DsDef::new(
         spec.ds_name,
         spec.ds_type,
         spec.heartbeat,
-        f64::NAN,
-        f64::NAN,
+        NAN_UNKNOWN,
+        NAN_UNKNOWN,
     )
     .map_err(invalid_input)?;
     let rra = RraDef {
@@ -115,32 +118,24 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
         last_up: spec.start,
         last_up_usec: 0,
     };
-    let pdp = PdpPrep {
-        last_ds: FixedStr::new("").map_err(invalid_input)?,
-        scratch: [0.0; format::PAR_COUNT],
-    };
-    let cdp = CdpPrep {
-        scratch: [0.0; format::PAR_COUNT],
-    };
+    let pdp = PdpPrep::unknown();
+    let cdp = CdpPrep::unknown();
     let ptr = RraPtr { cur_row: 0 };
+    let rows = [spec.row_cnt];
+    let image = RrdFile {
+        head,
+        ds_defs: &[ds],
+        rra_defs: &[rra],
+        live,
+        pdp_preps: &[pdp],
+        cdp_preps: &[cdp],
+        rra_ptrs: &[ptr],
+        rows: &rows,
+    };
 
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut w = AlignedWriter::new(BufWriter::new(file));
-
-    format::write_magic(&mut w)?;
-    head.write_to(&mut w)?;
-    ds.write_to(&mut w)?;
-    rra.write_to(&mut w)?;
-    live.write_to(&mut w)?;
-    pdp.write_to(&mut w)?;
-    cdp.write_to(&mut w)?;
-    ptr.write_to(&mut w)?;
-
-    // data: row_cnt * ds_cnt doubles, initialized to NaN (unknown)
-    for _ in 0..spec.row_cnt {
-        w.write_double(f64::NAN)?;
-    }
-
+    image.write_to(&mut w)?;
     w.into_inner().flush()
 }
 

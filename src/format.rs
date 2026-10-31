@@ -54,6 +54,13 @@ pub(crate) const DOUBLE_SIZE: usize = std::mem::size_of::<f64>();
 /// Number of `par[10]` doubles in each header structure.
 pub(crate) const PAR_COUNT: usize = 10;
 
+/// The exact NaN bit pattern `rrdtool create` writes for "unknown" values
+/// (verified against the oracle: `0xFFF8_0000_0000_0000`, i.e. a negative
+/// quiet NaN — not the `f64::NAN` constant's `0x7FF8_...` pattern). Used for
+/// the initial `pdp_prep`/`cdp_prep` values and the data ring buffers so our
+/// files are byte-identical to the oracle's.
+pub(crate) const NAN_UNKNOWN: f64 = f64::from_bits(0xFFF8_0000_0000_0000);
+
 /// Fixed length of a DS name (`ds_nam[20]`).
 pub(crate) const DS_NAM_LEN: usize = 20;
 /// Fixed length of a DS type (`dst[20]`).
@@ -493,16 +500,18 @@ impl StatHead {
     }
 }
 
-/// `ds_def`: one data source definition. `par[0]` = heartbeat, `par[1]` = min,
-/// `par[2]` = max (NaN = unknown/`U`).
+/// `ds_def`: one data source definition. `par[0]` = heartbeat stored as a
+/// **native `unsigned long`** (verified against rrdtool-created files:
+/// `rrdtool info` reads it as an integer), `par[1]` = min and `par[2]` = max
+/// as doubles (NaN = unknown/`U`), `par[3..10]` unused doubles.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DsDef {
     /// DS name (`ds_nam[20]`).
     pub name: FixedStr<DS_NAM_LEN>,
     /// DS type (`dst[20]`).
     pub dst: FixedStr<DST_LEN>,
-    /// Heartbeat in seconds.
-    pub heartbeat: f64,
+    /// Heartbeat in seconds (native `unsigned long` in the file).
+    pub heartbeat: u64,
     /// Lower bound (NaN = `U`).
     pub min: f64,
     /// Upper bound (NaN = `U`).
@@ -518,7 +527,7 @@ impl DsDef {
     pub(crate) fn new(
         name: &str,
         dst: &str,
-        heartbeat: f64,
+        heartbeat: u64,
         min: f64,
         max: f64,
     ) -> Result<Self, FormatError> {
@@ -535,31 +544,35 @@ impl DsDef {
         w.pad_to(Self::ALIGN)?;
         w.write_bytes(self.name.as_bytes())?;
         w.write_bytes(self.dst.as_bytes())?;
-        w.write_par(&[
-            self.heartbeat,
-            self.min,
-            self.max,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        ])
+        w.write_ulong(self.heartbeat)?; // par[0]: native unsigned long
+                                        // par[0] is a `unival` union: it occupies DOUBLE_SIZE bytes even when
+                                        // the ulong is only ULONG_SIZE (4 on 32-bit targets).
+        w.pad_to(DOUBLE_SIZE)?;
+        w.write_double(self.min)?; // par[1]
+        w.write_double(self.max)?; // par[2]
+        for _ in 3..PAR_COUNT {
+            w.write_double(0.0)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn read_from(r: &mut AlignedReader) -> Result<Self, FormatError> {
         r.pad_to(Self::ALIGN)?;
         let name = r.read_fixed_str::<DS_NAM_LEN>()?;
         let dst = r.read_fixed_str::<DST_LEN>()?;
-        let par = r.read_par()?;
+        let heartbeat = r.read_ulong()?; // par[0]: native unsigned long
+        r.pad_to(DOUBLE_SIZE)?; // unival union: skip to the next 8-byte slot
+        let min = r.read_double()?; // par[1]
+        let max = r.read_double()?; // par[2]
+        for _ in 3..PAR_COUNT {
+            r.read_double()?;
+        }
         Ok(Self {
             name,
             dst,
-            heartbeat: par[0],
-            min: par[1],
-            max: par[2],
+            heartbeat,
+            min,
+            max,
         })
     }
 
@@ -665,8 +678,9 @@ impl LiveHead {
 }
 
 /// `pdp_prep`: per-DS preparation state. `last_ds[30]` holds the last raw
-/// value as a string; `scratch[10]` holds the PDP accumulators (`scratch[0]` =
-/// value, `scratch[1]` = unknown seconds).
+/// value as a string; `scratch[10]` holds the PDP accumulators. Oracle-verified
+/// order: `scratch[0]` = unknown seconds (shown as an integer by
+/// `rrdtool info`), `scratch[1]` = value.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PdpPrep {
     /// Last raw value as a string (`last_ds[30]`).
@@ -679,6 +693,18 @@ impl PdpPrep {
     pub(crate) const ALIGN: usize = DOUBLE_ALIGN;
     pub(crate) const ENCODED_LEN: usize =
         align_up(LAST_DS_LEN, DOUBLE_ALIGN) + PAR_COUNT * DOUBLE_SIZE;
+
+    /// Initial state written by `create` (verified against the rrdtool
+    /// oracle): `last_ds = "U"`, `scratch[0]` (unknown_sec) = 0,
+    /// `scratch[1]` (value) = NaN, rest zero.
+    pub(crate) fn unknown() -> Self {
+        let mut scratch = [0.0; PAR_COUNT];
+        scratch[1] = NAN_UNKNOWN;
+        // "U" always fits in last_ds[30]; fall back to an empty field otherwise.
+        let last_ds =
+            FixedStr::new("U").unwrap_or_else(|_| FixedStr::from_bytes([0u8; LAST_DS_LEN]));
+        Self { last_ds, scratch }
+    }
 
     pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
         w.pad_to(Self::ALIGN)?;
@@ -712,6 +738,14 @@ pub(crate) struct CdpPrep {
 impl CdpPrep {
     pub(crate) const ALIGN: usize = DOUBLE_ALIGN;
     pub(crate) const ENCODED_LEN: usize = PAR_COUNT * DOUBLE_SIZE;
+
+    /// Initial state written by `create` (verified against the rrdtool
+    /// oracle): `scratch[0]` (value) = NaN, rest zero.
+    pub(crate) fn unknown() -> Self {
+        let mut scratch = [0.0; PAR_COUNT];
+        scratch[0] = NAN_UNKNOWN;
+        Self { scratch }
+    }
 
     pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
         w.pad_to(Self::ALIGN)?;
@@ -811,15 +845,18 @@ pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<
     pos = pos.checked_add(rra_cnt.checked_mul(RraDef::ENCODED_LEN as u64)?)?;
     let live_head_off = align_up_u64(pos, LiveHead::ALIGN as u64)?;
     pos = live_head_off.checked_add(LiveHead::ENCODED_LEN as u64)?;
-    let pdp_prep_off = pos;
-    pos = pos.checked_add(ds_cnt.checked_mul(PdpPrep::ENCODED_LEN as u64)?)?;
-    let cdp_prep_off = pos;
+    let pdp_prep_off = align_up_u64(pos, PdpPrep::ALIGN as u64)?;
+    pos = pdp_prep_off.checked_add(ds_cnt.checked_mul(PdpPrep::ENCODED_LEN as u64)?)?;
+    let cdp_prep_off = align_up_u64(pos, CdpPrep::ALIGN as u64)?;
     let cdp_cnt = ds_cnt.checked_mul(rra_cnt)?;
     let cdp_bytes = cdp_cnt.checked_mul(CdpPrep::ENCODED_LEN as u64)?;
     pos = pos.checked_add(cdp_bytes)?;
     let rra_ptr_off = align_up_u64(pos, RraPtr::ALIGN as u64)?;
     pos = rra_ptr_off.checked_add(rra_cnt.checked_mul(RraPtr::ENCODED_LEN as u64)?)?;
-    let data_off = align_up_u64(pos, DOUBLE_ALIGN as u64)?;
+    // The data section is only ulong-aligned: the armhf oracle has
+    // header_size = 556 (556 % 8 == 4), i.e. rrdtool writes the doubles
+    // back-to-back without double-aligning the section start.
+    let data_off = align_up_u64(pos, ULONG_ALIGN as u64)?;
     let mut data = 0u64;
     for &r in rows {
         data = data.checked_add(r.checked_mul(ds_cnt)?.checked_mul(DOUBLE_SIZE as u64)?)?;
@@ -835,6 +872,92 @@ pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<
         data_off: usize::try_from(data_off).ok()?,
         total_len: usize::try_from(total_len).ok()?,
     })
+}
+
+/// A complete RRD file image: all header structures plus the data ring
+/// buffers (initialized to NaN = unknown). `write_to` serializes it with the
+/// exact C layout computed by [`compute_layout`].
+pub(crate) struct RrdFile<'a> {
+    /// `stat_head` body (counts + step).
+    pub head: StatHead,
+    /// `ds_def[ds_cnt]`.
+    pub ds_defs: &'a [DsDef],
+    /// `rra_def[rra_cnt]`.
+    pub rra_defs: &'a [RraDef],
+    /// `live_head`.
+    pub live: LiveHead,
+    /// `pdp_prep[ds_cnt]`.
+    pub pdp_preps: &'a [PdpPrep],
+    /// `cdp_prep[ds_cnt * rra_cnt]`.
+    pub cdp_preps: &'a [CdpPrep],
+    /// `rra_ptr[rra_cnt]`.
+    pub rra_ptrs: &'a [RraPtr],
+    /// Rows of each RRA (data section sizes), in RRA order.
+    pub rows: &'a [u64],
+}
+
+impl RrdFile<'_> {
+    /// Layout of this file image, or `None` if it overflows.
+    pub(crate) fn layout(&self) -> Option<FileLayout> {
+        compute_layout(self.head.ds_cnt, self.head.rra_cnt, self.rows)
+    }
+
+    /// Writes the whole file image. Fails with `InvalidInput` if the section
+    /// counts are inconsistent with the header or if the layout overflows;
+    /// propagates any underlying writer error. On success exactly
+    /// `layout().total_len` bytes have been written.
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+        let expected_cdp = self.head.ds_cnt.checked_mul(self.head.rra_cnt);
+        let consistent = self.ds_defs.len() as u64 == self.head.ds_cnt
+            && self.rra_defs.len() as u64 == self.head.rra_cnt
+            && self.pdp_preps.len() as u64 == self.head.ds_cnt
+            && expected_cdp.is_some_and(|c| c == self.cdp_preps.len() as u64)
+            && self.rra_ptrs.len() as u64 == self.head.rra_cnt
+            && self.rows.len() as u64 == self.head.rra_cnt;
+        if !consistent {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "inconsistent RrdFile section counts",
+            ));
+        }
+        let layout = self
+            .layout()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file layout overflows"))?;
+
+        write_magic(w)?;
+        self.head.write_to(w)?;
+        for ds in self.ds_defs {
+            ds.write_to(w)?;
+        }
+        for rra in self.rra_defs {
+            rra.write_to(w)?;
+        }
+        self.live.write_to(w)?;
+        for p in self.pdp_preps {
+            p.write_to(w)?;
+        }
+        for c in self.cdp_preps {
+            c.write_to(w)?;
+        }
+        for p in self.rra_ptrs {
+            p.write_to(w)?;
+        }
+        // Data ring buffers: rows[i] * ds_cnt doubles per RRA, unknown.
+        // The products cannot overflow: compute_layout checked them.
+        // Doubles are written back-to-back (no double alignment of the
+        // section start — verified against the armhf oracle, header_size 556).
+        w.pad_to(ULONG_ALIGN)?;
+        for &r in self.rows {
+            for _ in 0..r * self.head.ds_cnt {
+                w.write_bytes(&NAN_UNKNOWN.to_le_bytes())?;
+            }
+        }
+
+        // The unit tests assert pos == total_len for several configurations;
+        // in release builds the check is compiled out.
+        debug_assert_eq!(w.pos(), layout.total_len);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1203,7 +1326,7 @@ mod tests {
 
     #[test]
     fn ds_def_round_trip() {
-        let d = DsDef::new("cpu", "GAUGE", 600.0, f64::NAN, f64::NAN).unwrap();
+        let d = DsDef::new("cpu", "GAUGE", 600, f64::NAN, f64::NAN).unwrap();
         let bytes = d.encode().unwrap();
         assert_eq!(bytes.len(), DsDef::ENCODED_LEN);
         assert_eq!(
@@ -1217,14 +1340,14 @@ mod tests {
         let back = DsDef::decode(&bytes).unwrap();
         assert_eq!(back.name.as_str(), Some("cpu"));
         assert_eq!(back.dst.as_str(), Some("GAUGE"));
-        assert_eq!(back.heartbeat, 600.0);
+        assert_eq!(back.heartbeat, 600);
         assert!(back.min.is_nan());
         assert!(back.max.is_nan());
     }
 
     #[test]
     fn ds_def_rejects_too_long_name() {
-        let err = DsDef::new(&"x".repeat(DS_NAM_LEN + 1), "GAUGE", 600.0, 0.0, 1.0).unwrap_err();
+        let err = DsDef::new(&"x".repeat(DS_NAM_LEN + 1), "GAUGE", 600, 0.0, 1.0).unwrap_err();
         assert!(matches!(err, FormatError::StringTooLong { .. }));
     }
 
@@ -1234,6 +1357,20 @@ mod tests {
             DsDef::decode(&[0u8; 10]),
             Err(FormatError::UnexpectedEof { .. })
         ));
+    }
+
+    #[test]
+    fn ds_def_encodes_heartbeat_as_native_ulong() {
+        // Oracle-verified: par[0] is a native unsigned long, not a double
+        // (rrdtool info reports `minimal_heartbeat = 600`, not the bit
+        // pattern of 600.0).
+        let d = DsDef::new("value", "GAUGE", 600, f64::NAN, f64::NAN).unwrap();
+        let bytes = d.encode().unwrap();
+        let off = DS_NAM_LEN + DST_LEN; // 40, already double-aligned
+        assert_eq!(
+            &bytes[off..off + ULONG_SIZE],
+            &600u64.to_le_bytes()[..ULONG_SIZE]
+        );
     }
 
     #[test]
@@ -1288,6 +1425,22 @@ mod tests {
     }
 
     #[test]
+    fn pdp_prep_unknown_matches_oracle_initial_state() {
+        // Oracle-verified fresh `rrdtool create`: last_ds = "U",
+        // scratch[0] (unknown_sec) = 0, scratch[1] (value) = NaN, rest 0.
+        let p = PdpPrep::unknown();
+        assert_eq!(p.last_ds.as_str(), Some("U"));
+        assert_eq!(p.scratch[0], 0.0);
+        assert_eq!(p.scratch[1].to_bits(), NAN_UNKNOWN.to_bits());
+        assert!(p.scratch[1].is_nan());
+        assert_eq!(&p.scratch[2..], &[0.0; 8]);
+        let back = PdpPrep::decode(&p.encode().unwrap()).unwrap();
+        assert_eq!(back.last_ds.as_str(), Some("U"));
+        assert_eq!(back.scratch[0], 0.0);
+        assert_eq!(back.scratch[1].to_bits(), NAN_UNKNOWN.to_bits());
+    }
+
+    #[test]
     fn cdp_prep_round_trip() {
         let c = CdpPrep {
             scratch: [3.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -1297,6 +1450,28 @@ mod tests {
         let back = CdpPrep::decode(&bytes).unwrap();
         assert_eq!(back.scratch[0], 3.0);
         assert!(back.scratch[1].is_nan());
+    }
+
+    #[test]
+    fn cdp_prep_unknown_matches_oracle_initial_state() {
+        // Oracle-verified fresh `rrdtool create`: scratch[0] (value) = NaN
+        // with the oracle's exact bit pattern, remaining scratch = 0.
+        let c = CdpPrep::unknown();
+        assert_eq!(c.scratch[0].to_bits(), NAN_UNKNOWN.to_bits());
+        assert!(c.scratch[0].is_nan());
+        assert_eq!(&c.scratch[1..], &[0.0; 9]);
+        let back = CdpPrep::decode(&c.encode().unwrap()).unwrap();
+        assert_eq!(back.scratch[0].to_bits(), NAN_UNKNOWN.to_bits());
+        assert_eq!(&back.scratch[1..], &[0.0; 9]);
+    }
+
+    #[test]
+    fn nan_unknown_uses_the_oracle_bit_pattern() {
+        // rrdtool writes 0xFFF8_0000_0000_0000 (negative quiet NaN) for
+        // unknown values, not the 0x7FF8_... pattern of `f64::NAN`.
+        assert_eq!(NAN_UNKNOWN.to_bits(), 0xFFF8_0000_0000_0000);
+        assert!(NAN_UNKNOWN.is_nan());
+        assert_ne!(NAN_UNKNOWN.to_bits(), f64::NAN.to_bits());
     }
 
     #[test]
@@ -1344,8 +1519,9 @@ mod tests {
         assert_eq!(l.pdp_prep_off, 360);
         assert_eq!(l.cdp_prep_off, 472);
         assert_eq!(l.rra_ptr_off, 552);
-        assert_eq!(l.data_off, 560);
-        assert_eq!(l.total_len, 640);
+        // armhf oracle: header_size = 556 (data section not double-aligned).
+        assert_eq!(l.data_off, 556);
+        assert_eq!(l.total_len, 636);
     }
 
     #[test]
@@ -1380,6 +1556,317 @@ mod tests {
         assert!(compute_layout(ds, rra, &[]).is_none());
         // A moderate product fits on every target (also in a 32-bit usize).
         assert!(compute_layout(1000, 1000, &[]).is_some());
+    }
+
+    struct SampleParts {
+        head: StatHead,
+        ds: Vec<DsDef>,
+        rras: Vec<RraDef>,
+        live: LiveHead,
+        pdps: Vec<PdpPrep>,
+        cdps: Vec<CdpPrep>,
+        ptrs: Vec<RraPtr>,
+    }
+
+    fn build_parts(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> SampleParts {
+        let head = StatHead {
+            ds_cnt,
+            rra_cnt,
+            pdp_step: 10,
+        };
+        let ds = (0..ds_cnt)
+            .map(|i| DsDef::new(&format!("ds{i}"), "GAUGE", 600, f64::NAN, f64::NAN).unwrap())
+            .collect();
+        let rras = (0..rra_cnt)
+            .map(|i| RraDef {
+                cf: FixedStr::new("AVERAGE").unwrap(),
+                row_cnt: rows[i as usize],
+                pdp_cnt: i + 1,
+                xff: 0.5,
+            })
+            .collect();
+        let live = LiveHead {
+            last_up: 1_700_000_000,
+            last_up_usec: 0,
+        };
+        let pdps = (0..ds_cnt)
+            .map(|_| PdpPrep {
+                last_ds: FixedStr::new("").unwrap(),
+                scratch: [0.0; PAR_COUNT],
+            })
+            .collect();
+        let cdps = (0..ds_cnt * rra_cnt)
+            .map(|_| CdpPrep {
+                scratch: [0.0; PAR_COUNT],
+            })
+            .collect();
+        let ptrs = (0..rra_cnt).map(|i| RraPtr { cur_row: i }).collect();
+        SampleParts {
+            head,
+            ds,
+            rras,
+            live,
+            pdps,
+            cdps,
+            ptrs,
+        }
+    }
+
+    fn sample_file<'a>(p: &'a SampleParts, rows: &'a [u64]) -> RrdFile<'a> {
+        RrdFile {
+            head: p.head.clone(),
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &p.pdps,
+            cdp_preps: &p.cdps,
+            rra_ptrs: &p.ptrs,
+            rows,
+        }
+    }
+
+    #[test]
+    fn write_file_round_trip_multi_ds_rra() {
+        let rows = [10u64, 20, 30];
+        let p = build_parts(2, 3, &rows);
+        let file = sample_file(&p, &rows);
+        let layout = file.layout().unwrap();
+
+        let mut w = AlignedWriter::new(Vec::new());
+        file.write_to(&mut w).unwrap();
+        let buf = w.into_inner();
+        assert_eq!(buf.len(), layout.total_len);
+
+        // Read the file back section by section; each reader must land exactly
+        // on the next section offset computed by compute_layout.
+        let mut r = AlignedReader::new(&buf);
+        read_magic(&mut r).unwrap();
+        assert_eq!(StatHead::read_from(&mut r).unwrap(), p.head);
+        assert_eq!(r.pos(), layout.ds_def_off);
+        for d in &p.ds {
+            let back = DsDef::read_from(&mut r).unwrap();
+            assert_eq!(back.name, d.name);
+            assert_eq!(back.dst, d.dst);
+            assert_eq!(back.heartbeat, d.heartbeat);
+            // NaN != NaN: compare the unknown bounds explicitly.
+            assert!(back.min.is_nan() && d.min.is_nan());
+            assert!(back.max.is_nan() && d.max.is_nan());
+        }
+        assert_eq!(r.pos(), layout.rra_def_off);
+        for rra in &p.rras {
+            assert_eq!(RraDef::read_from(&mut r).unwrap(), *rra);
+        }
+        assert_eq!(r.pos(), layout.live_head_off);
+        assert_eq!(LiveHead::read_from(&mut r).unwrap(), p.live);
+        assert_eq!(r.pos(), layout.pdp_prep_off);
+        for pdp in &p.pdps {
+            assert_eq!(PdpPrep::read_from(&mut r).unwrap(), *pdp);
+        }
+        assert_eq!(r.pos(), layout.cdp_prep_off);
+        for cdp in &p.cdps {
+            assert_eq!(CdpPrep::read_from(&mut r).unwrap(), *cdp);
+        }
+        assert_eq!(r.pos(), layout.rra_ptr_off);
+        for ptr in &p.ptrs {
+            assert_eq!(RraPtr::read_from(&mut r).unwrap(), *ptr);
+        }
+        // The data section is only ulong-aligned (armhf oracle: header_size
+        // 556), so consume just the ulong padding here.
+        r.pad_to(ULONG_ALIGN).unwrap();
+        assert_eq!(r.pos(), layout.data_off);
+        // Data section: every double is NaN (unknown), written back-to-back.
+        while r.remaining() > 0 {
+            let b = r.read_bytes(DOUBLE_SIZE).unwrap();
+            assert!(f64::from_le_bytes(b.try_into().unwrap()).is_nan());
+        }
+        assert_eq!(r.pos(), layout.total_len);
+    }
+
+    #[test]
+    fn write_file_size_matches_layout_for_several_configs() {
+        for (ds_cnt, rra_cnt, rows) in [
+            (1u64, 1u64, vec![10u64]),
+            (2, 3, vec![10, 20, 30]),
+            (3, 1, vec![7]),
+            (1, 5, vec![1, 2, 3, 4, 5]),
+        ] {
+            let p = build_parts(ds_cnt, rra_cnt, &rows);
+            let file = sample_file(&p, &rows);
+            let mut w = AlignedWriter::new(Vec::new());
+            file.write_to(&mut w).unwrap();
+            assert_eq!(
+                w.pos(),
+                file.layout().unwrap().total_len,
+                "ds_cnt={ds_cnt} rra_cnt={rra_cnt}"
+            );
+        }
+    }
+
+    /// Writer that fails with `WriteZero` once `limit` bytes have been written.
+    struct FailingWriter {
+        limit: usize,
+        written: usize,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.written >= self.limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "injected write failure",
+                ));
+            }
+            let n = buf.len().min(self.limit - self.written);
+            self.written += n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_file_propagates_writer_errors() {
+        let rows = [10u64];
+        let p = build_parts(1, 1, &rows);
+        let file = sample_file(&p, &rows);
+        let total = file.layout().unwrap().total_len;
+        // Every limit below the total size must surface the writer error.
+        for limit in [0usize, 5, 100, 500, total - 1] {
+            let mut w = AlignedWriter::new(FailingWriter { limit, written: 0 });
+            let err = file.write_to(&mut w).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WriteZero, "limit={limit}");
+        }
+    }
+
+    #[test]
+    fn write_file_rejects_each_inconsistent_section_count() {
+        let rows = [10u64, 20];
+        let p = build_parts(1, 2, &rows);
+        let mut w = AlignedWriter::new(Vec::new());
+        // Baseline: consistent counts are accepted.
+        sample_file(&p, &rows).write_to(&mut w).unwrap();
+
+        // Each mutation breaks exactly one count check.
+        let mut head = p.head.clone();
+        head.ds_cnt = 2; // ds_defs/pdp_preps too short
+        let file = RrdFile {
+            head,
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &p.pdps,
+            cdp_preps: &p.cdps,
+            rra_ptrs: &p.ptrs,
+            rows: &rows,
+        };
+        let err = file
+            .write_to(&mut AlignedWriter::new(Vec::new()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let mut head = p.head.clone();
+        head.rra_cnt = 3; // rra_defs/rows/ptrs too short
+        let file = RrdFile {
+            head,
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &p.pdps,
+            cdp_preps: &p.cdps,
+            rra_ptrs: &p.ptrs,
+            rows: &rows,
+        };
+        let err = file
+            .write_to(&mut AlignedWriter::new(Vec::new()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // pdp_preps longer than ds_cnt
+        let mut pdps = p.pdps.clone();
+        pdps.push(PdpPrep {
+            last_ds: FixedStr::new("").unwrap(),
+            scratch: [0.0; PAR_COUNT],
+        });
+        let file = RrdFile {
+            head: p.head.clone(),
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &pdps,
+            cdp_preps: &p.cdps,
+            rra_ptrs: &p.ptrs,
+            rows: &rows,
+        };
+        let err = file
+            .write_to(&mut AlignedWriter::new(Vec::new()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // cdp_preps longer than ds_cnt * rra_cnt
+        let mut cdps = p.cdps.clone();
+        cdps.push(CdpPrep {
+            scratch: [0.0; PAR_COUNT],
+        });
+        let file = RrdFile {
+            head: p.head.clone(),
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &p.pdps,
+            cdp_preps: &cdps,
+            rra_ptrs: &p.ptrs,
+            rows: &rows,
+        };
+        let err = file
+            .write_to(&mut AlignedWriter::new(Vec::new()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // rra_ptrs shorter than rra_cnt
+        let ptrs = &p.ptrs[..1];
+        let file = RrdFile {
+            head: p.head.clone(),
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &p.pdps,
+            cdp_preps: &p.cdps,
+            rra_ptrs: ptrs,
+            rows: &rows,
+        };
+        let err = file
+            .write_to(&mut AlignedWriter::new(Vec::new()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // rows shorter than rra_cnt
+        let short_rows = &rows[..1];
+        let file = RrdFile {
+            head: p.head.clone(),
+            ds_defs: &p.ds,
+            rra_defs: &p.rras,
+            live: p.live.clone(),
+            pdp_preps: &p.pdps,
+            cdp_preps: &p.cdps,
+            rra_ptrs: &p.ptrs,
+            rows: short_rows,
+        };
+        let err = file
+            .write_to(&mut AlignedWriter::new(Vec::new()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn write_file_rejects_overflowing_layout() {
+        let rows = [u64::MAX];
+        let p = build_parts(1, 1, &rows);
+        let file = sample_file(&p, &rows);
+        let mut w = AlignedWriter::new(Vec::new());
+        let err = file.write_to(&mut w).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
