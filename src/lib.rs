@@ -337,6 +337,7 @@ mod tests {
     fn skeleton_file_has_expected_size() {
         let dir = std::env::temp_dir();
         let path = dir.join("rrrdb_p02_test_size.rrd");
+        let _ = std::fs::remove_file(&path);
         let spec = SkeletonSpec::default();
         write_skeleton(&path, &spec).unwrap();
 
@@ -347,11 +348,51 @@ mod tests {
     }
 
     #[test]
+    fn skeleton_file_size_matches_skeleton_len_for_several_row_counts() {
+        // Guards the duplicated layout logic of write_skeleton vs skeleton_len:
+        // any divergence (e.g. row_cnt * 8 vs row_cnt + 8) shows up here.
+        for row_cnt in [1u64, 10, 11, 1000] {
+            let path = std::env::temp_dir().join(format!("rrrdb_p02_test_size_{row_cnt}.rrd"));
+            let _ = std::fs::remove_file(&path);
+            let spec = SkeletonSpec {
+                row_cnt,
+                ..Default::default()
+            };
+            write_skeleton(&path, &spec).unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            assert_eq!(
+                meta.len() as usize,
+                skeleton_len(row_cnt),
+                "row_cnt={row_cnt}"
+            );
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
     fn fixed_str_rejects_too_long_input() {
         let mut buf = Vec::new();
         let mut w = AlignedWriter::new(&mut buf);
         let result = w.write_fixed_str(&"x".repeat(21), 20);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn fixed_str_accepts_exactly_len_bytes_without_padding() {
+        // Boundary: len == field length must be accepted (not rejected) and
+        // produce no padding bytes.
+        let mut buf = Vec::new();
+        let mut w = AlignedWriter::new(&mut buf);
+        w.write_fixed_str(&"x".repeat(20), 20).unwrap();
+        assert_eq!(buf, vec![b'x'; 20]);
+    }
+
+    #[test]
+    fn fixed_str_pads_shorter_input_with_nul() {
+        let mut buf = Vec::new();
+        let mut w = AlignedWriter::new(&mut buf);
+        w.write_fixed_str("ab", 5).unwrap();
+        assert_eq!(buf, b"ab\0\0\0");
     }
 
     #[test]
