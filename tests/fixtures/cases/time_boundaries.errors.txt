@@ -1,0 +1,9 @@
+# rrdtool update errors (expected), case time_boundaries
+
+$ rrdtool update time_boundaries.rrd 1700000010:2.0   # same timestamp as last update
+ERROR: rrd/time_boundaries.rrd: illegal attempt to update using time 1700000010 when last update time is 1700000010 (minimum one second step)
+exit code: 1
+
+$ rrdtool update time_boundaries.rrd 1700000000:5.0   # earlier than last update
+ERROR: rrd/time_boundaries.rrd: illegal attempt to update using time 1700000000 when last update time is 1700000010 (minimum one second step)
+exit code: 1

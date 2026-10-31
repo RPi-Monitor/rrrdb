@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE rrd SYSTEM "https://oss.oetiker.ch/rrdtool/rrdtool.dtd">
+<!-- Round Robin Database Dump -->
+<rrd>
+	<version>0003</version>
+	<step>10</step> <!-- Seconds -->
+	<lastupdate>1700000030</lastupdate> <!-- 2023-11-14 23:13:50 +0100 -->
+
+	<ds>
+		<name> load </name>
+		<type> GAUGE </type>
+		<minimal_heartbeat>600</minimal_heartbeat>
+		<min>NaN</min>
+		<max>NaN</max>
+
+		<!-- PDP Status -->
+		<last_ds>U</last_ds>
+		<value>NaN</value>
+		<unknown_sec> 0 </unknown_sec>
+	</ds>
+
+	<ds>
+		<name> net </name>
+		<type> DERIVE </type>
+		<minimal_heartbeat>600</minimal_heartbeat>
+		<min>0.0000000000e+00</min>
+		<max>NaN</max>
+
+		<!-- PDP Status -->
+		<last_ds>400</last_ds>
+		<value>0.0000000000e+00</value>
+		<unknown_sec> 0 </unknown_sec>
+	</ds>
+
+	<!-- Round Robin Archives -->
+	<rra>
+		<cf>AVERAGE</cf>
+		<pdp_per_row>1</pdp_per_row> <!-- 10 seconds -->
+
+		<params>
+		<xff>5.0000000000e-01</xff>
+		</params>
+		<cdp_prep>
+			<ds>
+			<primary_value>NaN</primary_value>
+			<secondary_value>0.0000000000e+00</secondary_value>
+			<value>NaN</value>
+			<unknown_datapoints>0</unknown_datapoints>
+			</ds>
+			<ds>
+			<primary_value>1.5000000000e+01</primary_value>
+			<secondary_value>0.0000000000e+00</secondary_value>
+			<value>NaN</value>
+			<unknown_datapoints>0</unknown_datapoints>
+			</ds>
+		</cdp_prep>
+		<database>
+			<!-- 2023-11-14 23:12:20 +0100 / 1699999940 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:12:30 +0100 / 1699999950 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:12:40 +0100 / 1699999960 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:12:50 +0100 / 1699999970 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:13:00 +0100 / 1699999980 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:13:10 +0100 / 1699999990 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:13:20 +0100 / 1700000000 --> <row><v>NaN</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:13:30 +0100 / 1700000010 --> <row><v>3.0000000000e+00</v><v>NaN</v></row>
+			<!-- 2023-11-14 23:13:40 +0100 / 1700000020 --> <row><v>5.0000000000e+00</v><v>1.5000000000e+01</v></row>
+			<!-- 2023-11-14 23:13:50 +0100 / 1700000030 --> <row><v>NaN</v><v>1.5000000000e+01</v></row>
+		</database>
+	</rra>
+</rrd>
