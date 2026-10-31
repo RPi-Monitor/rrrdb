@@ -1,7 +1,7 @@
 # Tâche courante
 
-- **Étape active :** P30 — Modéliser le format RRD en types Rust privés (`PLAN.md`)
-- **État :** P22 terminée et clôturée (`VALIDÉ P22` reçu) ; P30 en attente de `DÉMARRE P30`
-- **Dernière étape validée :** P22 — contrat d'extension des types DS documenté dans `DsType` (`39b3933`) : COUNTER/DCOUNTER/ABSOLUTE/DDERIVE/COMPUTE + sémantique PDP + règle « tests de sémantique + comparaison oracle obligatoires » ; rejet V1 structuré et testé (ADR-003) ; 26 tests OK, fmt/clippy OK, rapports HTML OK (mutation 96,2 %, 4 survivants du prototype P02 à trier en P30+).
-- **En attente de l'utilisateur :** `DÉMARRE P30`
-- **Prochaine action :** présenter le périmètre de P30 (structures du format RRD `0003` en types privés, conversions endianess/tailles, offsets) avant tout travail.
+- **Étape active :** P31 — Écrire un fichier minimal (`PLAN.md`)
+- **État :** P30 terminée et clôturée (`VALIDÉ P30` reçu) ; P31 en attente de `DÉMARRE P31`
+- **Dernière étape validée :** P30 — format RRD `0003` modélisé en types privés (`src/format.rs`) : encodage endian/tailles natif, 7 structures avec aller-retour testé, `compute_layout` ; `write_skeleton`/`skeleton_len` délèguent à ces types (`2f7d6c1`) ; métrique de couverture combinée multi-largeurs à 100 % lignes/branches sans exclusion (ADR-013, `a062607`) ; docker amd64/arm64/armhf verts incl. oracle `rrdtool` ; mutation 213 tués / 3 équivalents (ADR-012) / 31 non viables.
+- **En attente de l'utilisateur :** `DÉMARRE P31`
+- **Prochaine action :** présenter le périmètre de P31 (écriture d'un fichier minimal via les types privés, comparaison des métadonnées avec l'oracle, fichier tronqué, erreurs d'écriture) avant tout travail.
