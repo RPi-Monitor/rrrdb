@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# run-tests.sh — lance tous les tests de rrrdb et affiche le rapport sur stdout.
+# run-tests.sh — run all rrrdb tests and print the report to stdout.
 #
-# Usage :
-#   ./run-tests.sh                 # tests locaux + tests Docker multi-arch (amd64, arm64, arm/v7)
-#   ./run-tests.sh --skip-docker   # tests locaux uniquement (rapide)
+# Usage:
+#   ./run-tests.sh                 # local tests + multi-arch Docker tests (amd64, arm64, arm/v7)
+#   ./run-tests.sh --skip-docker   # local tests only (fast)
 #   ./run-tests.sh --help
 #
-# Le rapport est affiché sur stdout uniquement : aucun fichier .md n'est
-# enregistré dans reports/.
+# The report is printed to stdout only; the HTML coverage and mutation
+# reports are written to reports/ (directory excluded from version control).
 #
-# Cache Docker : les images d'environnement rrrdb-env:{amd64,arm64,armhf}
-# ne sont rebuildées que si le Dockerfile change (hash dans
-# reports/.docker-env-hash, fichier caché non versionné). Le code source est
-# monté en volume au moment du docker run : aucun rebuild quand le code change.
+# Docker cache: the rrrdb-env:{amd64,arm64,armhf} environment images are
+# rebuilt only when the Dockerfile changes (hash in
+# reports/.docker-env-hash, hidden unversioned file). The source code is
+# volume-mounted at docker run time: no rebuild when the code changes.
 #
-# Code de sortie : 0 si toutes les étapes passent, 1 sinon.
+# Exit code: 0 if all steps pass, 1 otherwise.
 
 set -uo pipefail
 
@@ -30,7 +30,7 @@ for arg in "$@"; do
             exit 0
             ;;
         *)
-            echo "Option inconnue : $arg (voir --help)" >&2
+            echo "Unknown option: $arg (see --help)" >&2
             exit 2
             ;;
     esac
@@ -39,16 +39,16 @@ done
 REPORT_DIR="reports"
 mkdir -p "$REPORT_DIR"
 HASH_FILE="$REPORT_DIR/.docker-env-hash"
-# Plateforme Docker -> tag d'image d'environnement local (images séparées :
-# plus robuste que le manifest multi-arch avec podman/buildah).
+# Docker platform -> local environment image tag (separate images:
+# more robust than a multi-arch manifest with podman/buildah).
 PLATFORMS="linux/amd64:amd64 linux/arm64:arm64 linux/arm/v7:armhf"
 
 FAILED=0
 declare -a RESULTS=()
 
-# Exécute une étape et affiche son résultat. Le détail de la commande est
-# affiché en flux ; le statut est mémorisé pour le récapitulatif final.
-# run_step <titre> <commande...>
+# Runs a step and prints its result. The command output is streamed;
+# the status is kept for the final summary.
+# run_step <title> <command...>
 run_step() {
     local title="$1"
     shift
@@ -58,7 +58,7 @@ run_step() {
     if "$@"; then
         status="OK"
     else
-        status="ÉCHEC"
+        status="FAILED"
         FAILED=1
     fi
     end=$(date +%s)
@@ -68,24 +68,25 @@ run_step() {
     echo
 }
 
-# Hash du Dockerfile : invalide le cache des images d'environnement.
+# Hash of the Dockerfile: invalidates the environment image cache.
 env_hash() {
     sha256sum tests/docker/Dockerfile | cut -d' ' -f1
 }
 
-echo "# Rapport de tests rrrdb"
+echo "# rrrdb test report"
 echo
-echo "- Date : $(date '+%Y-%m-%d %H:%M:%S %z')"
-echo "- Hôte : $(uname -sm)"
-echo "- Rust : $(cargo --version 2>/dev/null || echo 'cargo introuvable')"
-echo "- rrdtool (oracle) : $(rrdtool --version 2>/dev/null | head -1; true)"
+echo "- Date: $(date '+%Y-%m-%d %H:%M:%S %z')"
+echo "- Host: $(uname -sm)"
+echo "- Rust: $(cargo --version 2>/dev/null || echo 'cargo not found')"
+echo "- rrdtool (oracle): $(rrdtool --version 2>/dev/null | head -1; true)"
 echo
-echo "## Détail des étapes"
+echo "## Step details"
 echo
 
 run_step "cargo fmt --check" cargo fmt --check
 run_step "cargo clippy --all-targets -- -D warnings" cargo clippy --all-targets -- -D warnings
 run_step "cargo test (local)" cargo test
+run_step "HTML reports (coverage + mutation)" ./scripts/generate-reports.sh
 
 if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then
     HASH="$(env_hash)"
@@ -99,8 +100,8 @@ if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then
         CACHED=0
     fi
     if [ "$CACHED" -eq 0 ]; then
-        # Build des images d'environnement (une seule fois par arch tant que
-        # le Dockerfile ne change pas).
+        # Build the environment images (once per arch as long as the
+        # Dockerfile does not change).
         for pt in $PLATFORMS; do
             p="${pt%%:*}"; tag="rrrdb-env:${pt#*:}"
             run_step "docker build env $p -> $tag" \
@@ -110,9 +111,9 @@ if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then
             echo "$HASH" >"$HASH_FILE"
         fi
     fi
-    # Tests sur le code courant, monté en volume dans l'image d'environnement.
-    # target/ est un volume nommé séparé : pas de pollution du dépôt hôte et
-    # cache de compilation conservé entre les runs.
+    # Tests on the current code, volume-mounted into the environment image.
+    # target/ is a separate named volume: no pollution of the host checkout
+    # and the build cache is kept between runs.
     for pt in $PLATFORMS; do
         p="${pt%%:*}"; tag="${pt#*:}"
         run_step "docker run tests $p (volume $SCRIPT_DIR, image rrrdb-env:$tag)" \
@@ -121,13 +122,13 @@ if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then
             "rrrdb-env:$tag"
     done
 elif [ "$SKIP_DOCKER" -eq 0 ]; then
-    echo "==> docker absent : étape multi-arch ignorée"
-    RESULTS+=("docker multi-arch|IGNORÉ (docker absent)|-")
+    echo "==> docker not found: multi-arch step skipped"
+    RESULTS+=("docker multi-arch|SKIPPED (docker not found)|-")
 fi
 
-echo "## Récapitulatif"
+echo "## Summary"
 echo
-echo "| Étape | Résultat | Durée |"
+echo "| Step | Result | Duration |"
 echo "|---|---|---|"
 for r in "${RESULTS[@]}"; do
     IFS='|' read -r title status duration <<<"$r"
@@ -135,9 +136,9 @@ for r in "${RESULTS[@]}"; do
 done
 echo
 if [ "$FAILED" -eq 0 ]; then
-    echo "**Résultat global : OK**"
+    echo "**Overall result: OK**"
 else
-    echo "**Résultat global : ÉCHEC**"
+    echo "**Overall result: FAILED**"
 fi
 
 exit "$FAILED"
