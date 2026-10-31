@@ -116,9 +116,15 @@ if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then
     # and the build cache is kept between runs.
     for pt in $PLATFORMS; do
         p="${pt%%:*}"; tag="${pt#*:}"
+        # RUSTUP_HOME/CARGO_HOME live inside the persistent target volume:
+        # the cross toolchain is downloaded once instead of on every run
+        # (under QEMU the download alone takes several minutes).
         run_step "docker run tests $p (volume $SCRIPT_DIR, image rrrdb-env:$tag)" \
             docker run --rm --platform "$p" \
-            -v "$SCRIPT_DIR:/rrrdb" -v "rrrdb-target-$tag:/rrrdb/target" -w /rrrdb \
+            -v "$SCRIPT_DIR:/rrrdb" -v "rrrdb-target-$tag:/rrrdb/target" \
+            -e RUSTUP_HOME=/rrrdb/target/rustup-home \
+            -e CARGO_HOME=/rrrdb/target/cargo-home \
+            -w /rrrdb \
             "rrrdb-env:$tag"
     done
 elif [ "$SKIP_DOCKER" -eq 0 ]; then
