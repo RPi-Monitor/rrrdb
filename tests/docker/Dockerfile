@@ -1,21 +1,20 @@
-# Image d'environnement de test pour rrrdb, multi-architecture.
+# Test environment image for rrrdb, multi-architecture.
 #
-# Cette image ne contient QUE l'environnement (Debian + rrdtool + Rust) :
-# le code source n'est PAS copié (pas de COPY) — il est monté en volume au
-# moment du docker run, ce qui évite de rebuilder l'image à chaque changement
-# de code.
+# This image contains ONLY the environment (Debian + rrdtool + Rust):
+# the source code is NOT copied (no COPY) — it is volume-mounted at
+# docker run time, which avoids rebuilding the image on every code change.
 #
-# Build (une seule fois par arch, ou si ce Dockerfile change) :
+# Build (once per arch, or when this Dockerfile changes):
 #   docker build --platform linux/amd64  -f tests/docker/Dockerfile -t rrrdb-env:amd64 .
 #   docker build --platform linux/arm64  -f tests/docker/Dockerfile -t rrrdb-env:arm64 .
 #   docker build --platform linux/arm/v7 -f tests/docker/Dockerfile -t rrrdb-env:armhf .
 #
-# Run (tests sur le code courant monté en volume) :
+# Run (tests on the current code, volume-mounted):
 #   docker run --rm --platform linux/arm64 \
 #     -v "$PWD:/rrrdb" -v rrrdb-target-arm64:/rrrdb/target -w /rrrdb \
 #     rrrdb-env:arm64
 #
-# Sous linux/arm64 et linux/arm/v7, l'exécution passe par QEMU (binfmt).
+# Under linux/arm64 and linux/arm/v7, execution goes through QEMU (binfmt).
 
 FROM debian:bookworm
 
@@ -32,7 +31,7 @@ ENV PATH=/root/.cargo/bin:$PATH
 
 WORKDIR /rrrdb
 
-# Le code est monté en volume : les tests tournent sur le dépôt courant.
-# target/ est un volume séparé pour ne pas polluer le dépôt hôte et garder
-# le cache de compilation entre les runs.
+# The code is volume-mounted: tests run on the current checkout.
+# target/ is a separate volume to avoid polluting the host checkout and to
+# keep the build cache between runs.
 CMD ["sh", "-c", "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"]

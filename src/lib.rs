@@ -1,62 +1,61 @@
-//! rrrdb — crate Rust natif compatible avec le format RRDtool, pour RPi-Monitor.
+//! rrrdb — native Rust crate compatible with the RRDtool file format, for RPi-Monitor.
 //!
-//! Périmètre V1 (ADR-001..007) : écriture du format RRD standard version `0003`,
-//! types DS `GAUGE` et `DERIVE`, architectures little-endian (x86_64, arm64, armhf).
+//! V1 scope (ADR-001..007): writes the standard RRD format version `0003`,
+//! DS types `GAUGE` and `DERIVE`, little-endian architectures (x86_64, arm64, armhf).
 //!
-//! P02 : squelette minimal d'un fichier RRD — header + 1 DS + 1 RRA, sans logique
-//! de mise à jour.
+//! P02: minimal RRD file skeleton — header + 1 DS + 1 RRA, no update logic.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-/// Magic float du format RRD. Les lecteurs (rrdtool, javascriptrrd) s'en servent
-/// pour détecter la taille des entiers natifs et l'endianness du fichier.
+/// RRD format magic float. Readers (rrdtool, javascriptrrd) use it to detect
+/// the native integer size and the file endianness.
 pub const FLOAT_COOKIE: f64 = 8.642135e+130;
 
-/// Version du format RRD écrite par ce crate (ADR-002) : 4 caractères + NUL.
+/// RRD format version written by this crate (ADR-002): 4 characters + NUL.
 pub const RRD_VERSION: [u8; 5] = *b"0003\0";
 
-/// Magic du fichier RRD (4 octets : `RRD` + NUL).
+/// RRD file magic (4 bytes: `RRD` + NUL).
 pub const RRD_MAGIC: [u8; 4] = *b"RRD\0";
 
-/// Largeur en octets d'un `unsigned long` C natif sur la cible de compilation.
-/// Le format RRD reprend le layout C natif (ADR-007) : 8 octets sur x86_64/arm64,
-/// 4 octets sur armhf.
+/// Size in bytes of a native C `unsigned long` on the compilation target.
+/// The RRD format reuses the native C layout (ADR-007): 8 bytes on x86_64/arm64,
+/// 4 bytes on armhf.
 #[cfg(target_pointer_width = "64")]
 pub const ULONG_SIZE: usize = 8;
-/// Largeur en octets d'un `unsigned long` C natif sur la cible de compilation (32 bits).
+/// Size in bytes of a native C `unsigned long` on the compilation target (32-bit).
 #[cfg(target_pointer_width = "32")]
 pub const ULONG_SIZE: usize = 4;
 
-/// Alignement d'un `unsigned long` C natif sur la cible.
+/// Alignment of a native C `unsigned long` on the target.
 #[cfg(target_pointer_width = "64")]
 const ULONG_ALIGN: usize = 8;
-/// Alignement d'un `unsigned long` C natif sur la cible (32 bits).
+/// Alignment of a native C `unsigned long` on the target (32-bit).
 #[cfg(target_pointer_width = "32")]
 const ULONG_ALIGN: usize = 4;
 
-/// `time_t` C a la même taille/alignement que `long` sur Linux.
+/// On Linux, C `time_t` has the same size/alignment as `long`.
 const TIME_T_SIZE: usize = ULONG_SIZE;
 const TIME_T_ALIGN: usize = ULONG_ALIGN;
 
-/// Alignement d'un `double` C natif sur la cible (8 sur x86_64, arm64 et armhf EABI).
+/// Alignment of a native C `double` on the target (8 on x86_64, arm64 and armhf EABI).
 const DOUBLE_ALIGN: usize = std::mem::align_of::<f64>();
 
-/// Nombre de doubles `par[10]` dans chaque structure d'en-tête.
+/// Number of `par[10]` doubles in each header structure.
 const PAR_COUNT: usize = 10;
 
-/// Longueur fixe d'un nom de DS (`ds_nam[20]`).
+/// Fixed length of a DS name (`ds_nam[20]`).
 const DS_NAM_LEN: usize = 20;
-/// Longueur fixe d'un type de DS (`dst[20]`).
+/// Fixed length of a DS type (`dst[20]`).
 const DST_LEN: usize = 20;
-/// Longueur fixe d'un nom de CF (`cf_nam[20]`).
+/// Fixed length of a CF name (`cf_nam[20]`).
 const CF_NAM_LEN: usize = 20;
-/// Longueur fixe de `last_ds[30]` dans `pdp_prep`.
+/// Fixed length of `last_ds[30]` in `pdp_prep`.
 const LAST_DS_LEN: usize = 30;
 
-/// Writer qui suit la position courante et insère le padding d'alignement C
-/// (le format RRD reprend le layout mémoire natif, ADR-007).
+/// Writer that tracks the current position and inserts C alignment padding
+/// (the RRD format reuses the native memory layout, ADR-007).
 struct AlignedWriter<W: Write> {
     inner: W,
     pos: usize,
@@ -67,15 +66,15 @@ impl<W: Write> AlignedWriter<W> {
         Self { inner, pos: 0 }
     }
 
-    /// Écrit des octets et avance la position.
+    /// Writes bytes and advances the position.
     fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.inner.write_all(bytes)?;
         self.pos += bytes.len();
         Ok(())
     }
 
-    /// Insère du padding (zéros) jusqu'à l'alignement demandé, comme le ferait
-    /// le compilateur C pour le champ suivant d'une structure `repr(C)`.
+    /// Inserts padding (zeros) up to the requested alignment, as a C compiler
+    /// would for the next field of a `repr(C)` struct.
     fn pad_to(&mut self, align: usize) -> io::Result<()> {
         let rem = self.pos % align;
         if rem != 0 {
@@ -85,30 +84,30 @@ impl<W: Write> AlignedWriter<W> {
         Ok(())
     }
 
-    /// Écrit un `unsigned long` natif (little-endian, taille/align natifs).
+    /// Writes a native `unsigned long` (little-endian, native size/alignment).
     fn write_ulong(&mut self, v: u64) -> io::Result<()> {
         self.pad_to(ULONG_ALIGN)?;
         let bytes: &[u8] = match ULONG_SIZE {
             8 => &v.to_le_bytes(),
             4 => &(v as u32).to_le_bytes(),
-            _ => unreachable!("ULONG_SIZE vaut 4 ou 8"),
+            _ => unreachable!("ULONG_SIZE is 4 or 8"),
         };
         self.write_bytes(bytes)
     }
 
-    /// Écrit un `double` natif (little-endian, alignement natif).
+    /// Writes a native `double` (little-endian, native alignment).
     fn write_double(&mut self, v: f64) -> io::Result<()> {
         self.pad_to(DOUBLE_ALIGN)?;
         self.write_bytes(&v.to_le_bytes())
     }
 
-    /// Écrit un champ chaîne de longueur fixe, complété par des NUL.
+    /// Writes a fixed-length string field, NUL-padded.
     fn write_fixed_str(&mut self, s: &str, len: usize) -> io::Result<()> {
         let bytes = s.as_bytes();
         if bytes.len() > len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("chaîne trop longue ({} > {})", bytes.len(), len),
+                format!("string too long ({} > {})", bytes.len(), len),
             ));
         }
         self.write_bytes(bytes)?;
@@ -119,7 +118,7 @@ impl<W: Write> AlignedWriter<W> {
         Ok(())
     }
 
-    /// Écrit `par[10]` : `par[0]` = `first`, le reste à zéro.
+    /// Writes `par[10]`: `par[0]` = `first`, the rest zero.
     fn write_par(&mut self, first: f64) -> io::Result<()> {
         self.write_double(first)?;
         for _ in 1..PAR_COUNT {
@@ -129,25 +128,25 @@ impl<W: Write> AlignedWriter<W> {
     }
 }
 
-/// Paramètres du squelette P02 : 1 DS `GAUGE`, 1 RRA `AVERAGE`.
+/// Parameters of the P02 skeleton: 1 `GAUGE` DS, 1 `AVERAGE` RRA.
 pub struct SkeletonSpec {
-    /// Pas de base en secondes (`pdp_step`).
+    /// Base step in seconds (`pdp_step`).
     pub step: u64,
-    /// Horodatage de départ (`last_up`).
+    /// Start timestamp (`last_up`).
     pub start: i64,
-    /// Nom de la source de données.
+    /// Data source name.
     pub ds_name: &'static str,
-    /// Type de la source de données (`GAUGE` ou `DERIVE` en V1).
+    /// Data source type (`GAUGE` or `DERIVE` in V1).
     pub ds_type: &'static str,
-    /// Heartbeat de la DS en secondes.
+    /// DS heartbeat in seconds.
     pub heartbeat: f64,
-    /// Fonction de consolidation de la RRA (`AVERAGE` en V1).
+    /// RRA consolidation function (`AVERAGE` in V1).
     pub rra_cf: &'static str,
-    /// Facteur `xff` de la RRA.
+    /// RRA `xff` factor.
     pub xff: f64,
-    /// Nombre de PDP par point consolidé.
+    /// Number of PDPs per consolidated point.
     pub pdp_cnt: u64,
-    /// Nombre de lignes de la RRA.
+    /// Number of RRA rows.
     pub row_cnt: u64,
 }
 
@@ -167,10 +166,10 @@ impl Default for SkeletonSpec {
     }
 }
 
-/// Écrit un squelette minimal de fichier RRD version `0003` : header, 1 DS, 1 RRA,
-/// structures `prep` et pointeur, puis les données initialisées à NaN (unknown).
+/// Writes a minimal RRD file skeleton, version `0003`: header, 1 DS, 1 RRA,
+/// `prep` structures and pointer, then data initialized to NaN (unknown).
 ///
-/// Aucun calcul de mise à jour n'est effectué (P02).
+/// No update computation is performed (P02).
 pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
     let file = File::create(path)?;
     let mut w = AlignedWriter::new(BufWriter::new(file));
@@ -178,11 +177,11 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
     // --- stat_head ---
     w.write_bytes(&RRD_MAGIC)?;
     w.write_bytes(&RRD_VERSION)?;
-    w.write_double(FLOAT_COOKIE)?; // padding implicite avant le double
+    w.write_double(FLOAT_COOKIE)?; // implicit padding before the double
     w.write_ulong(1)?; // ds_cnt
     w.write_ulong(1)?; // rra_cnt
     w.write_ulong(spec.step)?; // pdp_step
-    w.write_par(0.0)?; // par[10] du header (inutilisé en 0003)
+    w.write_par(0.0)?; // par[10] of the header (unused in 0003)
 
     // --- ds_def[1] ---
     w.write_fixed_str(spec.ds_name, DS_NAM_LEN)?;
@@ -201,13 +200,13 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
     w.write_ulong(spec.pdp_cnt)?;
     w.write_par(spec.xff)?; // par[0] = xff
 
-    // --- live_head (version 0003 : last_up + last_up_usec) ---
+    // --- live_head (version 0003: last_up + last_up_usec) ---
     w.pad_to(TIME_T_ALIGN)?;
     w.write_bytes(&(spec.start as u64).to_le_bytes()[..TIME_T_SIZE])?; // last_up (time_t)
     w.write_ulong(0)?; // last_up_usec
 
     // --- pdp_prep[1] ---
-    w.write_fixed_str("", LAST_DS_LEN)?; // last_ds vide
+    w.write_fixed_str("", LAST_DS_LEN)?; // last_ds empty
     w.write_par(0.0)?; // scratch[10]
 
     // --- cdp_prep[1] ---
@@ -216,7 +215,7 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
     // --- rra_ptr[1] ---
     w.write_ulong(0)?; // cur_row
 
-    // --- data : row_cnt * ds_cnt doubles, initialisés à NaN (unknown) ---
+    // --- data: row_cnt * ds_cnt doubles, initialized to NaN (unknown) ---
     for _ in 0..spec.row_cnt {
         w.write_double(f64::NAN)?;
     }
@@ -224,8 +223,8 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
     w.inner.flush()
 }
 
-/// Taille totale attendue du fichier squelette pour la cible de compilation,
-/// padding d'alignement C inclus.
+/// Expected total size of the skeleton file for the compilation target,
+/// including C alignment padding.
 pub fn skeleton_len(row_cnt: u64) -> usize {
     fn align_up(v: usize, align: usize) -> usize {
         v.div_ceil(align) * align
@@ -271,7 +270,7 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
         assert_eq!(&bytes[4..9], b"0003\0");
-        // float_cookie aligné sur DOUBLE_ALIGN après magic+version
+        // float_cookie aligned on DOUBLE_ALIGN after magic+version
         let cookie_off = 9usize.div_ceil(DOUBLE_ALIGN) * DOUBLE_ALIGN;
         let cookie = f64::from_le_bytes(bytes[cookie_off..cookie_off + 8].try_into().unwrap());
         assert_eq!(cookie, FLOAT_COOKIE);
