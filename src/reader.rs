@@ -10,11 +10,12 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::api::{ConsolidationFunction, DsType};
+use crate::api::{ConsolidationFunction, DsType, Timestamp};
 use crate::error::Error;
 use crate::format::{
     self, AlignedReader, CdpPrep, DsDef, FileLayout, LiveHead, PdpPrep, RraDef, RraPtr, StatHead,
 };
+use crate::time_seq::{resolve_update_time, ResolvedTime};
 
 /// Number of doubles in a `scratch[10]` / `par[10]` array of the RRD format.
 pub const SCRATCH_LEN: usize = format::PAR_COUNT;
@@ -297,6 +298,16 @@ impl RrdState {
             rra_ptrs: ptr_raw.iter().map(|p| p.cur_row).collect(),
             layout,
         })
+    }
+
+    /// Resolves and validates an update timestamp against this file's
+    /// `last_up` and `pdp_step` (P41).
+    ///
+    /// Returns [`Error::InvalidTimestamp`] when the timestamp is not strictly
+    /// after `last_up`, does not fit in a native `time_t`, or the elapsed
+    /// time overflows.
+    pub fn resolve_time(&self, ts: Timestamp) -> Result<ResolvedTime, Error> {
+        resolve_update_time(self.last_up, self.pdp_step, ts)
     }
 }
 
@@ -800,5 +811,57 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = RrdState::open(&path).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
+    }
+
+    // --- P41: temporal sequence validation via RrdState::resolve_time ---
+
+    #[test]
+    fn resolve_time_accepts_a_time_after_last_up() {
+        let dir = std::env::temp_dir().join(format!("rrrdb_p41_rt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("x.rrd");
+        let spec = crate::CreateSpec {
+            path: path.clone(),
+            start: Timestamp::At(1_000),
+            step: 10,
+            data_sources: vec![crate::DataSourceSpec {
+                name: "value".into(),
+                ds_type: DsType::Gauge,
+                heartbeat: 600,
+                min: None,
+                max: None,
+            }],
+            archives: vec![crate::ArchiveSpec {
+                cf: ConsolidationFunction::Average,
+                xff: 0.5,
+                pdp_per_cdp: 1,
+                rows: 10,
+            }],
+            overwrite: false,
+        };
+        crate::create(&spec).unwrap();
+        let st = RrdState::open(&path).unwrap();
+
+        // After last_up: accepted, with correct step alignment.
+        let r = st.resolve_time(Timestamp::At(1_020)).unwrap();
+        assert_eq!(r.at, 1_020);
+        assert_eq!(r.elapsed, 20);
+        assert_eq!(r.steps_elapsed, 2);
+        assert_eq!(r.step_offset, 0);
+
+        // Equal to last_up: rejected.
+        let err = st.resolve_time(Timestamp::At(1_000)).unwrap_err();
+        assert!(matches!(err, Error::InvalidTimestamp(_)), "got {err:?}");
+
+        // Before last_up: rejected.
+        let err = st.resolve_time(Timestamp::At(999)).unwrap_err();
+        assert!(matches!(err, Error::InvalidTimestamp(_)), "got {err:?}");
+
+        // Now: accepted (current time is way past 1000).
+        let r = st.resolve_time(Timestamp::Now).unwrap();
+        assert!(r.at > 1_000);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

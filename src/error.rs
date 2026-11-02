@@ -18,6 +18,9 @@ pub enum Error {
     FileExists(String),
     /// The file exists but is not a readable, valid RRD file.
     CorruptFile(String),
+    /// A timestamp submitted to `update` is invalid: not strictly after the
+    /// file's `last_up`, or outside the native `time_t` range (P41).
+    InvalidTimestamp(String),
     /// Underlying I/O error.
     Io(std::io::Error),
 }
@@ -30,6 +33,7 @@ impl fmt::Display for Error {
             Error::UnsupportedDsType(t) => write!(f, "unsupported data source type in V1: {t}"),
             Error::FileExists(path) => write!(f, "file already exists: {path}"),
             Error::CorruptFile(path) => write!(f, "corrupt RRD file: {path}"),
+            Error::InvalidTimestamp(msg) => write!(f, "invalid timestamp: {msg}"),
             Error::Io(err) => write!(f, "I/O error: {err}"),
         }
     }
@@ -76,6 +80,10 @@ mod tests {
         assert_eq!(
             Error::CorruptFile("/tmp/x.rrd".into()).to_string(),
             "corrupt RRD file: /tmp/x.rrd"
+        );
+        assert_eq!(
+            Error::InvalidTimestamp("too old".into()).to_string(),
+            "invalid timestamp: too old"
         );
     }
 
