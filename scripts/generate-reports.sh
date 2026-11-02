@@ -30,7 +30,7 @@ rustup target add --toolchain nightly i686-unknown-linux-gnu
 
 # Host run (x86_64): HTML report + per-target lcov.
 cargo +nightly llvm-cov clean
-cargo +nightly llvm-cov --branch --all-targets --html --output-dir reports/coverage/html
+cargo +nightly llvm-cov --branch --all-targets --html --output-dir reports/coverage
 cargo +nightly llvm-cov report --branch --lcov --output-path reports/coverage/lcov.x86_64.info
 
 # 32-bit proxy run (i686; covers the same lines as armhf — ADR-013): lcov only.
