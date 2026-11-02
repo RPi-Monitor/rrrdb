@@ -6,4 +6,5 @@ mod p31_write_minimal;
 mod p32_create_minimal;
 mod p33_create_profiles;
 mod p34_create_security;
+mod p40_read_validate;
 mod smoke;

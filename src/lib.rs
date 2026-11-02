@@ -16,12 +16,8 @@ compile_error!(
 
 pub mod api;
 pub mod error;
-// ADR-011: the decoding side of the format (AlignedReader, read_magic,
-// decode_*) is delivered and round-trip tested in P30 but only called by
-// production code from P40 (reading/validating an RRD file). Until then it
-// would be flagged dead_code by clippy; this targeted allow is removed in P40.
-#[allow(dead_code)]
 mod format;
+pub mod reader;
 
 pub use api::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
@@ -29,7 +25,8 @@ pub use api::{
 };
 pub use error::Error;
 pub(crate) use format::{fits_time_t, fits_ulong, TIME_T_SIZE};
-pub use format::{FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
+pub use format::{FileLayout, FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
+pub use reader::{CdpPrepState, DsDefInfo, PdpPrepState, RraDefInfo, RrdState, SCRATCH_LEN};
 
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};

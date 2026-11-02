@@ -87,6 +87,7 @@ pub(crate) fn encode_ulong(v: u64, size: usize) -> Option<Vec<u8>> {
 
 /// Decodes a little-endian native `unsigned long` (4 or 8 bytes).
 /// Returns `None` for any other length.
+#[cfg(test)]
 pub(crate) fn decode_ulong(bytes: &[u8]) -> Option<u64> {
     match bytes.len() {
         8 | 4 => {
@@ -114,6 +115,7 @@ pub(crate) fn encode_time_t(v: i64, size: usize) -> Option<Vec<u8>> {
 
 /// Decodes a little-endian native `time_t` (4 or 8 bytes, two's complement,
 /// sign-extended). Returns `None` for any other length.
+#[cfg(test)]
 pub(crate) fn decode_time_t(bytes: &[u8]) -> Option<i64> {
     match bytes.len() {
         8 | 4 => {
@@ -329,6 +331,7 @@ impl<'a> AlignedReader<'a> {
     }
 
     /// Current absolute position in bytes.
+    #[cfg(test)]
     pub(crate) fn pos(&self) -> usize {
         self.pos
     }
@@ -437,6 +440,7 @@ pub(crate) fn read_magic(r: &mut AlignedReader) -> Result<(), FormatError> {
     Ok(())
 }
 
+#[cfg(test)]
 fn encode_with(
     f: impl FnOnce(&mut AlignedWriter<Vec<u8>>) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
@@ -445,6 +449,7 @@ fn encode_with(
     Ok(w.into_inner())
 }
 
+#[cfg(test)]
 fn decode_with<T>(
     buf: &[u8],
     f: impl FnOnce(&mut AlignedReader) -> Result<T, FormatError>,
@@ -491,10 +496,12 @@ impl StatHead {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
@@ -576,10 +583,12 @@ impl DsDef {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
@@ -630,10 +639,12 @@ impl RraDef {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
@@ -668,10 +679,12 @@ impl LiveHead {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
@@ -719,10 +732,12 @@ impl PdpPrep {
         Ok(Self { last_ds, scratch })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
@@ -758,10 +773,12 @@ impl CdpPrep {
         Ok(Self { scratch })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
@@ -789,18 +806,24 @@ impl RraPtr {
         Ok(Self { cur_row })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         encode_with(|w| self.write_to(w))
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, FormatError> {
         decode_with(buf, Self::read_from)
     }
 }
 
 /// Absolute offsets of every section of an RRD file, plus its total size.
+///
+/// Computed by [`compute_layout`] with the same C alignment rules as the
+/// writers; exposed publicly so readers can locate any section (e.g. the
+/// data ring buffers at [`FileLayout::data_off`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FileLayout {
+pub struct FileLayout {
     /// Offset of `ds_def[ds_cnt]`.
     pub ds_def_off: usize,
     /// Offset of `rra_def[rra_cnt]`.
