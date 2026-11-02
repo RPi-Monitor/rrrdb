@@ -9,4 +9,5 @@ mod p34_create_security;
 mod p40_read_validate;
 mod p41_time_validation;
 mod p42_pdp;
+mod p43_unknown;
 mod smoke;

@@ -20,6 +20,7 @@ mod format;
 pub mod pdp;
 pub mod reader;
 pub mod time_seq;
+pub mod unknown;
 
 pub use api::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
@@ -31,6 +32,7 @@ pub use format::{FileLayout, FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
 pub use pdp::{compute_pdp, PdpResult};
 pub use reader::{CdpPrepState, DsDefInfo, PdpPrepState, RraDefInfo, RrdState, SCRATCH_LEN};
 pub use time_seq::{resolve_update_time, ResolvedTime};
+pub use unknown::{classify_pdp, is_unknown, UnknownReason};
 
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};

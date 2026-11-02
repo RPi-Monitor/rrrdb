@@ -1,0 +1,528 @@
+//! UNKNOWN semantics for `update` (P43).
+//!
+//! In the RRD model, `U` (unknown) is a first-class value, **never zero**.
+//! This module formalizes the decision table that determines whether a PDP
+//! is unknown, and why. It is the single source of truth for the UNKNOWN
+//! classification; [`crate::pdp::compute_pdp`] applies the same rules to
+//! produce the actual PDP value.
+//!
+//! Oracle-verified rules (rrdtool 1.9.0):
+//! - an `UpdateValue::Unknown` submission always yields an unknown PDP;
+//! - `elapsed > heartbeat` yields an unknown PDP (heartbeat exceeded);
+//! - a computed value below `min` or above `max` becomes unknown;
+//! - `DERIVE` with `last_ds == "U"` (no previous known value) yields unknown;
+//! - `DERIVE` with an unparseable `last_ds` yields unknown.
+
+use crate::api::{DsType, UpdateValue};
+use crate::reader::{DsDefInfo, PdpPrepState};
+use crate::time_seq::ResolvedTime;
+
+/// Returns `true` when `v` represents an unknown value (NaN) in the RRD
+/// model. `U` is stored as NaN in the file; it is never zero.
+pub fn is_unknown(v: f64) -> bool {
+    v.is_nan()
+}
+
+/// Why a PDP is unknown. Every unknown PDP has exactly one reason, decided
+/// by [`classify_pdp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownReason {
+    /// The submitted value was `U` (`UpdateValue::Unknown`).
+    SubmittedUnknown,
+    /// The elapsed time exceeded the DS heartbeat.
+    HeartbeatExceeded,
+    /// The computed raw value is below `min` or above `max`.
+    OutOfBounds,
+    /// `DERIVE` with no previous known value (`last_ds == "U"`).
+    NoPreviousValue,
+    /// `DERIVE` with an unparseable `last_ds` string.
+    UnparseableLastDs,
+}
+
+/// Classifies whether the PDP for one update is unknown, and why.
+///
+/// Returns `Some(reason)` when the PDP will be unknown, `None` when it will
+/// be a known value. This is the decision table of P43; it mirrors the
+/// branches of [`crate::pdp::compute_pdp`] without computing the value.
+///
+/// The decision order matches the oracle: submitted `U` first, then
+/// heartbeat, then (for known values) the DS-type-specific raw computation
+/// and the min/max bounds check.
+pub fn classify_pdp(
+    ds: &DsDefInfo,
+    pdp: &PdpPrepState,
+    value: UpdateValue,
+    resolved: &ResolvedTime,
+) -> Option<UnknownReason> {
+    let elapsed = resolved.elapsed;
+
+    // 1. Submitted U → always unknown.
+    let v = match value {
+        UpdateValue::Unknown => return Some(UnknownReason::SubmittedUnknown),
+        UpdateValue::Value(v) => v,
+    };
+
+    // 2. Heartbeat exceeded → unknown (last_ds still updated by compute_pdp).
+    if elapsed > ds.heartbeat {
+        return Some(UnknownReason::HeartbeatExceeded);
+    }
+
+    // 3. Known value: compute the raw PDP and check bounds / DERIVE previous.
+    let raw = match ds.ds_type {
+        DsType::Gauge => v,
+        DsType::Derive => match pdp.last_ds.as_str() {
+            "U" => return Some(UnknownReason::NoPreviousValue),
+            _ => match pdp.last_ds.parse::<f64>() {
+                Ok(last_v) => (v - last_v) / elapsed as f64,
+                Err(_) => return Some(UnknownReason::UnparseableLastDs),
+            },
+        },
+    };
+
+    // 4. Min/max bounds: out-of-range or NaN raw → unknown.
+    let below_min = ds.min.is_some_and(|min| raw < min);
+    let above_max = ds.max.is_some_and(|max| raw > max);
+    if raw.is_nan() || below_min || above_max {
+        return Some(UnknownReason::OutOfBounds);
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gauge_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
+        DsDefInfo {
+            name: "v".into(),
+            ds_type: DsType::Gauge,
+            heartbeat,
+            min,
+            max,
+        }
+    }
+
+    fn derive_ds(heartbeat: u64) -> DsDefInfo {
+        DsDefInfo {
+            name: "c".into(),
+            ds_type: DsType::Derive,
+            heartbeat,
+            min: None,
+            max: None,
+        }
+    }
+
+    fn fresh_pdp() -> PdpPrepState {
+        PdpPrepState {
+            last_ds: "U".into(),
+            scratch: {
+                let mut s = [0.0; crate::reader::SCRATCH_LEN];
+                s[1] = f64::NAN;
+                s
+            },
+        }
+    }
+
+    fn pdp_with_last(last_ds: &str, unknown_sec: f64) -> PdpPrepState {
+        PdpPrepState {
+            last_ds: last_ds.into(),
+            scratch: {
+                let mut s = [0.0; crate::reader::SCRATCH_LEN];
+                s[0] = unknown_sec;
+                s[1] = f64::NAN;
+                s
+            },
+        }
+    }
+
+    fn resolved(at: i64, elapsed: u64) -> ResolvedTime {
+        ResolvedTime {
+            at,
+            elapsed,
+            steps_elapsed: elapsed / 10,
+            step_offset: elapsed % 10,
+        }
+    }
+
+    // --- is_unknown ---
+
+    #[test]
+    fn is_unknown_true_for_nan() {
+        assert!(is_unknown(f64::NAN));
+    }
+
+    #[test]
+    fn is_unknown_false_for_any_real_number() {
+        assert!(!is_unknown(0.0));
+        assert!(!is_unknown(-1.5));
+        assert!(!is_unknown(1e300));
+        assert!(!is_unknown(f64::INFINITY));
+        assert!(!is_unknown(f64::NEG_INFINITY));
+    }
+
+    // --- Table de décision exhaustive ---
+
+    // 1. U soumis → SubmittedUnknown (quel que soit le type, heartbeat, bornes)
+
+    #[test]
+    fn classify_submitted_unknown_gauge() {
+        let ds = gauge_ds(600, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
+    }
+
+    #[test]
+    fn classify_submitted_unknown_derive() {
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
+    }
+
+    #[test]
+    fn classify_submitted_unknown_takes_precedence_over_heartbeat() {
+        // U soumis avec heartbeat dépassé → SubmittedUnknown (pas HeartbeatExceeded)
+        let ds = gauge_ds(5, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1100, 100));
+        assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
+    }
+
+    #[test]
+    fn classify_submitted_unknown_takes_precedence_over_bounds() {
+        let ds = gauge_ds(600, Some(10.0), Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
+    }
+
+    // 2. Heartbeat dépassé → HeartbeatExceeded (valeur connue)
+
+    #[test]
+    fn classify_heartbeat_exceeded_gauge() {
+        let ds = gauge_ds(20, None, None);
+        let pdp = pdp_with_last("42", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(84.0), &resolved(1050, 40));
+        assert_eq!(r, Some(UnknownReason::HeartbeatExceeded));
+    }
+
+    #[test]
+    fn classify_heartbeat_exceeded_derive() {
+        let ds = derive_ds(20);
+        let pdp = pdp_with_last("100", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1050, 40));
+        assert_eq!(r, Some(UnknownReason::HeartbeatExceeded));
+    }
+
+    #[test]
+    fn classify_heartbeat_at_limit_is_known() {
+        // elapsed == heartbeat → NOT exceeded (strict >)
+        let ds = gauge_ds(20, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(42.0), &resolved(1020, 20));
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn classify_heartbeat_one_over_is_unknown() {
+        let ds = gauge_ds(20, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(42.0), &resolved(1021, 21));
+        assert_eq!(r, Some(UnknownReason::HeartbeatExceeded));
+    }
+
+    // 3. Première mise à jour DERIVE (last_ds == "U") → NoPreviousValue
+
+    #[test]
+    fn classify_derive_first_update_no_previous() {
+        let ds = derive_ds(600);
+        let pdp = fresh_pdp(); // last_ds = "U"
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::NoPreviousValue));
+    }
+
+    #[test]
+    fn classify_derive_after_unknown_submission_no_previous() {
+        // Après un U soumis, last_ds = "U" → le DERIVE suivant n'a pas de previous.
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("U", 10.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(400.0), &resolved(1030, 10));
+        assert_eq!(r, Some(UnknownReason::NoPreviousValue));
+    }
+
+    // 4. last_ds illisible → UnparseableLastDs
+
+    #[test]
+    fn classify_derive_unparseable_last_ds() {
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("garbage", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::UnparseableLastDs));
+    }
+
+    // 5. Hors bornes min/max → OutOfBounds
+
+    #[test]
+    fn classify_below_min_is_out_of_bounds() {
+        let ds = gauge_ds(600, Some(10.0), Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(5.0), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_above_max_is_out_of_bounds() {
+        let ds = gauge_ds(600, Some(10.0), Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_at_min_boundary_is_known() {
+        let ds = gauge_ds(600, Some(10.0), Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(10.0), &resolved(1010, 10));
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn classify_at_max_boundary_is_known() {
+        let ds = gauge_ds(600, Some(10.0), Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1010, 10));
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn classify_below_min_only_min_defined() {
+        let ds = gauge_ds(600, Some(10.0), None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(5.0), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_above_max_only_max_defined() {
+        let ds = gauge_ds(600, None, Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_derive_rate_out_of_bounds() {
+        let ds = DsDefInfo {
+            name: "c".into(),
+            ds_type: DsType::Derive,
+            heartbeat: 600,
+            min: Some(0.0),
+            max: Some(10.0),
+        };
+        let pdp = pdp_with_last("100", 0.0);
+        // rate = (250-100)/10 = 15 > max 10 → OutOfBounds
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    // Guards the arithmetic operators in classify_pdp against mutation:
+    // with max=20, the correct rate 15 is within bounds (None), but the
+    // mutated rates (250+100)/10=35 or (250-100)*10=1500 exceed max → the
+    // assertion None fails under mutation, killing the mutant.
+    #[test]
+    fn classify_derive_rate_within_bounds_distinguishes_operators() {
+        let ds = DsDefInfo {
+            name: "c".into(),
+            ds_type: DsType::Derive,
+            heartbeat: 600,
+            min: Some(0.0),
+            max: Some(20.0),
+        };
+        let pdp = pdp_with_last("100", 0.0);
+        // rate = (250-100)/10 = 15, within [0, 20] → None
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
+        assert_eq!(r, None, "rate 15 must be within [0,20]");
+    }
+
+    // 6. Valeur connue dans les bornes → None (connu)
+
+    #[test]
+    fn classify_gauge_known_value_is_none() {
+        let ds = gauge_ds(600, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(42.0), &resolved(1010, 10));
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn classify_gauge_within_bounds_is_none() {
+        let ds = gauge_ds(600, Some(10.0), Some(100.0));
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(50.0), &resolved(1010, 10));
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn classify_derive_known_rate_is_none() {
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        // rate = (250-100)/10 = 15, pas de bornes → connu
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+    }
+
+    // NaN soumis comme valeur connue → raw is NaN → OutOfBounds
+    #[test]
+    fn classify_nan_value_is_out_of_bounds() {
+        let ds = gauge_ds(600, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(f64::NAN), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_nan_value_derive_is_out_of_bounds() {
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        // (NaN - 100) / 10 = NaN → OutOfBounds
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(f64::NAN), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    // 7. Propagation de U : séquence connue → U → connue
+
+    #[test]
+    fn classify_propagation_sequence_known_unknown_known() {
+        let ds = gauge_ds(600, None, None);
+
+        // Étape 1 : valeur connue 42 → None
+        let pdp0 = fresh_pdp();
+        let r1 = classify_pdp(&ds, &pdp0, UpdateValue::Value(42.0), &resolved(1010, 10));
+        assert_eq!(r1, None);
+
+        // Étape 2 : U soumis → SubmittedUnknown, last_ds devient "U"
+        let pdp1 = pdp_with_last("42", 0.0);
+        let r2 = classify_pdp(&ds, &pdp1, UpdateValue::Unknown, &resolved(1020, 10));
+        assert_eq!(r2, Some(UnknownReason::SubmittedUnknown));
+
+        // Étape 3 : valeur connue 84, last_ds = "U" (GAUGE ne dépend pas de last_ds) → None
+        let pdp2 = pdp_with_last("U", 10.0);
+        let r3 = classify_pdp(&ds, &pdp2, UpdateValue::Value(84.0), &resolved(1030, 10));
+        assert_eq!(r3, None);
+    }
+
+    #[test]
+    fn classify_propagation_derive_known_unknown_known() {
+        let ds = derive_ds(600);
+
+        // Étape 1 : 100, last_ds="U" → NoPreviousValue
+        let pdp0 = fresh_pdp();
+        let r1 = classify_pdp(&ds, &pdp0, UpdateValue::Value(100.0), &resolved(1010, 10));
+        assert_eq!(r1, Some(UnknownReason::NoPreviousValue));
+
+        // Étape 2 : 250, last_ds="100" → rate 15, connu
+        let pdp1 = pdp_with_last("100", 10.0);
+        let r2 = classify_pdp(&ds, &pdp1, UpdateValue::Value(250.0), &resolved(1020, 10));
+        assert_eq!(r2, None);
+
+        // Étape 3 : U soumis → SubmittedUnknown, last_ds redevient "U"
+        let pdp2 = pdp_with_last("250", 0.0);
+        let r3 = classify_pdp(&ds, &pdp2, UpdateValue::Unknown, &resolved(1030, 10));
+        assert_eq!(r3, Some(UnknownReason::SubmittedUnknown));
+
+        // Étape 4 : 400, last_ds="U" → NoPreviousValue (le U a cassé la chaîne)
+        let pdp3 = pdp_with_last("U", 10.0);
+        let r4 = classify_pdp(&ds, &pdp3, UpdateValue::Value(400.0), &resolved(1040, 10));
+        assert_eq!(r4, Some(UnknownReason::NoPreviousValue));
+    }
+
+    // 8. Intervalles sans données : unknown_sec s'accumule (testé via compute_pdp,
+    //    ici on vérifie juste la classification sur plusieurs U consécutifs)
+
+    #[test]
+    fn classify_consecutive_unknowns_all_submitted_unknown() {
+        let ds = gauge_ds(600, None, None);
+        let pdp = pdp_with_last("U", 5.0);
+        for elapsed in [3u64, 7, 10] {
+            let r = classify_pdp(
+                &ds,
+                &pdp,
+                UpdateValue::Unknown,
+                &resolved(1000 + elapsed as i64, elapsed),
+            );
+            assert_eq!(
+                r,
+                Some(UnknownReason::SubmittedUnknown),
+                "elapsed={elapsed}"
+            );
+        }
+    }
+
+    // 9. Cohérence classify_pdp vs compute_pdp : classify_pdp retourne Some
+    //    exactement quand compute_pdp retourne NaN.
+
+    #[test]
+    fn classify_matches_compute_pdp_nan() {
+        use crate::pdp::compute_pdp;
+        let cases: Vec<(DsDefInfo, PdpPrepState, UpdateValue, ResolvedTime)> = vec![
+            (
+                gauge_ds(600, None, None),
+                fresh_pdp(),
+                UpdateValue::Value(42.0),
+                resolved(1010, 10),
+            ),
+            (
+                gauge_ds(600, None, None),
+                fresh_pdp(),
+                UpdateValue::Unknown,
+                resolved(1010, 10),
+            ),
+            (
+                gauge_ds(20, None, None),
+                pdp_with_last("42", 0.0),
+                UpdateValue::Value(84.0),
+                resolved(1050, 40),
+            ),
+            (
+                gauge_ds(600, Some(10.0), Some(100.0)),
+                fresh_pdp(),
+                UpdateValue::Value(5.0),
+                resolved(1010, 10),
+            ),
+            (
+                derive_ds(600),
+                fresh_pdp(),
+                UpdateValue::Value(100.0),
+                resolved(1010, 10),
+            ),
+            (
+                derive_ds(600),
+                pdp_with_last("100", 0.0),
+                UpdateValue::Value(250.0),
+                resolved(1020, 10),
+            ),
+            (
+                derive_ds(600),
+                pdp_with_last("garbage", 0.0),
+                UpdateValue::Value(200.0),
+                resolved(1020, 10),
+            ),
+        ];
+        for (ds, pdp, val, res) in cases {
+            let classified = classify_pdp(&ds, &pdp, val, &res);
+            let computed = compute_pdp(&ds, &pdp, val, &res);
+            assert_eq!(
+                classified.is_some(),
+                computed.value.is_nan(),
+                "mismatch for ds={:?} val={:?} elapsed={}: classify={:?} compute={}",
+                ds.ds_type,
+                val,
+                res.elapsed,
+                classified,
+                computed.value
+            );
+        }
+    }
+}
