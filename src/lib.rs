@@ -19,6 +19,7 @@ pub mod error;
 mod format;
 pub mod pdp;
 pub mod reader;
+pub mod rra;
 pub mod time_seq;
 pub mod unknown;
 
@@ -31,6 +32,10 @@ pub(crate) use format::{fits_time_t, fits_ulong, TIME_T_SIZE};
 pub use format::{FileLayout, FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
 pub use pdp::{compute_pdp, PdpResult};
 pub use reader::{CdpPrepState, DsDefInfo, PdpPrepState, RraDefInfo, RrdState, SCRATCH_LEN};
+pub use rra::{
+    accumulate_pdp, consolidate, push_pdps, reset_scratch, RraPushResult, CDP_PDP_CNT,
+    CDP_UNKN_CNT, CDP_VAL,
+};
 pub use time_seq::{resolve_update_time, ResolvedTime};
 pub use unknown::{classify_pdp, is_unknown, UnknownReason};
 
