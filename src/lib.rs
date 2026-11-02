@@ -315,9 +315,37 @@ fn write_image_atomic(path: &Path, image: &RrdFile<'_>) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    /// Base directory for test artifacts: `target/tmp` on the main disk
+    /// (not `/tmp`, which is a size-limited tmpfs on some hosts).
+    fn test_tmp_base() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp")
+    }
+
+    /// RAII temporary directory: removed on drop, even on panic.
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let dir = test_tmp_base().join(format!("rrrdb_{tag}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TestDir(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn skeleton_file_has_valid_magic_and_version() {
-        let dir = std::env::temp_dir();
+        let dir = test_tmp_base();
         let path = dir.join("rrrdb_p02_test_magic.rrd");
         let _ = std::fs::remove_file(&path);
         let spec = SkeletonSpec::default();
@@ -336,7 +364,7 @@ mod tests {
 
     #[test]
     fn skeleton_file_has_expected_size() {
-        let dir = std::env::temp_dir();
+        let dir = test_tmp_base();
         let path = dir.join("rrrdb_p02_test_size.rrd");
         let _ = std::fs::remove_file(&path);
         let spec = SkeletonSpec::default();
@@ -353,7 +381,7 @@ mod tests {
         // Guards the layout logic of write_skeleton vs compute_layout:
         // any divergence shows up here.
         for row_cnt in [1u64, 10, 11, 1000] {
-            let path = std::env::temp_dir().join(format!("rrrdb_p02_test_size_{row_cnt}.rrd"));
+            let path = test_tmp_base().join(format!("rrrdb_p02_test_size_{row_cnt}.rrd"));
             let _ = std::fs::remove_file(&path);
             let spec = SkeletonSpec {
                 row_cnt,
@@ -379,7 +407,7 @@ mod tests {
     fn write_skeleton_refuses_to_overwrite_an_existing_file() {
         // ADR-005: an existing file must fail with AlreadyExists and its
         // content must be left untouched.
-        let path = std::env::temp_dir().join("rrrdb_p02_test_no_overwrite.rrd");
+        let path = test_tmp_base().join("rrrdb_p02_test_no_overwrite.rrd");
         std::fs::write(&path, b"sentinel").unwrap();
         let err = write_skeleton(&path, &SkeletonSpec::default()).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
@@ -389,7 +417,7 @@ mod tests {
 
     #[test]
     fn write_skeleton_rejects_too_long_ds_name() {
-        let path = std::env::temp_dir().join("rrrdb_p02_test_long_name.rrd");
+        let path = test_tmp_base().join("rrrdb_p02_test_long_name.rrd");
         let _ = std::fs::remove_file(&path);
         let spec = SkeletonSpec {
             ds_name: "this_name_is_way_too_long",
@@ -423,12 +451,9 @@ mod tests {
         }
     }
 
-    /// Unique temporary directory for one test; removed by the caller.
-    fn test_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("rrrdb_p32_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
-        dir
+    /// Unique temporary directory for one test; removed automatically on drop.
+    fn test_dir(tag: &str) -> TestDir {
+        TestDir::new(&format!("p32_{tag}"))
     }
 
     fn read_last_up(path: &Path, rows: u64) -> i64 {
@@ -443,7 +468,7 @@ mod tests {
     #[test]
     fn create_minimal_writes_file_with_expected_layout_and_no_temp_leak() {
         let dir = test_dir("ok");
-        let path = dir.join("min.rrd");
+        let path = dir.path().join("min.rrd");
         create(&minimal_spec(&path)).unwrap();
 
         let meta = std::fs::metadata(&path).unwrap();
@@ -454,81 +479,69 @@ mod tests {
         assert_eq!(&bytes[4..9], b"0003\0");
         assert_eq!(read_last_up(&path, 10), 0);
         // The directory holds exactly the target file: no temp file left.
-        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].as_ref().unwrap().file_name(), "min.rrd");
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn create_rejects_invalid_spec_without_creating_file() {
         let dir = test_dir("invalid");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
         spec.step = 0;
         let err = create(&spec).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
         assert!(!path.exists());
         // No temp file either.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
     fn create_rejects_overflowing_layout_without_creating_file() {
         let dir = test_dir("overflow");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
         spec.archives[0].rows = u64::MAX;
         let err = create(&spec).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
         assert!(!path.exists());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
     fn create_refuses_existing_file_without_overwrite() {
         // ADR-005: FileExists, existing content untouched.
         let dir = test_dir("exists");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         std::fs::write(&path, b"sentinel").unwrap();
         let err = create(&minimal_spec(&path)).unwrap_err();
         assert!(matches!(err, Error::FileExists(_)));
         assert_eq!(std::fs::read(&path).unwrap(), b"sentinel");
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn create_overwrite_replaces_existing_file() {
         let dir = test_dir("overwrite");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         std::fs::write(&path, b"sentinel").unwrap();
         let mut spec = minimal_spec(&path);
         spec.overwrite = true;
         create(&spec).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
     fn create_in_missing_directory_is_io_error_without_temp_leak() {
         let dir = test_dir("missing");
-        let path = dir.join("no_such_subdir").join("x.rrd");
+        let path = dir.path().join("no_such_subdir").join("x.rrd");
         let err = create(&minimal_spec(&path)).unwrap_err();
         assert!(matches!(err, Error::Io(_)));
         assert!(!path.exists());
         // The parent dir is untouched: no temp file.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -536,16 +549,14 @@ mod tests {
         // Target is an existing directory with overwrite=true: the rename
         // fails, the temp file must be cleaned up.
         let dir = test_dir("rename_fail");
-        let target = dir.join("occupied");
+        let target = dir.path().join("occupied");
         std::fs::create_dir(&target).unwrap();
         let mut spec = minimal_spec(&target);
         spec.overwrite = true;
         let err = create(&spec).unwrap_err();
         assert!(matches!(err, Error::Io(_)));
         // Only the directory itself remains: no temp file leak.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -553,26 +564,22 @@ mod tests {
         // build_image is exercised directly (bypassing CreateSpec::validate)
         // to cover the DsDef construction error path.
         let dir = test_dir("img_name");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
         spec.data_sources[0].name = "x".repeat(format::DS_NAM_LEN + 1);
         let err = build_image(&spec, 0).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn build_image_rejects_overflowing_layout() {
         // Direct call (bypassing validate) to cover the layout overflow path.
         let dir = test_dir("img_overflow");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
         spec.archives[0].rows = u64::MAX;
         let err = build_image(&spec, 0).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -580,7 +587,7 @@ mod tests {
         // Guards cdp_cnt = ds_cnt * rra_cnt: with 2 DS and 2 RRA the cdp_prep
         // section must hold 4 entries, so the total size matches the layout.
         let dir = test_dir("multi");
-        let path = dir.join("multi.rrd");
+        let path = dir.path().join("multi.rrd");
         let mut spec = minimal_spec(&path);
         spec.data_sources.push(DataSourceSpec {
             name: "other".into(),
@@ -600,8 +607,6 @@ mod tests {
         let meta = std::fs::metadata(&path).unwrap();
         let layout = format::compute_layout(2, 2, &[10, 20]).unwrap();
         assert_eq!(meta.len() as usize, layout.total_len);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -616,7 +621,7 @@ mod tests {
     #[test]
     fn create_with_now_start_sets_last_update_near_now() {
         let dir = test_dir("now");
-        let path = dir.join("x.rrd");
+        let path = dir.path().join("x.rrd");
         let before = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -633,8 +638,6 @@ mod tests {
             before <= last_up && last_up <= after,
             "last_up={last_up} not in [{before}, {after}]"
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // --- P34: sécurisation de la création ---
@@ -644,7 +647,7 @@ mod tests {
         // P34: a spec whose total file size exceeds MAX_FILE_SIZE (1 GiB) is
         // rejected with InvalidSpec, before any filesystem access.
         let dir = test_dir("maxsize");
-        let path = dir.join("huge.rrd");
+        let path = dir.path().join("huge.rrd");
         let mut spec = minimal_spec(&path);
         // rows = MAX_FILE_SIZE / 8 + 1 → data alone exceeds 1 GiB with 1 DS.
         spec.archives[0].rows = MAX_FILE_SIZE / 8 + 1;
@@ -654,9 +657,7 @@ mod tests {
             "expected InvalidSpec about MAX_FILE_SIZE, got {err:?}"
         );
         assert!(!path.exists());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -738,7 +739,7 @@ mod tests {
         // P34: the parent "directory" is actually a regular file → the temp
         // file creation fails with NotADirectory, no temp leak, no target file.
         let dir = test_dir("notdir");
-        let blocker = dir.join("blocker");
+        let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, b"I am a file, not a directory").unwrap();
         let path = blocker.join("x.rrd"); // parent is a file
         let err = create(&minimal_spec(&path)).unwrap_err();
@@ -749,9 +750,7 @@ mod tests {
             std::fs::read(&blocker).unwrap(),
             b"I am a file, not a directory"
         );
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -760,7 +759,7 @@ mod tests {
         // Skipped when running as root (root bypasses permission checks):
         // detected by trying to write a probe file in the read-only dir.
         let dir = test_dir("readonly");
-        let ro = dir.join("ro");
+        let ro = dir.path().join("ro");
         std::fs::create_dir(&ro).unwrap();
         let mut perms = std::fs::metadata(&ro).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
@@ -772,7 +771,6 @@ mod tests {
             let mut perms = std::fs::metadata(&ro).unwrap().permissions();
             std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
             std::fs::set_permissions(&ro, perms).unwrap();
-            std::fs::remove_dir_all(&dir).unwrap();
             return;
         }
 
@@ -786,6 +784,5 @@ mod tests {
         let mut perms = std::fs::metadata(&ro).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
         std::fs::set_permissions(&ro, perms).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

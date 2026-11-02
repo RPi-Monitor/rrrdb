@@ -3,19 +3,17 @@
 //! differential comparison with the `rrdtool` oracle on GAUGE/DERIVE,
 //! heartbeat, min/max, unknown values, and partial intervals.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
+use crate::common::TempDir;
 use rrrdb::{
     compute_pdp, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
     PdpPrepState, RrdState, Timestamp, UpdateValue,
 };
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rrrdb_p42_it_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(&format!("p42_it_{tag}"))
 }
 
 fn spec(path: &Path, start: i64, step: u64, ds: DataSourceSpec) -> CreateSpec {
@@ -106,7 +104,7 @@ fn rrdtool_ds_info(path: &Path, ds_name: &str, key: &str) -> String {
 #[test]
 fn gauge_pdp_end_to_end() {
     let dir = temp_dir("gauge_e2e");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     rrrdb::create(&spec(&path, base, 10, gauge("value", 600, None, None))).unwrap();
 
@@ -121,14 +119,12 @@ fn gauge_pdp_end_to_end() {
     assert_eq!(r.value, 42.0);
     assert_eq!(r.unknown_sec, 0);
     assert_eq!(r.last_ds, "42");
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn derive_pdp_end_to_end() {
     let dir = temp_dir("derive_e2e");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     rrrdb::create(&spec(&path, base, 10, derive("counter", 600))).unwrap();
 
@@ -174,8 +170,6 @@ fn derive_pdp_end_to_end() {
     // (250 - 100) / 10 = 15
     assert!((r2.value - 15.0).abs() < 1e-12, "got {}", r2.value);
     assert_eq!(r2.last_ds, "250");
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // --- Differential tests with rrdtool oracle ---
@@ -191,7 +185,7 @@ fn differential_pdp(
 ) -> (String, String, String, String) {
     // rrdtool side
     let dir = temp_dir(tag);
-    let oracle_path = dir.join("oracle.rrd");
+    let oracle_path = dir.path().join("oracle.rrd");
     let base = 1_700_000_000i64;
     let start = base.to_string();
     let step_s = step.to_string();
@@ -220,13 +214,13 @@ fn differential_pdp(
         o_last_ds,
         o_value,
         o_unknown,
-        dir.to_string_lossy().into_owned(),
+        dir.path().to_string_lossy().into_owned(),
     )
 }
 
 #[test]
 fn differential_gauge_simple_value() {
-    let (o_last, o_value, o_unknown, dir) = differential_pdp(
+    let (o_last, o_value, o_unknown, _dir) = differential_pdp(
         "diff_gauge",
         10,
         "DS:value:GAUGE:600:U:U",
@@ -238,13 +232,12 @@ fn differential_gauge_simple_value() {
     // After a full step, pdp value is reset to 0 by rrdtool (the value went
     // into the RRA). Our compute_pdp returns the raw PDP value 42.
     let _ = o_value;
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn differential_gauge_heartbeat_exceeded() {
     // heartbeat=20, update at +10 (42), then at +50 (84): elapsed=40 > 20.
-    let (o_last, _o_value, o_unknown, dir) = differential_pdp(
+    let (o_last, _o_value, o_unknown, _dir) = differential_pdp(
         "diff_hb",
         10,
         "DS:v:GAUGE:20:U:U",
@@ -257,13 +250,12 @@ fn differential_gauge_heartbeat_exceeded() {
     // Our compute_pdp accumulates full elapsed=40; the step-splitting
     // refinement is P44. Here we only check last_ds matches.
     let _ = o_unknown;
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn differential_gauge_min_max() {
     // min=10 max=100: 42 OK, 200 → NaN, 5 → NaN
-    let (o_last, _o_value, _o_unknown, dir) = differential_pdp(
+    let (o_last, _o_value, _o_unknown, _dir) = differential_pdp(
         "diff_mm",
         10,
         "DS:v:GAUGE:600:10:100",
@@ -271,13 +263,12 @@ fn differential_gauge_min_max() {
         "v",
     );
     assert_eq!(o_last, "\"5\"");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn differential_derive_rate() {
     // DERIVE: +10:100 (NaN, no prev), +20:250 → rate 15
-    let (o_last, _o_value, _o_unknown, dir) = differential_pdp(
+    let (o_last, _o_value, _o_unknown, _dir) = differential_pdp(
         "diff_derive",
         10,
         "DS:c:DERIVE:600:U:U",
@@ -285,12 +276,11 @@ fn differential_derive_rate() {
         "c",
     );
     assert_eq!(o_last, "\"250\"");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn differential_unknown_value() {
-    let (o_last, _o_value, _o_unknown, dir) = differential_pdp(
+    let (o_last, _o_value, _o_unknown, _dir) = differential_pdp(
         "diff_u",
         10,
         "DS:v:GAUGE:600:U:U",
@@ -298,7 +288,6 @@ fn differential_unknown_value() {
         "v",
     );
     assert_eq!(o_last, "\"84\"");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // --- Direct compute_pdp vs oracle fetch comparison ---
@@ -309,7 +298,7 @@ fn differential_unknown_value() {
 fn compute_pdp_matches_oracle_fetch_gauge() {
     let dir = temp_dir("fetch_gauge");
     let base = 1_700_000_000i64;
-    let oracle = dir.join("o.rrd");
+    let oracle = dir.path().join("o.rrd");
     let step = 10u64;
     rrdtool(&[
         "create",
@@ -347,7 +336,7 @@ fn compute_pdp_matches_oracle_fetch_gauge() {
     assert!(fetch.contains("8.4000000000e+01"), "fetch: {fetch}");
 
     // Our side: create the same file, compute PDP for the second update.
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     rrrdb::create(&spec(&path, base, step, gauge("value", 600, None, None))).unwrap();
     let st = RrdState::open(&path).unwrap();
 
@@ -380,15 +369,13 @@ fn compute_pdp_matches_oracle_fetch_gauge() {
     };
     let p2 = compute_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Value(84.0), &r2);
     assert_eq!(p2.value, 84.0);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn compute_pdp_matches_oracle_fetch_derive() {
     let dir = temp_dir("fetch_derive");
     let base = 1_700_000_000i64;
-    let oracle = dir.join("o.rrd");
+    let oracle = dir.path().join("o.rrd");
     rrdtool(&[
         "create",
         oracle.to_str().unwrap(),
@@ -424,7 +411,7 @@ fn compute_pdp_matches_oracle_fetch_derive() {
     assert!(fetch.contains("1.5000000000e+01"), "fetch: {fetch}");
 
     // Our side.
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
     let st = RrdState::open(&path).unwrap();
 
@@ -455,8 +442,6 @@ fn compute_pdp_matches_oracle_fetch_derive() {
     };
     let p2 = compute_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Value(250.0), &r2);
     assert!((p2.value - 15.0).abs() < 1e-12, "got {}", p2.value);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // --- Boundary tests ---
@@ -464,7 +449,7 @@ fn compute_pdp_matches_oracle_fetch_derive() {
 #[test]
 fn pdp_at_step_boundary() {
     let dir = temp_dir("boundary");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
     let st = RrdState::open(&path).unwrap();
@@ -480,14 +465,12 @@ fn pdp_at_step_boundary() {
         &r,
     );
     assert_eq!(p.value, 7.0);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn pdp_partial_interval() {
     let dir = temp_dir("partial");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
     let st = RrdState::open(&path).unwrap();
@@ -504,6 +487,4 @@ fn pdp_partial_interval() {
     );
     assert_eq!(p.value, 42.0);
     assert_eq!(p.unknown_sec, 0);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }

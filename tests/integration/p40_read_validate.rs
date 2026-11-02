@@ -4,18 +4,16 @@
 //! complete, consistent version-`0003` RRD image (bad magic/version, header
 //! truncated at any boundary, invalid indices, wrong length).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::common::TempDir;
 use rrrdb::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, RrdState,
     Timestamp,
 };
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rrrdb_p40_it_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(&format!("p40_it_{tag}"))
 }
 
 fn minimal_spec(path: &Path) -> CreateSpec {
@@ -82,7 +80,7 @@ fn multi_spec(path: &Path) -> CreateSpec {
 #[test]
 fn open_validates_a_file_created_by_create() {
     let dir = temp_dir("valid");
-    let path = dir.join("min.rrd");
+    let path = dir.path().join("min.rrd");
     rrrdb::create(&minimal_spec(&path)).unwrap();
 
     let st = RrdState::open(&path).unwrap();
@@ -113,14 +111,12 @@ fn open_validates_a_file_created_by_create() {
     let file_len = std::fs::metadata(&path).unwrap().len() as usize;
     assert_eq!(st.layout.total_len, file_len);
     assert_eq!(file_len - st.layout.data_off, 10 * 8);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn open_validates_a_multi_ds_rra_file() {
     let dir = temp_dir("multi");
-    let path = dir.join("multi.rrd");
+    let path = dir.path().join("multi.rrd");
     rrrdb::create(&multi_spec(&path)).unwrap();
 
     let st = RrdState::open(&path).unwrap();
@@ -143,24 +139,21 @@ fn open_validates_a_multi_ds_rra_file() {
     // Data section: (10 + 20) rows * 2 DS * 8 bytes.
     let file_len = std::fs::metadata(&path).unwrap().len() as usize;
     assert_eq!(file_len - st.layout.data_off, (10 + 20) * 2 * 8);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn open_rejects_a_file_with_a_bad_magic() {
     let dir = temp_dir("badmagic");
-    let path = dir.join("bad.rrd");
+    let path = dir.path().join("bad.rrd");
     std::fs::write(&path, b"NOT_AN_RRD_FILE_AT_ALL........").unwrap();
     let err = RrdState::open(&path).unwrap_err();
     assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn open_rejects_a_file_with_a_bad_version() {
     let dir = temp_dir("badversion");
-    let path = dir.join("min.rrd");
+    let path = dir.path().join("min.rrd");
     rrrdb::create(&minimal_spec(&path)).unwrap();
     // Overwrite the version field (bytes 4..9) with "0004\0".
     let mut bytes = std::fs::read(&path).unwrap();
@@ -168,13 +161,12 @@ fn open_rejects_a_file_with_a_bad_version() {
     std::fs::write(&path, &bytes).unwrap();
     let err = RrdState::open(&path).unwrap_err();
     assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn from_bytes_rejects_every_truncation_and_any_extra_byte() {
     let dir = temp_dir("trunc");
-    let path = dir.join("min.rrd");
+    let path = dir.path().join("min.rrd");
     rrrdb::create(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
 
@@ -196,28 +188,24 @@ fn from_bytes_rejects_every_truncation_and_any_extra_byte() {
         matches!(err, Error::CorruptFile(ref m) if m.contains("length mismatch")),
         "got {err:?}"
     );
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn open_rejects_a_truncated_file_on_disk() {
     let dir = temp_dir("truncdisk");
-    let path = dir.join("min.rrd");
+    let path = dir.path().join("min.rrd");
     rrrdb::create(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     // Cut the file in the middle of the header (before the data section).
     std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
     let err = RrdState::open(&path).unwrap_err();
     assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn open_missing_file_is_an_io_error() {
     let dir = temp_dir("missing");
-    let path = dir.join("no_such_file.rrd");
+    let path = dir.path().join("no_such_file.rrd");
     let err = RrdState::open(&path).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }

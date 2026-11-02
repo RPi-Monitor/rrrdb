@@ -4,18 +4,16 @@
 //! with `Error::InvalidTimestamp`, reject timestamps outside the native
 //! `time_t` range, and compute the correct step-alignment boundaries.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::common::TempDir;
 use rrrdb::{
     resolve_update_time, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
     Error, RrdState, Timestamp,
 };
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rrrdb_p41_it_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(&format!("p41_it_{tag}"))
 }
 
 fn spec_with_start(path: &Path, start: i64, step: u64) -> CreateSpec {
@@ -154,7 +152,7 @@ fn resolve_now_uses_system_clock() {
 #[test]
 fn rrd_state_resolve_time_against_real_file() {
     let dir = temp_dir("state");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     rrrdb::create(&spec_with_start(&path, 1_700_000_000, 60)).unwrap();
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, 1_700_000_000);
@@ -178,14 +176,12 @@ fn rrd_state_resolve_time_against_real_file() {
     // Now: accepted (current time is far past 2023).
     let r = st.resolve_time(Timestamp::Now).unwrap();
     assert!(r.at > 1_700_000_000);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn rrd_state_resolve_time_step_offset_within_step() {
     let dir = temp_dir("offset");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     rrrdb::create(&spec_with_start(&path, 0, 300)).unwrap();
     let st = RrdState::open(&path).unwrap();
 
@@ -203,14 +199,12 @@ fn rrd_state_resolve_time_step_offset_within_step() {
     let r = st.resolve_time(Timestamp::At(301)).unwrap();
     assert_eq!(r.steps_elapsed, 1);
     assert_eq!(r.step_offset, 1);
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn rrd_state_resolve_time_rejects_future_last_up_for_now() {
     let dir = temp_dir("future");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     // last_up in the future (year 2038 minus 100 s): Now will be <= last_up.
     // i32::MAX - 100 fits in a time_t on both 32-bit and 64-bit targets.
     let future = i64::from(i32::MAX) - 100;
@@ -222,6 +216,4 @@ fn rrd_state_resolve_time_rejects_future_last_up_for_now() {
         matches!(err, Error::InvalidTimestamp(ref m) if m.contains("not after")),
         "got {err:?}"
     );
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -4,21 +4,20 @@
 // The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
 // arm64, armhf); see p02_format_skeleton.rs for the rationale.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use std::process::Command;
 
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+use crate::common::TempDir;
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use rrrdb::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, Timestamp,
 };
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rrrdb_p32_it_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(&format!("p32_it_{tag}"))
 }
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
@@ -59,7 +58,7 @@ fn rrdtool(args: &[&str], path: &Path) -> std::process::Output {
 #[test]
 fn create_minimal_matches_rrdtool_info_and_dump() {
     let dir = temp_dir("oracle");
-    let path = dir.join("min.rrd");
+    let path = dir.path().join("min.rrd");
     rrrdb::create(&minimal_spec(&path)).unwrap();
 
     let out = rrdtool(&["info"], &path);
@@ -119,8 +118,6 @@ fn create_minimal_matches_rrdtool_info_and_dump() {
     }
     let nan_rows = dump.matches("<row><v>NaN</v></row>").count();
     assert_eq!(nan_rows, 10, "expected only NaN rows");
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `Timestamp::Now` must initialize `last_update` to the current time.
@@ -128,7 +125,7 @@ fn create_minimal_matches_rrdtool_info_and_dump() {
 #[test]
 fn create_with_now_start_sets_last_update_near_now() {
     let dir = temp_dir("now");
-    let path = dir.join("now.rrd");
+    let path = dir.path().join("now.rrd");
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -156,8 +153,6 @@ fn create_with_now_start_sets_last_update_near_now() {
         before <= last_update && last_update <= after,
         "last_update={last_update} not in [{before}, {after}]"
     );
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A target inside a missing directory must fail with `Error::Io` and leave
@@ -166,13 +161,11 @@ fn create_with_now_start_sets_last_update_near_now() {
 #[test]
 fn create_in_missing_directory_fails_with_io_and_leaves_nothing() {
     let dir = temp_dir("missing");
-    let path = dir.join("no_such_subdir").join("x.rrd");
+    let path = dir.path().join("no_such_subdir").join("x.rrd");
     let err = rrrdb::create(&minimal_spec(&path)).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");
     assert!(!path.exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 /// ADR-005: an existing file without `overwrite` fails with `FileExists` and
@@ -181,7 +174,7 @@ fn create_in_missing_directory_fails_with_io_and_leaves_nothing() {
 #[test]
 fn create_existing_file_requires_overwrite() {
     let dir = temp_dir("exists");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     std::fs::write(&path, b"sentinel").unwrap();
 
     let err = rrrdb::create(&minimal_spec(&path)).unwrap_err();
@@ -198,9 +191,7 @@ fn create_existing_file_requires_overwrite() {
         String::from_utf8_lossy(&out.stderr)
     );
     // No temp file left next to the target.
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 /// An invalid spec must be rejected before any filesystem access.
@@ -208,12 +199,10 @@ fn create_existing_file_requires_overwrite() {
 #[test]
 fn create_rejects_invalid_spec_without_touching_the_filesystem() {
     let dir = temp_dir("invalid");
-    let path = dir.join("x.rrd");
+    let path = dir.path().join("x.rrd");
     let mut spec = minimal_spec(&path);
     spec.step = 0;
     let err = rrrdb::create(&spec).unwrap_err();
     assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

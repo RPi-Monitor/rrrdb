@@ -10,10 +10,12 @@
 // The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
 // arm64, armhf); see p02_format_skeleton.rs for the rationale.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use std::process::Command;
 
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+use crate::common::TempDir;
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use rrrdb::{ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp};
 
@@ -29,11 +31,8 @@ const RPI_MONITOR_RRAS: [(u64, u64); 5] = [
 ];
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rrrdb_p33_it_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(&format!("p33_it_{tag}"))
 }
 
 /// Builds the full RPi-Monitor profile spec: one GAUGE DS (`value`,
@@ -138,7 +137,7 @@ fn rrdtool_dump(path: &Path) -> String {
 #[test]
 fn create_rpi_monitor_profile_matches_rrdtool_info() {
     let dir = temp_dir("profile_info");
-    let path = dir.join("profile.rrd");
+    let path = dir.path().join("profile.rrd");
     rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
 
     let info = rrdtool_info(&path);
@@ -175,8 +174,6 @@ fn create_rpi_monitor_profile_matches_rrdtool_info() {
             );
         }
     }
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The dump of the full profile must contain the five RRA definitions and
@@ -185,7 +182,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_info() {
 #[test]
 fn create_rpi_monitor_profile_matches_rrdtool_dump() {
     let dir = temp_dir("profile_dump");
-    let path = dir.join("profile.rrd");
+    let path = dir.path().join("profile.rrd");
     rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
 
     let dump = rrdtool_dump(&path);
@@ -239,8 +236,6 @@ fn create_rpi_monitor_profile_matches_rrdtool_dump() {
         db_blocks.next().is_none(),
         "dump must not contain more <database> blocks than RRAs"
     );
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The file size of the full profile must match the computed layout
@@ -249,7 +244,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_dump() {
 #[test]
 fn create_rpi_monitor_profile_file_size_matches_layout() {
     let dir = temp_dir("profile_size");
-    let path = dir.join("profile.rrd");
+    let path = dir.path().join("profile.rrd");
     rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
 
     let meta = std::fs::metadata(&path).unwrap();
@@ -270,8 +265,6 @@ fn create_rpi_monitor_profile_file_size_matches_layout() {
         meta.len() < data_bytes + 1_048_576,
         "file size {meta:?} implausibly larger than data + header bound"
     );
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// One fixture per RRA family of the inventory: each (steps, rows) pair
@@ -281,7 +274,7 @@ fn create_rpi_monitor_profile_file_size_matches_layout() {
 fn create_each_rra_family_matches_rrdtool_info() {
     for &(pdp_per_cdp, rows) in &RPI_MONITOR_RRAS {
         let dir = temp_dir(&format!("rra_{pdp_per_cdp}_{rows}"));
-        let path = dir.join("single.rrd");
+        let path = dir.path().join("single.rrd");
         rrrdb::create(&single_rra_spec(&path, pdp_per_cdp, rows)).unwrap();
 
         let info = rrdtool_info(&path);
@@ -304,8 +297,6 @@ fn create_each_rra_family_matches_rrdtool_info() {
             nan_rows, rows,
             "steps={pdp_per_cdp} rows={rows}: expected {rows} NaN rows"
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -315,7 +306,7 @@ fn create_each_rra_family_matches_rrdtool_info() {
 #[test]
 fn create_derive_profile_matches_rrdtool_info() {
     let dir = temp_dir("derive");
-    let path = dir.join("network.rrd");
+    let path = dir.path().join("network.rrd");
     rrrdb::create(&derive_spec(&path)).unwrap();
 
     let info = rrdtool_info(&path);
@@ -333,8 +324,6 @@ fn create_derive_profile_matches_rrdtool_info() {
             "rrdtool info missing {expected:?}\n{info}"
         );
     }
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The full profile must not leave any temporary file behind.
@@ -342,12 +331,10 @@ fn create_derive_profile_matches_rrdtool_info() {
 #[test]
 fn create_rpi_monitor_profile_leaves_no_temp_file() {
     let dir = temp_dir("no_temp");
-    let path = dir.join("profile.rrd");
+    let path = dir.path().join("profile.rrd");
     rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
 
-    let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(entries.len(), 1, "only the target file must remain");
     assert_eq!(entries[0].as_ref().unwrap().file_name(), "profile.rrd");
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }

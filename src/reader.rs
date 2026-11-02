@@ -778,9 +778,10 @@ mod tests {
 
     #[test]
     fn open_reads_a_real_file_from_disk() {
-        let dir = std::env::temp_dir().join(format!("rrrdb_p40_open_{}", std::process::id()));
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        let dir = base.join(format!("rrrdb_p40_open_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("x.rrd");
         crate::write_skeleton(&path, &crate::SkeletonSpec::default()).unwrap();
 
@@ -803,11 +804,13 @@ mod tests {
 
     #[test]
     fn open_missing_file_is_an_io_error() {
-        let path = std::env::temp_dir().join(format!(
-            "rrrdb_p40_missing_{}_{}.rrd",
-            std::process::id(),
-            "nope"
-        ));
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!(
+                "rrrdb_p40_missing_{}_{}.rrd",
+                std::process::id(),
+                "nope"
+            ));
         let _ = std::fs::remove_file(&path);
         let err = RrdState::open(&path).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
@@ -817,7 +820,9 @@ mod tests {
 
     #[test]
     fn resolve_time_accepts_a_time_after_last_up() {
-        let dir = std::env::temp_dir().join(format!("rrrdb_p41_rt_{}", std::process::id()));
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("rrrdb_p41_rt_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("x.rrd");

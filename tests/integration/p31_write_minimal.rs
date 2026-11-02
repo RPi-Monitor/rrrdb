@@ -10,7 +10,7 @@ use std::process::Command;
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn temp_rrd(name: &str) -> PathBuf {
-    std::env::temp_dir().join(name)
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
