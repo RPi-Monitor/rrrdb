@@ -2,11 +2,61 @@
 
 ## Prerequisites
 
-- Rust stable (`rustup`, default toolchain)
-- `rrdtool` installed on the test machine — used **only as an oracle**
-  in integration tests, never as a runtime dependency of the crate
-  (ADR-001)
-- Docker with BuildKit for the multi-architecture tests
+### System packages (Debian/Ubuntu)
+
+```sh
+sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
+```
+
+| Package | Why |
+|---|---|
+| `rrdtool` | Test oracle only, used in integration tests — never a runtime dependency of the crate (ADR-001) |
+| `python3` | Renders the HTML report pages (`scripts/render_reports_html.py`) |
+| `libc6-dev-i386` | 32-bit C startup files (`Scrt1.o`, `crti.o`, `crtn.o`) and 32-bit `libc`/`libm`/`libpthread`/`libdl`/`librt`/`libutil` link scripts in `/usr/lib32/`, required to link the `i686-unknown-linux-gnu` coverage run on the host (`cc -m32`) |
+| `lib32gcc-15-dev` | 32-bit `libgcc_s.so` (under `/usr/lib/gcc/x86_64-linux-gnu/<ver>/32/`), required by the `-lgcc_s` link flag of the i686 coverage run |
+
+> Do **not** install the `gcc-multilib` meta-package on a machine that also has
+> a GCC cross-compiler (e.g. `gcc-15-aarch64-linux-gnu`): `gcc-15-multilib`
+> declares `Conflicts: gcc-15-aarch64-linux-gnu` and apt cannot resolve the two.
+> `libc6-dev-i386` + `lib32gcc-15-dev` provide the same 32-bit files without the
+> conflict. Without them, the i686 coverage run fails at link time with
+> `rust-lld: error: cannot open Scrt1.o` / `unable to find library -lc`.
+
+### Rust toolchains and cargo subcommands
+
+- The pinned toolchain from `rust-toolchain.toml` (rustup installs it
+  automatically on first use inside the repo).
+- A nightly toolchain with the `llvm-tools` component, for branch coverage
+  (`--branch` is nightly-only):
+
+  ```sh
+  rustup toolchain install nightly --component llvm-tools-preview
+  ```
+
+- The cargo subcommands used by `scripts/generate-reports.sh`:
+
+  ```sh
+  cargo install cargo-llvm-cov --locked                  # 0.9.1
+  cargo install cargo-mutants --version 27.1.0 --locked  # 27.1.0
+  ```
+
+  Keep `cargo-llvm-cov` recent enough for the installed nightly: releases
+  <= 0.8.x fail with `failed to collect object files` because recent cargo
+  places test binaries under `target/llvm-cov-target/debug/build/<pkg>/<hash>/out/`,
+  a layout those old releases do not scan.
+
+- The `i686-unknown-linux-gnu` target for both toolchains (also added
+  automatically by `scripts/generate-reports.sh`):
+
+  ```sh
+  rustup target add i686-unknown-linux-gnu
+  rustup target add --toolchain nightly i686-unknown-linux-gnu
+  ```
+
+### Docker
+
+- Docker (or podman with a `docker` shim) with BuildKit for the
+  multi-architecture tests.
 
 ## All tests in one command
 
@@ -35,9 +85,11 @@ code changes**.
 - `reports/coverage/lcov.info` — lcov coverage for external tools / CI;
 - `reports/mutation/index.html` — mutation campaign (cargo-mutants).
 
-Locally only: `./scripts/generate-reports.sh`. Prerequisites: `cargo-llvm-cov`,
-`cargo-mutants`, `python3`. Reports are generated locally only, not inside the
-multi-arch Docker containers.
+Locally only: `./scripts/generate-reports.sh` — see
+[Prerequisites](#prerequisites) for the required system packages and cargo
+subcommands (including the 32-bit link files needed by the i686 coverage run).
+Reports are generated locally only, not inside the multi-arch Docker
+containers.
 
 ## Local tests (x86_64) by hand
 
