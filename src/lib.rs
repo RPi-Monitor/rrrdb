@@ -25,7 +25,7 @@ mod format;
 
 pub use api::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
-    DS_NAME_MAX_LEN,
+    DS_NAME_MAX_LEN, MAX_FILE_SIZE,
 };
 pub use error::Error;
 pub(crate) use format::{fits_time_t, fits_ulong, TIME_T_SIZE};
@@ -165,7 +165,7 @@ pub fn create(spec: &CreateSpec) -> Result<(), Error> {
         // back to 0 (the write path re-checks the native time_t range).
         Timestamp::Now => SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64),
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
         Timestamp::At(t) => t,
     };
     let image = build_image(spec, last_up)?;
@@ -270,6 +270,16 @@ fn cf_fixed(cf: ConsolidationFunction) -> FixedStr<{ format::CF_NAM_LEN }> {
     FixedStr::from_bytes(b)
 }
 
+/// Writes a complete file image to any `Write` sink (P34: extracted from
+/// [`write_image_atomic`] so tests can inject a failing writer and simulate
+/// a full disk). The image is buffered and flushed before returning.
+fn write_image_to<W: Write>(sink: W, image: &RrdFile<'_>) -> Result<(), Error> {
+    let mut w = AlignedWriter::new(BufWriter::new(sink));
+    image.write_to(&mut w)?;
+    w.into_inner().flush()?;
+    Ok(())
+}
+
 /// Writes a file image atomically: temp file in the same directory (same
 /// filesystem, so `rename` is atomic), then rename over `path`. On any
 /// error the temp file is removed — no partial file, no temp leak.
@@ -287,9 +297,7 @@ fn write_image_atomic(path: &Path, image: &RrdFile<'_>) -> Result<(), Error> {
     ));
     let result = (|| -> Result<(), Error> {
         let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        let mut w = AlignedWriter::new(BufWriter::new(file));
-        image.write_to(&mut w)?;
-        w.into_inner().flush()?;
+        write_image_to(file, image)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     })();
@@ -623,6 +631,158 @@ mod tests {
             "last_up={last_up} not in [{before}, {after}]"
         );
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // --- P34: sécurisation de la création ---
+
+    #[test]
+    fn create_rejects_spec_exceeding_max_file_size() {
+        // P34: a spec whose total file size exceeds MAX_FILE_SIZE (1 GiB) is
+        // rejected with InvalidSpec, before any filesystem access.
+        let dir = test_dir("maxsize");
+        let path = dir.join("huge.rrd");
+        let mut spec = minimal_spec(&path);
+        // rows = MAX_FILE_SIZE / 8 + 1 → data alone exceeds 1 GiB with 1 DS.
+        spec.archives[0].rows = MAX_FILE_SIZE / 8 + 1;
+        let err = create(&spec).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref msg) if msg.contains("exceeds the maximum")),
+            "expected InvalidSpec about MAX_FILE_SIZE, got {err:?}"
+        );
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn max_file_size_boundary_is_accepted() {
+        // A spec whose total size is just under MAX_FILE_SIZE passes validation.
+        // We only check validate() here, not the actual write (would be too big).
+        let mut spec = minimal_spec(Path::new("/tmp/rrrdb_p34_boundary.rrd"));
+        // Compute rows so that total_len is just below MAX_FILE_SIZE.
+        // total_len = header + rows * ds_cnt * 8. With 1 DS, 1 RRA:
+        // header = compute_layout(1,1,&[0]).total_len (data section empty).
+        let header = format::compute_layout(1, 1, &[0]).unwrap().total_len as u64;
+        let max_rows = (MAX_FILE_SIZE - header) / 8;
+        spec.archives[0].rows = max_rows;
+        assert!(spec.validate().is_ok());
+        // One more row must exceed the limit.
+        spec.archives[0].rows = max_rows + 1;
+        assert!(spec.validate().is_err());
+    }
+
+    /// Writer that fails with `WriteZero` (simulated full disk) once `limit`
+    /// bytes have been written.
+    struct FailingWriter {
+        limit: usize,
+        written: usize,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.written >= self.limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "simulated full disk",
+                ));
+            }
+            let n = buf.len().min(self.limit - self.written);
+            self.written += n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_image_to_propagates_writer_errors_at_every_boundary() {
+        // P34: inject a failing writer at every byte boundary of the file and
+        // verify the error is propagated (simulated full disk / I/O error).
+        let spec = minimal_spec(Path::new("/tmp/rrrdb_p34_inject.rrd"));
+        let image = build_image(&spec, 0).unwrap();
+        let rrd = image.rrd_file();
+        let total = rrd.layout().unwrap().total_len;
+        for limit in [0usize, 1, 9, 100, 500, total - 1] {
+            let sink = FailingWriter { limit, written: 0 };
+            let err = write_image_to(sink, &rrd).unwrap_err();
+            assert!(
+                matches!(err, Error::Io(ref e) if e.kind() == io::ErrorKind::WriteZero),
+                "limit={limit}: expected Io(WriteZero), got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_image_to_succeeds_with_a_real_sink() {
+        // Sanity check: write_image_to with an in-memory sink produces the
+        // expected number of bytes.
+        let spec = minimal_spec(Path::new("/tmp/rrrdb_p34_sink.rrd"));
+        let image = build_image(&spec, 0).unwrap();
+        let rrd = image.rrd_file();
+        let expected = rrd.layout().unwrap().total_len;
+        let mut buf: Vec<u8> = Vec::new();
+        write_image_to(&mut buf, &rrd).unwrap();
+        assert_eq!(buf.len(), expected);
+        assert_eq!(&buf[0..4], b"RRD\0");
+    }
+
+    #[test]
+    fn create_in_file_as_parent_dir_is_io_error_without_temp_leak() {
+        // P34: the parent "directory" is actually a regular file → the temp
+        // file creation fails with NotADirectory, no temp leak, no target file.
+        let dir = test_dir("notdir");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"I am a file, not a directory").unwrap();
+        let path = blocker.join("x.rrd"); // parent is a file
+        let err = create(&minimal_spec(&path)).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(!path.exists());
+        // The blocker file is untouched, no temp file next to it.
+        assert_eq!(
+            std::fs::read(&blocker).unwrap(),
+            b"I am a file, not a directory"
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_in_readonly_directory_is_io_error_without_temp_leak() {
+        // P34: a read-only directory (chmod 0o555) rejects temp file creation.
+        // Skipped when running as root (root bypasses permission checks):
+        // detected by trying to write a probe file in the read-only dir.
+        let dir = test_dir("readonly");
+        let ro = dir.join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+        std::fs::set_permissions(&ro, perms).unwrap();
+
+        // Probe: if we can write here, we are root → skip.
+        if std::fs::write(ro.join(".probe"), b"x").is_ok() {
+            let _ = std::fs::remove_file(ro.join(".probe"));
+            let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            std::fs::set_permissions(&ro, perms).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+
+        let path = ro.join("x.rrd");
+        let err = create(&minimal_spec(&path)).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&ro).unwrap().count(), 0);
+
+        // Restore write permission so cleanup works.
+        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&ro, perms).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

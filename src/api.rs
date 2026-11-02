@@ -11,6 +11,14 @@ use crate::error::Error;
 /// Maximum length in bytes of a data source name (`ds_nam[20]` minus the NUL terminator).
 pub const DS_NAME_MAX_LEN: usize = 19;
 
+/// Maximum total size of an RRD file produced by `create`, in bytes (1 GiB).
+///
+/// Guard rail against absurd specifications (P34): the largest RPi-Monitor
+/// profile (INVENTAIRE_P00.md §3) is ~70 KiB of data; 1 GiB leaves four orders
+/// of magnitude of headroom while preventing multi-exabyte allocations on
+/// 64-bit targets where the u64 overflow checks alone would not trigger.
+pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
+
 /// Data source type supported in V1 (ADR-003).
 ///
 /// # Extension contract (P22)
@@ -317,6 +325,20 @@ impl CreateSpec {
                 Error::InvalidSpec("total archive data size overflows u64".into())
             })?;
         }
+        // P34: total file size (header + data) must fit in the target address
+        // space and stay below MAX_FILE_SIZE. compute_layout does checked
+        // arithmetic and returns None on any overflow.
+        let rows: Vec<u64> = self.archives.iter().map(|r| r.rows).collect();
+        let layout = crate::format::compute_layout(ds_cnt, self.archives.len() as u64, &rows)
+            .ok_or_else(|| {
+                Error::InvalidSpec("file layout overflows the target address space".into())
+            })?;
+        if layout.total_len as u64 > MAX_FILE_SIZE {
+            return Err(Error::InvalidSpec(format!(
+                "total file size ({} bytes) exceeds the maximum allowed ({MAX_FILE_SIZE} bytes)",
+                layout.total_len
+            )));
+        }
         Ok(())
     }
 }
@@ -529,13 +551,10 @@ mod tests {
         let mut spec = create_spec();
         spec.archives[0].rows = u64::MAX;
         assert!(spec.validate().is_err());
-        // Largest row count accepted on this target (native ulong range, and
-        // rows * ds_cnt * 8 still fits u64) with 1 DS is accepted
-        let max_rows = if crate::ULONG_SIZE == 8 {
-            u64::MAX / 8
-        } else {
-            u64::from(u32::MAX)
-        };
+        // Largest row count accepted under MAX_FILE_SIZE (P34): total file
+        // size (header + data) must stay <= MAX_FILE_SIZE.
+        let header = crate::format::compute_layout(1, 1, &[0]).unwrap().total_len as u64;
+        let max_rows = (MAX_FILE_SIZE - header) / 8;
         spec.archives[0].rows = max_rows;
         assert!(spec.validate().is_ok());
     }
@@ -559,6 +578,23 @@ mod tests {
         let mut spec = create_spec();
         spec.archives[0].rows = u64::from(u32::MAX) + 1;
         assert!(spec.validate().is_err());
+    }
+
+    // 32-bit-only (P34): rows = u32::MAX passes the fits_ulong and u64 data
+    // size checks, but the total file size (~34 GiB) exceeds the 32-bit
+    // usize range, so compute_layout returns None and validate rejects with
+    // InvalidSpec. This covers the ok_or_else branch of compute_layout in
+    // CreateSpec::validate on the 32-bit proxy (ADR-013).
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn rows_at_native_max_overflows_layout_on_32_bit() {
+        let mut spec = create_spec();
+        spec.archives[0].rows = u64::from(u32::MAX);
+        let err = spec.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref msg) if msg.contains("overflows")),
+            "got {err:?}"
+        );
     }
 
     // 32-bit-only paths (ADR-009): step/start/pdp_per_cdp above the native
@@ -595,5 +631,31 @@ mod tests {
         assert_ne!(UpdateValue::Value(1.5), UpdateValue::Unknown);
         assert_eq!(Timestamp::Now, Timestamp::Now);
         assert_eq!(Timestamp::At(42), Timestamp::At(42));
+    }
+
+    #[test]
+    fn create_spec_rejects_total_size_above_max_file_size() {
+        // P34: a spec whose computed total file size exceeds MAX_FILE_SIZE
+        // is rejected during validation.
+        let mut spec = create_spec();
+        // With 1 DS, 1 RRA: total = header + rows * 8. Force rows so that
+        // total > MAX_FILE_SIZE (1 GiB).
+        spec.archives[0].rows = MAX_FILE_SIZE / 8 + 1;
+        let err = spec.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref msg) if msg.contains("exceeds the maximum")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn create_spec_accepts_total_size_just_below_max_file_size() {
+        // Boundary: the largest rows value that keeps total <= MAX_FILE_SIZE
+        // passes validation.
+        let mut spec = create_spec();
+        let header = crate::format::compute_layout(1, 1, &[0]).unwrap().total_len as u64;
+        let max_rows = (MAX_FILE_SIZE - header) / 8;
+        spec.archives[0].rows = max_rows;
+        assert!(spec.validate().is_ok());
     }
 }
