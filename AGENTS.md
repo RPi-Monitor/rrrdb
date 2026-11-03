@@ -78,6 +78,10 @@ rrrdb/
    * Interaction avec l'IA et documents de pilotage (`prompt-context/`, le présent fichier) : **français**.
    * Commentaires de code, messages d'erreur et documents destinés aux utilisateurs finaux du crate (`README.md`, `docs/`) : **anglais**.
 
+6. **Préfixe `rtk` pour les commandes shell :**
+   * Toujours préfixer les commandes shell avec `rtk` lorsque c'est pertinent (ex. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`, `rtk read <fichier>`) afin de compacter la sortie et économiser les tokens dans le contexte du LLM.
+   * Le hook `rtk-rewrite` (`~/.vibe/hooks.toml`) est configuré pour intercepter les appels `bash` ; en cas de doute, utiliser `rtk` explicitement.
+
 ## Règle de conduite du developpement (COMMENCE / DEMARRE / COMMIT / VALIDÉ)
 
 Pour chaque sous-étape :
