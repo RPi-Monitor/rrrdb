@@ -2,17 +2,6 @@
 
 Ce document est un plan d'exécution, pas une instruction de tout développer en une fois. Chaque ligne d'étape est une unité de travail qui doit pouvoir être lue, comprise, testée et acceptée avant de poursuivre.
 
-## Règle de conduite : une étape, deux validations (DÉMARRE / VALIDÉ)
-
-Pour chaque sous-étape :
-
-1. **Présentation + DÉMARRE** : l'IA présente l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat, puis demande explicitement `DÉMARRE Pxx`. Aucun travail ne commence avant cette autorisation.
-2. **Développement** : après `DÉMARRE Pxx`, l'IA effectue la sous-étape. Avant chaque commit, elle explique ce qui a été fait et demande l'accord explicite de l'utilisateur. Les commits sont petits et atomiques (une unité logique par commit).
-3. **Tests + VALIDÉ** : l'IA exécute les tests pertinents, présente les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8), explique les choix en langage clair, les limites et les éventuels écarts, puis demande `VALIDÉ Pxx`.
-4. **Clôture** : uniquement après `VALIDÉ Pxx`, l'IA met à jour `current-task.md` (étape suivante, état « terminée », dernière étape validée, prochaine action) et consigne les décisions dans `decisions.md` si applicable. La mise à jour de `current-task.md` fait l'objet d'un **commit de clôture dédié et atomique** (un seul fichier, message normalisé `docs: close Pxx in current-task (Pxx)`) ; la réception de `VALIDÉ Pxx` vaut accord pour ce commit précis. Aucune modification de `current-task.md` en dehors de la réception d'un `VALIDÉ Pxx`.
-
-Si un critère échoue, la tâche reste ouverte. Il faut corriger ou revenir sur la décision précédente plutôt que de passer à l'étape suivante. Un changement de conception exige une décision explicite et une mise à jour des documents.
-
 ## Jalon 0 — contrat et faisabilité
 
 ### P00 — Établir l'inventaire de référence du lecteur cible
@@ -262,17 +251,3 @@ Construire le crate pour chaque architecture cible de façon reproductible (`Car
 **Tests :** build reproductible sur une machine propre, vérification qu'aucun compilateur ni `rrdtool`/`librrd` n'est requis au runtime, et lecture d'un fichier produit par le lecteur cible.  
 **Acceptation humaine :** les artefacts sont produits aux bons emplacements et la compatibilité lecteur est démontrée.
 
-## Structure du dépôt
-
-La seule référence est `AGENTS.md` §1. Ne créer un sous-répertoire que lorsque les modules le justifient, et ne pas générer à l'avance des modules vides.
-
-## Convention de commit
-
-Privilégier un commit par sous-étape acceptée, par exemple :
-
-- `docs: characterize javascriptrrd reader contract (P00)`
-- `test: characterize unknown updates (P43)`
-- `feat: validate data-source specification (P20)`
-- `docs: close P02 in current-task (P02)` — commit de clôture : un seul fichier (`prompt-context/current-task.md`), déclenché par `VALIDÉ P02`
-
-Un commit ne doit pas mêler plusieurs étapes non liées. Toute exception est expliquée dans le résumé de livraison.

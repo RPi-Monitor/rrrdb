@@ -64,16 +64,39 @@ rrrdb/
    * Ne pas modifier les fichiers dont le nom est écrit en MAJUSCULE dans `prompt-context` sans validation préalable de l'utilisateur.
 
 2. **Une étape à la fois :**
-   * Ne réaliser qu'une seule étape de `PLAN.md`, en suivant sa « Règle de conduite ».
-   * Après le rapport d'étape, s'arrêter et attendre la réponse explicite `VALIDÉ Pxx` avant de commencer l'étape suivante.
+   * Ne réaliser qu'une seule étape de `PLAN.md`, en suivant la « Règle de conduite du developpement».
+   * Après le rapport d'étape, s'arrêter et attendre la réponse explicite `VALIDÉ` avant de commencer l'étape suivante.
 
 3. **Règles de code et de test :**
    * Règles de code et commandes de validation : `prompt-context/RULES.md` (seule référence).
    * Objectifs de couverture et de mutation : `prompt-context/STRATEGIE_TESTS.md`.
 
 4. **Mise à jour du contexte après modification :**
-   * À la fin de chaque étape validée (`VALIDÉ Pxx`), mettre à jour le fichier `prompt-context/current-task.md` (état « terminée », prochaine étape) et la livrer via le commit de clôture prévu par `PLAN.md` (règle de conduite, étape 4) et `RULES.md` §5.
+   * À la fin de chaque étape validée (`VALIDÉ`), mettre à jour le fichier `prompt-context/current-task.md` (état « terminée », prochaine étape) et la livrer via le commit de clôture prévu par `PLAN.md` (règle de conduite, étape 4) et `RULES.md` §5.
 
 5. **Langue :**
    * Interaction avec l'IA et documents de pilotage (`prompt-context/`, le présent fichier) : **français**.
    * Commentaires de code, messages d'erreur et documents destinés aux utilisateurs finaux du crate (`README.md`, `docs/`) : **anglais**.
+
+## Règle de conduite du developpement (COMMENCE / DEMARRE / COMMIT / VALIDÉ)
+
+Pour chaque sous-étape :
+
+1. **COMMENCE + Présentation + DEMARRE** : A la réception de `COMMENCE`, l'IA présente l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat, puis demande explicitement `DEMARRE`. Aucun travail ne commence avant cette autorisation.
+2. **Développement** : après `DEMARRE`, l'IA effectue la sous-étape. Avant chaque commit, elle explique ce qui a été fait et demande l'accord explicite de l'utilisateur. 
+3. **Commit** : A la réception de `COMMIT`, l'IA  effectue les commits sont petits et atomiques (une unité logique par commit). C'est L'IA qui décide quoi commiter et quand. Il peut y avoir plusieurs commit dans une séance de developpement.
+4. **Tests + VALIDÉ** : l'IA exécute les tests pertinents, présente les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8), explique les choix en langage clair, les limites et les éventuels écarts, puis demande `VALIDÉ`.
+5. **Clôture** : uniquement après `VALIDÉ`, l'IA met à jour `current-task.md` (étape suivante, état « terminée », dernière étape validée, prochaine action) et consigne les décisions dans `decisions.md` si applicable. La mise à jour de `current-task.md` fait l'objet d'un **commit de clôture dédié et atomique** (un seul fichier, message normalisé `docs: close Pxx in current-task (Pxx)`) ; la réception de `VALIDÉ` vaut accord pour ce commit précis. Aucune modification de `current-task.md` en dehors de la réception d'un `VALIDÉ`.
+
+Si un critère échoue, la tâche reste ouverte. Il faut corriger ou revenir sur la décision précédente plutôt que de passer à l'étape suivante. Un changement de conception exige une décision explicite et une mise à jour des documents.
+
+### Convention de commit
+
+Privilégier un commit par sous-étape acceptée, par exemple :
+
+- `docs: characterize javascriptrrd reader contract (P00)`
+- `test: characterize unknown updates (P43)`
+- `feat: validate data-source specification (P20)`
+- `docs: close P02 in current-task (P02)` — commit de clôture : un seul fichier (`prompt-context/current-task.md`), déclenché par `VALIDÉ`
+
+Un commit ne doit pas mêler plusieurs étapes non liées. Toute exception est expliquée dans le résumé de livraison.
