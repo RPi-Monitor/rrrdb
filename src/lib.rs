@@ -22,6 +22,7 @@ pub mod reader;
 pub mod rra;
 pub mod time_seq;
 pub mod unknown;
+pub mod update;
 
 pub use api::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
@@ -38,6 +39,7 @@ pub use rra::{
 };
 pub use time_seq::{resolve_update_time, ResolvedTime};
 pub use unknown::{classify_pdp, is_unknown, UnknownReason};
+pub use update::update;
 
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};

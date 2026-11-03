@@ -12,4 +12,5 @@ mod p41_time_validation;
 mod p42_pdp;
 mod p43_unknown;
 mod p44_rra_update;
+mod p45_update_e2e;
 mod smoke;
