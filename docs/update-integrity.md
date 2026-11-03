@@ -1,0 +1,68 @@
+# Update integrity and failure guarantees
+
+This document defines what `rrrdb::update` guarantees when something fails
+mid-operation, and the explicit limits of that guarantee. It covers the
+`update` path; `rrrdb::create` uses the same temp-file + rename pattern.
+
+## Guarantee: whole-file atomic swap
+
+`update` never modifies the target file in place. It:
+
+1. reads and validates the file at `path`;
+2. validates the timestamp and computes the full update plan (PDPs,
+   CDP consolidations, ring pointers) **in memory**;
+3. patches the complete file image in memory — only the sections that
+   changed (`live_head`, `pdp_prep`, `cdp_prep`, `rra_ptr` and the
+   ring-buffer rows that received a CDP);
+4. writes the new image to a temporary file **in the same directory**
+   (same filesystem), fsync's it, then `rename(2)`s it over `path`.
+
+Because `rename` is atomic on the same filesystem, the file at `path` is
+**always either the complete previous state or the complete new state —
+never a partial mix**. In particular, a ring pointer (`rra_ptr.cur_row`)
+is never advanced without its CDP data: both live in the same image and
+are swapped together.
+
+## Behavior on error, per phase
+
+| Phase | Error behavior |
+| :--- | :--- |
+| read / validate / plan / patch (in memory) | `path` is never opened for writing; no temp file is created; the original file is untouched |
+| temp file creation | original file untouched; nothing to clean up |
+| write of the temp file | temp file removed; original file untouched |
+| fsync of the temp file | temp file removed; original file untouched |
+| rename | temp file removed; original file untouched |
+
+After **any** returned error, the file at `path` is still a valid RRD
+(readable by `rrdtool` and `javascriptrrd`), byte-identical to its state
+before the failed call, and the update can simply be retried.
+
+## Durability limits (power loss)
+
+- The temp file is fsync'd **before** the rename, so once `update`
+  returns `Ok`, the new data is on stable storage.
+- The **parent directory is not fsync'd** in V1. If power is lost right
+  after a successful return, the rename itself may not be durable: the
+  file then shows the previous (still complete and valid) state — the
+  update appears lost, but the file is never partial or corrupt.
+- If the process is killed (or power is lost) between temp creation and
+  rename, an orphan temp file `.name.rrrdb-tmp-<pid>-<counter>` may
+  remain in the directory. It is harmless: temp names are unique per
+  process and per call, `update` never renames a foreign temp over the
+  target, and the `.rrd` file itself is untouched.
+
+## Concurrency
+
+V1 uses **no file locking**. Concurrent `update` calls on the same file
+are the caller's responsibility: each call ends with an atomic rename, so
+the file is never corrupt, but the last rename wins (an update may be
+silently overwritten by a concurrent one).
+
+## Recovery procedure
+
+On any `Err` returned by `update`:
+
+1. the file at `path` is valid and unchanged — no repair is needed;
+2. fix the cause (bad timestamp, wrong value count, permissions, disk
+   full, ...);
+3. retry the same `update` call.

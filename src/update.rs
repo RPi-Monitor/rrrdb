@@ -9,6 +9,13 @@
 //! `live_head`, `pdp_prep`, `cdp_prep`, `rra_ptr` and the ring-buffer rows
 //! that received a CDP) and written atomically via a temp file + rename,
 //! exactly like [`crate::create`].
+//!
+//! Integrity (P46): the whole image is swapped by a single atomic
+//! `rename`, so the file on disk is always either the complete previous
+//! state or the complete new state — never a mix. Any error before the
+//! rename leaves the original file untouched and removes the temporary
+//! file. See `docs/update-integrity.md` for the full guarantee and its
+//! limits (power loss, concurrency).
 
 use std::io::Write;
 use std::path::Path;
@@ -225,10 +232,26 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
     Ok(())
 }
 
-/// Writes `bytes` atomically to `path`: temp file in the same directory,
-/// then rename. On error the temp file is removed.
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    use std::fs::OpenOptions;
+/// A writable sink that can also be flushed to stable storage.
+///
+/// `std::fs::File` implements it via `fsync`. Tests implement it with a
+/// sink that can be told to fail at the write or sync phase, so each
+/// phase of the atomic write can be fault-injected (P46).
+pub(crate) trait SyncWrite: Write {
+    /// Flushes all buffered data to stable storage.
+    fn sync_all(&mut self) -> std::io::Result<()>;
+}
+
+impl SyncWrite for std::fs::File {
+    fn sync_all(&mut self) -> std::io::Result<()> {
+        std::fs::File::sync_all(self)
+    }
+}
+
+/// Builds the temporary-file path used by the atomic write: same directory
+/// as `path` (same filesystem, so `rename` is atomic), hidden, and unique
+/// per process and per call.
+fn temp_path_for(path: &Path) -> Result<std::path::PathBuf, Error> {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
@@ -237,22 +260,51 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| Error::InvalidSpec(format!("invalid target path: {}", path.display())))?;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let tmp = dir.join(format!(
+    Ok(dir.join(format!(
         ".{file_name}.rrrdb-tmp-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    )))
+}
+
+/// Core of [`write_bytes_atomic`], with an injectable temp-file opener so
+/// tests can fail each phase independently (P46 fault injection).
+///
+/// Phases: create the temp file through `open_tmp`, write all of `bytes`,
+/// `sync_all` it, then `rename` it over `path`. The `rename` is atomic
+/// because the temp file lives in the same directory as `path`. On any
+/// error the temp file is removed and `path` is left untouched: the file
+/// at `path` is always either the complete previous state or the
+/// complete new state, never a partial mix.
+fn write_bytes_atomic_with<W, F>(path: &Path, bytes: &[u8], open_tmp: F) -> Result<(), Error>
+where
+    W: SyncWrite,
+    F: FnOnce(&Path) -> std::io::Result<W>,
+{
+    let tmp = temp_path_for(path)?;
     let result = (|| -> Result<(), Error> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut file = open_tmp(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     })();
     if result.is_err() {
+        // Best-effort cleanup: never leak the temporary file.
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Writes `bytes` atomically to `path`: temp file in the same directory,
+/// fully written and fsync'd, then renamed over `path`. On error the temp
+/// file is removed and the original file is left untouched (P46).
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    use std::fs::OpenOptions;
+
+    write_bytes_atomic_with(path, bytes, |tmp| {
+        OpenOptions::new().write(true).create_new(true).open(tmp)
+    })
 }
 
 /// Applies one update to an RRD file (P45).
@@ -268,6 +320,21 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// [`Error::InvalidTimestamp`] when `ts` is not strictly after the file's
 /// `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD, and
 /// [`Error::Io`] on filesystem errors.
+///
+/// # Integrity (P46)
+///
+/// The whole file image is patched in memory and swapped in a single
+/// atomic `rename`, so the file at `path` is always either the complete
+/// previous state or the complete new state: a ring pointer is never
+/// advanced without its CDP data, because both live in the same image.
+/// Any error before the rename (read, validation, planning, temp-file
+/// creation, write, fsync, rename) leaves the original file untouched
+/// and removes the temporary file, so the file stays a valid RRD and the
+/// update can simply be retried. Durability limit: the temp file is
+/// fsync'd before the rename, but the parent directory is not fsync'd,
+/// so a power loss right after a successful return may lose the rename
+/// (the update then appears not applied) — the file is never partial.
+/// See `docs/update-integrity.md`.
 pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), Error> {
     let mut bytes = std::fs::read(path)?;
     let state = RrdState::from_bytes(&bytes)?;
@@ -766,5 +833,181 @@ mod tests {
         assert_eq!(entries.len(), 1, "no temp file must remain");
         assert_eq!(entries[0].as_ref().unwrap().file_name(), "occupied");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- P46: fault injection at each phase of the atomic write ---
+
+    /// Test sink wrapping a real temp file, able to fail at the write or
+    /// sync phase on demand.
+    struct InjectSink {
+        file: std::fs::File,
+        fail_write: bool,
+        fail_sync: bool,
+    }
+
+    impl Write for InjectSink {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                // EIO: simulated disk error during write.
+                return Err(std::io::Error::from_raw_os_error(5));
+            }
+            self.file.write(data)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    impl SyncWrite for InjectSink {
+        fn sync_all(&mut self) -> std::io::Result<()> {
+            if self.fail_sync {
+                // EIO: simulated disk error during fsync.
+                return Err(std::io::Error::from_raw_os_error(5));
+            }
+            self.file.sync_all()
+        }
+    }
+
+    /// Opens a real temp file (so cleanup of a real temp is exercised),
+    /// then wraps it in an [`InjectSink`] with the requested failure flags.
+    fn open_real_then_inject(
+        fail_write: bool,
+        fail_sync: bool,
+    ) -> impl FnOnce(&Path) -> std::io::Result<InjectSink> {
+        move |tmp| {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(tmp)?;
+            Ok(InjectSink {
+                file,
+                fail_write,
+                fail_sync,
+            })
+        }
+    }
+
+    /// P46 invariants after a failed atomic write on a real RRD file:
+    /// I/O error returned, original file byte-identical and still a valid
+    /// RRD, and no temporary file left in the directory.
+    fn assert_write_failure_invariants(dir: &Path, path: &Path, before: &[u8], err: Error) {
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        let after = std::fs::read(path).unwrap();
+        assert_eq!(before, after, "original file must be byte-identical");
+        let st = RrdState::open(path).unwrap();
+        assert_eq!(st.last_up, 1000, "file must still be a valid RRD");
+        let leaks: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| {
+                let name = e.unwrap().file_name();
+                let name = name.to_str().unwrap();
+                name.contains("rrrdb-tmp").then(|| name.to_string())
+            })
+            .collect();
+        assert!(leaks.is_empty(), "temp file leak: {leaks:?}");
+    }
+
+    #[test]
+    fn write_failure_at_create_phase_leaves_file_untouched() {
+        let dir = test_dir("p46_fail_create");
+        let path = dir.join("x.rrd");
+        crate::create(&minimal_spec(&path)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let err = write_bytes_atomic_with::<std::fs::File, _>(&path, b"new content", |_tmp| {
+            // EACCES: simulated permission error when creating the temp file.
+            Err(std::io::Error::from_raw_os_error(13))
+        })
+        .unwrap_err();
+        assert_write_failure_invariants(&dir, &path, &before, err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_failure_at_write_phase_leaves_file_untouched() {
+        let dir = test_dir("p46_fail_write");
+        let path = dir.join("x.rrd");
+        crate::create(&minimal_spec(&path)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let err =
+            write_bytes_atomic_with(&path, b"new content", open_real_then_inject(true, false))
+                .unwrap_err();
+        assert_write_failure_invariants(&dir, &path, &before, err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_failure_at_sync_phase_leaves_file_untouched() {
+        let dir = test_dir("p46_fail_sync");
+        let path = dir.join("x.rrd");
+        crate::create(&minimal_spec(&path)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let err =
+            write_bytes_atomic_with(&path, b"new content", open_real_then_inject(false, true))
+                .unwrap_err();
+        assert_write_failure_invariants(&dir, &path, &before, err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_through_injected_sink_without_failure_replaces_file() {
+        // Covers the success path of write_bytes_atomic_with (and the
+        // non-failing arms of InjectSink): the rename must happen.
+        let dir = test_dir("p46_inject_ok");
+        let path = dir.join("x.rrd");
+        crate::create(&minimal_spec(&path)).unwrap();
+
+        write_bytes_atomic_with(&path, b"replacement", open_real_then_inject(false, false))
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(entries.len(), 1, "no temp file must remain");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_atomic_write_then_real_update_recovers() {
+        // P46 recovery: after an injected failure the file is still valid
+        // and a subsequent real `update` applies on top of the old state.
+        let dir = test_dir("p46_recover");
+        let path = dir.join("x.rrd");
+        crate::create(&minimal_spec(&path)).unwrap();
+        update(&path, Timestamp::At(1010), &[UpdateValue::Value(42.0)]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let err = write_bytes_atomic_with(&path, b"garbage", open_real_then_inject(false, true))
+            .unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "file untouched");
+
+        // Recovery: the next update sees last_up = 1010 and applies at 1020.
+        update(&path, Timestamp::At(1020), &[UpdateValue::Value(7.0)]).unwrap();
+        let st = RrdState::open(&path).unwrap();
+        assert_eq!(st.last_up, 1020);
+        assert_eq!(st.pdp_preps[0].last_ds, "7");
+        assert_eq!(st.pdp_preps[0].scratch[1], 7.0);
+        assert_eq!(st.rra_ptrs, vec![2], "row 1 kept 42, row 2 gets 7");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_path_for_builds_hidden_unique_name_in_same_dir() {
+        let p1 = temp_path_for(Path::new("/some/dir/x.rrd")).unwrap();
+        let p2 = temp_path_for(Path::new("/some/dir/x.rrd")).unwrap();
+        assert_eq!(p1.parent().unwrap(), Path::new("/some/dir"));
+        let name = p1.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.starts_with(".x.rrd.rrrdb-tmp-"),
+            "unexpected temp name: {name}"
+        );
+        assert_ne!(p1, p2, "temp names must be unique per call");
+    }
+
+    #[test]
+    fn temp_path_for_rejects_path_without_file_name() {
+        let err = temp_path_for(Path::new("/")).unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
     }
 }
