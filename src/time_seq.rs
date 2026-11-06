@@ -20,7 +20,12 @@ use crate::error::Error;
 use crate::format::{fits_time_t, TIME_T_SIZE};
 
 /// A validated update time, resolved against a file's `last_up` and `step`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Besides `elapsed`, this carries the absolute step-boundary fields used by
+/// the rrdtool 1.11.0 oracle (`calculate_elapsed_steps` in rrd_update.c):
+/// PDP steps are aligned to absolute multiples of `pdp_step` since the Unix
+/// epoch, **not** relative to `last_up`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedTime {
     /// Absolute update timestamp in seconds since the Unix epoch.
     pub at: i64,
@@ -30,6 +35,22 @@ pub struct ResolvedTime {
     pub steps_elapsed: u64,
     /// Offset in seconds inside the current step (`elapsed % step`, in `0..step`).
     pub step_offset: u64,
+    /// Start of the step containing `last_up` (`last_up - last_up % step`).
+    pub proc_pdp_st: i64,
+    /// Start of the step containing `at` (`at - at % step`).
+    pub occu_pdp_st: i64,
+    /// Seconds of the interval `[last_up, at)` falling before the last step
+    /// boundary (`occu_pdp_st - last_up`), or the whole `elapsed` when no
+    /// boundary was crossed. As `f64` like the oracle (usec support).
+    pub pre_int: f64,
+    /// Seconds of the interval falling after the last step boundary
+    /// (`at % step`), or 0 when no boundary was crossed.
+    pub post_int: f64,
+    /// Number of step boundaries crossed: `(occu_pdp_st - proc_pdp_st) / step`.
+    pub elapsed_pdp_st: u64,
+    /// Absolute step index of the step containing `last_up`
+    /// (`proc_pdp_st / step`).
+    pub proc_pdp_cnt: u64,
 }
 
 /// Resolves `ts` to an absolute timestamp and validates it against the file's
@@ -94,11 +115,31 @@ pub fn resolve_update_time(
     let steps_elapsed = elapsed / pdp_step;
     let step_offset = elapsed % pdp_step;
 
+    // Absolute step boundaries (rrdtool 1.11.0 calculate_elapsed_steps).
+    // Rust's `%` on i64 is truncated like C's, so the formulas match the
+    // oracle for negative timestamps too.
+    let step_i = pdp_step as i64;
+    let proc_pdp_st = last_up - last_up % step_i;
+    let occu_pdp_st = at - at % step_i;
+    let (pre_int, post_int) = if occu_pdp_st > proc_pdp_st {
+        ((occu_pdp_st - last_up) as f64, (at % step_i) as f64)
+    } else {
+        (elapsed as f64, 0.0)
+    };
+    let elapsed_pdp_st = ((occu_pdp_st - proc_pdp_st) / step_i) as u64;
+    let proc_pdp_cnt = (proc_pdp_st / step_i) as u64;
+
     Ok(ResolvedTime {
         at,
         elapsed,
         steps_elapsed,
         step_offset,
+        proc_pdp_st,
+        occu_pdp_st,
+        pre_int,
+        post_int,
+        elapsed_pdp_st,
+        proc_pdp_cnt,
     })
 }
 
@@ -170,6 +211,28 @@ mod tests {
         let r = resolve_update_time(0, 300, Timestamp::At(1)).unwrap();
         assert_eq!(r.steps_elapsed, 0);
         assert_eq!(r.step_offset, 1);
+    }
+
+    #[test]
+    fn no_boundary_crossed_keeps_whole_interval_in_pre_int() {
+        // last_up and at in the same step: occu_pdp_st == proc_pdp_st, so
+        // pre_int = elapsed and post_int = 0 (kills the `>` → `>=` mutant
+        // on the occu_pdp_st > proc_pdp_st comparison).
+        let r = resolve_update_time(1005, 10, Timestamp::At(1008)).unwrap();
+        assert_eq!(r.elapsed, 3);
+        assert_eq!(r.elapsed_pdp_st, 0);
+        assert_eq!(r.pre_int, 3.0);
+        assert_eq!(r.post_int, 0.0);
+    }
+
+    #[test]
+    fn boundary_crossed_splits_pre_post_int() {
+        // last_up = 1005, at = 1012: occu_pdp_st = 1010 > proc_pdp_st = 1000.
+        let r = resolve_update_time(1005, 10, Timestamp::At(1012)).unwrap();
+        assert_eq!(r.elapsed, 7);
+        assert_eq!(r.elapsed_pdp_st, 1);
+        assert_eq!(r.pre_int, 5.0); // 1010 - 1005
+        assert_eq!(r.post_int, 2.0); // 1012 % 10
     }
 
     #[test]

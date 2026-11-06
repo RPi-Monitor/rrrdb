@@ -31,11 +31,11 @@ pub use api::{
 pub use error::Error;
 pub(crate) use format::{fits_time_t, fits_ulong, TIME_T_SIZE};
 pub use format::{FileLayout, FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
-pub use pdp::{compute_pdp, PdpResult};
+pub use pdp::{compute_pdp_new, process_pdp_st, simple_update, PdpNew};
 pub use reader::{CdpPrepState, DsDefInfo, PdpPrepState, RraDefInfo, RrdState, SCRATCH_LEN};
 pub use rra::{
-    accumulate_pdp, consolidate, push_pdps, reset_scratch, RraPushResult, CDP_PDP_CNT,
-    CDP_UNKN_CNT, CDP_VAL,
+    bulk_row_value, rra_step_cnt, set_bulk_values, start_pdp_offset, update_cdp, CDP_PRIMARY,
+    CDP_SECONDARY, CDP_UNKN_CNT, CDP_VAL_IDX,
 };
 pub use time_seq::{resolve_update_time, ResolvedTime};
 pub use unknown::{classify_pdp, is_unknown, UnknownReason};
@@ -252,6 +252,29 @@ fn build_image(spec: &CreateSpec, last_up: i64) -> Result<FileImage, Error> {
     // Safe without checked_mul: compute_layout above proved ds_cnt*rra_cnt
     // (and its byte size) fits in usize on this target.
     let cdp_cnt = ds_cnt * rra_cnt;
+    // Create-time init verified against the rrdtool 1.11.0 oracle
+    // (reset_pdp_prep / init_cdp in rrd_create.c):
+    // - pdp_prep.scratch[PDP_unkn_sec_cnt] = last_up % pdp_step (u_cnt);
+    // - cdp_prep.scratch[CDP_unkn_pdp_cnt] =
+    //     ((last_up - pdp_unknown_sec) % (pdp_step * pdp_cnt)) / pdp_step.
+    // C unsigned arithmetic (wrapping) is replicated exactly.
+    let pdp_unkn_sec = (last_up as u64) % spec.step;
+    let pdp_preps = vec![PdpPrep::with_unknown_sec(pdp_unkn_sec); ds_cnt];
+    // cdp_prep is stored RRA-major in the file (cdp_idx = rra_idx * ds_cnt
+    // + ds_idx, rrdtool 1.11.0): one entry per (RRA, DS) pair.
+    let mut cdp_preps = Vec::with_capacity(cdp_cnt);
+    for rra in &rra_defs {
+        let base = (last_up as u64).wrapping_sub(pdp_unkn_sec);
+        let slot = spec.step.wrapping_mul(rra.pdp_cnt);
+        let unkn = if slot == 0 {
+            0
+        } else {
+            (base % slot) / spec.step
+        };
+        for _ in 0..ds_cnt {
+            cdp_preps.push(CdpPrep::with_unkn_pdp_cnt(unkn));
+        }
+    }
     Ok(FileImage {
         head: StatHead {
             ds_cnt: ds_cnt as u64,
@@ -264,8 +287,8 @@ fn build_image(spec: &CreateSpec, last_up: i64) -> Result<FileImage, Error> {
             last_up,
             last_up_usec: 0,
         },
-        pdp_preps: vec![PdpPrep::unknown(); ds_cnt],
-        cdp_preps: vec![CdpPrep::unknown(); cdp_cnt],
+        pdp_preps,
+        cdp_preps,
         rra_ptrs: vec![RraPtr { cur_row: 0 }; rra_cnt],
         rows,
     })
@@ -587,6 +610,21 @@ mod tests {
         spec.archives[0].rows = u64::MAX;
         let err = build_image(&spec, 0).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
+    }
+
+    #[test]
+    fn build_image_wrapping_pdp_slot_initializes_cdp_unknown_to_zero() {
+        // step * pdp_cnt wraps to 0 (2^32 * 2^32 mod 2^64): the create-time
+        // unknown-PDP count must then be 0 (rrd_create.c guards the modulo).
+        let dir = test_dir("img_wrap");
+        let path = dir.path().join("x.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.step = 1 << 32;
+        spec.archives[0].pdp_per_cdp = 1 << 32;
+        spec.archives[0].rows = 1;
+        let img = build_image(&spec, 0).unwrap();
+        assert_eq!(img.cdp_preps.len(), 1);
+        assert_eq!(img.cdp_preps[0].scratch[format::CDP_UNKN_PDP_CNT], 0.0);
     }
 
     #[test]

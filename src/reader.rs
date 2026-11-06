@@ -84,7 +84,8 @@ pub struct RrdState {
     pub rra_defs: Vec<RraDefInfo>,
     /// Per-DS preparation state, in DS order.
     pub pdp_preps: Vec<PdpPrepState>,
-    /// Per-(DS, RRA) consolidation state, DS-major order (DS index outer, RRA inner).
+    /// Per-(RRA, DS) consolidation state, **RRA-major** file order
+    /// (`cdp_idx = rra_idx * ds_cnt + ds_idx`, rrdtool 1.11.0).
     pub cdp_preps: Vec<CdpPrepState>,
     /// Current row of each archive ring buffer (`rra_ptr.cur_row`), in RRA order.
     pub rra_ptrs: Vec<u64>,

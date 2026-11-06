@@ -3,17 +3,20 @@
 //! In the RRD model, `U` (unknown) is a first-class value, **never zero**.
 //! This module formalizes the decision table that determines whether a PDP
 //! is unknown, and why. It is the single source of truth for the UNKNOWN
-//! classification; [`crate::pdp::compute_pdp`] applies the same rules to
-//! produce the actual PDP value.
+//! classification; [`crate::pdp::compute_pdp_new`] applies the same rules to
+//! produce the actual `pdp_new` value.
 //!
-//! Oracle-verified rules (rrdtool 1.9.0):
+//! Oracle-verified rules (rrdtool 1.11.0, `update_pdp_prep` in rrd_update.c):
 //! - an `UpdateValue::Unknown` submission always yields an unknown PDP;
-//! - `elapsed > heartbeat` yields an unknown PDP (heartbeat exceeded);
-//! - a computed value below `min` or above `max` becomes unknown;
+//! - `interval > heartbeat` yields an unknown PDP (heartbeat exceeded; the
+//!   oracle forces `last_ds` to `"U"` before computing the diff);
+//! - the min/max bounds are checked on the **rate**, not the raw value;
 //! - `DERIVE` with `last_ds == "U"` (no previous known value) yields unknown;
-//! - `DERIVE` with an unparseable `last_ds` yields unknown.
+//! - `DERIVE` parses `last_ds` with C `strtod` semantics: an unparseable
+//!   string parses as `0.0`, it does **not** yield unknown.
 
 use crate::api::{DsType, UpdateValue};
+use crate::pdp::strtod_prefix;
 use crate::reader::{DsDefInfo, PdpPrepState};
 use crate::time_seq::ResolvedTime;
 
@@ -35,26 +38,26 @@ pub enum UnknownReason {
     OutOfBounds,
     /// `DERIVE` with no previous known value (`last_ds == "U"`).
     NoPreviousValue,
-    /// `DERIVE` with an unparseable `last_ds` string.
-    UnparseableLastDs,
 }
 
 /// Classifies whether the PDP for one update is unknown, and why.
 ///
-/// Returns `Some(reason)` when the PDP will be unknown, `None` when it will
-/// be a known value. This is the decision table of P43; it mirrors the
-/// branches of [`crate::pdp::compute_pdp`] without computing the value.
+/// Returns `Some(reason)` when `pdp_new` will be unknown (NaN), `None` when
+/// it will be a known value. This is the decision table of P43; it mirrors
+/// the branches of [`crate::pdp::compute_pdp_new`] without computing the
+/// value.
 ///
 /// The decision order matches the oracle: submitted `U` first, then
-/// heartbeat, then (for known values) the DS-type-specific raw computation
-/// and the min/max bounds check.
+/// heartbeat, then (for known values) the DS-type-specific rate computation
+/// and the min/max bounds check on the rate.
 pub fn classify_pdp(
     ds: &DsDefInfo,
     pdp: &PdpPrepState,
     value: UpdateValue,
     resolved: &ResolvedTime,
 ) -> Option<UnknownReason> {
-    let elapsed = resolved.elapsed;
+    let interval = resolved.elapsed as f64;
+    let mrhb = ds.heartbeat as f64;
 
     // 1. Submitted U → always unknown.
     let v = match value {
@@ -62,27 +65,29 @@ pub fn classify_pdp(
         UpdateValue::Value(v) => v,
     };
 
-    // 2. Heartbeat exceeded → unknown (last_ds still updated by compute_pdp).
-    if elapsed > ds.heartbeat {
+    // 2. Heartbeat exceeded → unknown (the oracle forces last_ds to "U"
+    //    before the diff, so DERIVE also yields unknown here).
+    if mrhb < interval {
         return Some(UnknownReason::HeartbeatExceeded);
     }
 
-    // 3. Known value: compute the raw PDP and check bounds / DERIVE previous.
-    let raw = match ds.ds_type {
+    // 3. Known value: compute the rate like the oracle.
+    let rate = match ds.ds_type {
         DsType::Gauge => v,
-        DsType::Derive => match pdp.last_ds.as_str() {
-            "U" => return Some(UnknownReason::NoPreviousValue),
-            _ => match pdp.last_ds.parse::<f64>() {
-                Ok(last_v) => (v - last_v) / elapsed as f64,
-                Err(_) => return Some(UnknownReason::UnparseableLastDs),
-            },
-        },
+        DsType::Derive => {
+            if pdp.last_ds == "U" {
+                return Some(UnknownReason::NoPreviousValue);
+            }
+            // C strtod semantics: an unparseable last_ds parses as 0.0.
+            let last_v = strtod_prefix(&pdp.last_ds);
+            (v - last_v) / interval
+        }
     };
 
-    // 4. Min/max bounds: out-of-range or NaN raw → unknown.
-    let below_min = ds.min.is_some_and(|min| raw < min);
-    let above_max = ds.max.is_some_and(|max| raw > max);
-    if raw.is_nan() || below_min || above_max {
+    // 4. Min/max bounds are checked on the rate; NaN rate → unknown.
+    let below_min = ds.min.is_some_and(|min| rate < min);
+    let above_max = ds.max.is_some_and(|max| rate > max);
+    if rate.is_nan() || below_min || above_max {
         return Some(UnknownReason::OutOfBounds);
     }
 
@@ -137,12 +142,8 @@ mod tests {
     }
 
     fn resolved(at: i64, elapsed: u64) -> ResolvedTime {
-        ResolvedTime {
-            at,
-            elapsed,
-            steps_elapsed: elapsed / 10,
-            step_offset: elapsed % 10,
-        }
+        crate::time_seq::resolve_update_time(at - elapsed as i64, 10, crate::api::Timestamp::At(at))
+            .unwrap()
     }
 
     // --- is_unknown ---
@@ -252,14 +253,15 @@ mod tests {
         assert_eq!(r, Some(UnknownReason::NoPreviousValue));
     }
 
-    // 4. last_ds illisible → UnparseableLastDs
+    // 4. last_ds illisible → strtod le parse comme 0.0 (pas unknown)
 
     #[test]
-    fn classify_derive_unparseable_last_ds() {
+    fn classify_derive_unparseable_last_ds_parses_as_zero() {
         let ds = derive_ds(600);
         let pdp = pdp_with_last("garbage", 0.0);
+        // rate = (200 - 0) / 10 = 20, pas de bornes → connu
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
-        assert_eq!(r, Some(UnknownReason::UnparseableLastDs));
+        assert_eq!(r, None);
     }
 
     // 5. Hors bornes min/max → OutOfBounds
@@ -460,12 +462,12 @@ mod tests {
         }
     }
 
-    // 9. Cohérence classify_pdp vs compute_pdp : classify_pdp retourne Some
-    //    exactement quand compute_pdp retourne NaN.
+    // 9. Cohérence classify_pdp vs compute_pdp_new : classify_pdp retourne
+    //    Some exactement quand compute_pdp_new retourne un pdp_new NaN.
 
     #[test]
-    fn classify_matches_compute_pdp_nan() {
-        use crate::pdp::compute_pdp;
+    fn classify_matches_compute_pdp_new_nan() {
+        use crate::pdp::compute_pdp_new;
         let cases: Vec<(DsDefInfo, PdpPrepState, UpdateValue, ResolvedTime)> = vec![
             (
                 gauge_ds(600, None, None),
@@ -512,16 +514,16 @@ mod tests {
         ];
         for (ds, pdp, val, res) in cases {
             let classified = classify_pdp(&ds, &pdp, val, &res);
-            let computed = compute_pdp(&ds, &pdp, val, &res);
+            let computed = compute_pdp_new(&ds, &pdp, val, res.elapsed as f64);
             assert_eq!(
                 classified.is_some(),
-                computed.value.is_nan(),
+                computed.pdp_new.is_nan(),
                 "mismatch for ds={:?} val={:?} elapsed={}: classify={:?} compute={}",
                 ds.ds_type,
                 val,
                 res.elapsed,
                 classified,
-                computed.value
+                computed.pdp_new
             );
         }
     }

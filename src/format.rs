@@ -54,6 +54,23 @@ pub(crate) const DOUBLE_SIZE: usize = std::mem::size_of::<f64>();
 /// Number of `par[10]` doubles in each header structure.
 pub(crate) const PAR_COUNT: usize = 10;
 
+/// Index of `PDP_unkn_sec_cnt` in `pdp_prep.scratch` — a `u_cnt` (native
+/// unsigned long) union member, not a double (rrdtool 1.11.0 `pdp_par_en`).
+pub(crate) const PDP_UNKN_SEC_CNT: usize = 0;
+/// Index of `PDP_val` in `pdp_prep.scratch` — a `u_val` (double) member.
+pub(crate) const PDP_VAL: usize = 1;
+
+/// Index of `CDP_val` in `cdp_prep.scratch` — a `u_val` (double) member
+/// (rrdtool 1.11.0 `cdp_par_en`).
+pub(crate) const CDP_VAL: usize = 0;
+/// Index of `CDP_unkn_pdp_cnt` in `cdp_prep.scratch` — a `u_cnt` (native
+/// unsigned long) union member, not a double.
+pub(crate) const CDP_UNKN_PDP_CNT: usize = 1;
+/// Index of `CDP_primary_val` in `cdp_prep.scratch` (bulk-update first CDP).
+pub(crate) const CDP_PRIMARY_VAL: usize = 8;
+/// Index of `CDP_secondary_val` in `cdp_prep.scratch` (bulk-update fill-in).
+pub(crate) const CDP_SECONDARY_VAL: usize = 9;
+
 /// The exact NaN bit pattern `rrdtool create` writes for "unknown" values
 /// (verified against the oracle: `0xFFF8_0000_0000_0000`, i.e. a negative
 /// quiet NaN — not the `f64::NAN` constant's `0x7FF8_...` pattern). Used for
@@ -316,6 +333,35 @@ impl<W: Write> AlignedWriter<W> {
         }
         Ok(())
     }
+
+    /// Writes one `unival` union entry holding an **unsigned long** (`u_cnt`):
+    /// a native `unsigned long` followed by zero padding up to `DOUBLE_SIZE`
+    /// (the union occupies a full 8-byte slot even when the ulong is 4 bytes,
+    /// exactly like `ds_def.par[0]` heartbeat — ADR-014).
+    ///
+    /// `v` carries the integer count as an `f64` in memory (the in-memory
+    /// scratch representation is `[f64; 10]`; only the on-disk encoding
+    /// differs between `u_cnt` and `u_val` union members).
+    pub(crate) fn write_unival_cnt(&mut self, v: f64) -> io::Result<()> {
+        self.pad_to(ULONG_ALIGN)?;
+        // Rust's `as` cast is saturating: NaN and negatives both become 0,
+        // matching the oracle's u_cnt semantics.
+        let n = v as u64;
+        let bytes = encode_ulong(n, ULONG_SIZE).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"),
+            )
+        })?;
+        self.write_bytes(&bytes)?;
+        // Zero-pad the rest of the 8-byte union slot (32-bit only: on 64-bit
+        // a native ulong already fills the whole slot).
+        #[cfg(target_pointer_width = "32")]
+        for _ in ULONG_SIZE..DOUBLE_SIZE {
+            self.write_bytes(&[0u8])?;
+        }
+        Ok(())
+    }
 }
 
 /// Reader over a byte slice that tracks the current position and skips C
@@ -403,6 +449,20 @@ impl<'a> AlignedReader<'a> {
             *v = self.read_double()?;
         }
         Ok(par)
+    }
+
+    /// Reads one `unival` union entry holding an **unsigned long** (`u_cnt`):
+    /// a native `unsigned long` plus padding up to `DOUBLE_SIZE`. The count
+    /// is returned as an `f64` (the in-memory scratch representation).
+    pub(crate) fn read_unival_cnt(&mut self) -> Result<f64, FormatError> {
+        self.pad_to(ULONG_ALIGN)?;
+        let n = self.read_ulong()?;
+        // Skip the padding of the 8-byte union slot (32-bit only).
+        #[cfg(target_pointer_width = "32")]
+        for _ in ULONG_SIZE..DOUBLE_SIZE {
+            self.read_bytes(1)?;
+        }
+        Ok(n as f64)
     }
 
     /// Reads a fixed-length NUL-padded string field of `N` bytes.
@@ -707,12 +767,20 @@ impl PdpPrep {
     pub(crate) const ENCODED_LEN: usize =
         align_up(LAST_DS_LEN, DOUBLE_ALIGN) + PAR_COUNT * DOUBLE_SIZE;
 
-    /// Initial state written by `create` (verified against the rrdtool
-    /// oracle): `last_ds = "U"`, `scratch[0]` (unknown_sec) = 0,
-    /// `scratch[1]` (value) = NaN, rest zero.
+    /// Initial state written by `create` with `unknown_sec = 0` (verified
+    /// against the rrdtool oracle): `last_ds = "U"`, `scratch[0]`
+    /// (unknown_sec, a `u_cnt`) = 0, `scratch[1]` (value) = NaN, rest zero.
     pub(crate) fn unknown() -> Self {
+        Self::with_unknown_sec(0)
+    }
+
+    /// Initial state written by `create` with the given `unknown_sec`
+    /// (rrdtool 1.11.0 `reset_pdp_prep` sets `PDP_unkn_sec_cnt =
+    /// last_up % pdp_step` at create time).
+    pub(crate) fn with_unknown_sec(unknown_sec: u64) -> Self {
         let mut scratch = [0.0; PAR_COUNT];
-        scratch[1] = NAN_UNKNOWN;
+        scratch[PDP_UNKN_SEC_CNT] = unknown_sec as f64;
+        scratch[PDP_VAL] = NAN_UNKNOWN;
         // "U" always fits in last_ds[30]; fall back to an empty field otherwise.
         let last_ds =
             FixedStr::new("U").unwrap_or_else(|_| FixedStr::from_bytes([0u8; LAST_DS_LEN]));
@@ -722,13 +790,23 @@ impl PdpPrep {
     pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
         w.pad_to(Self::ALIGN)?;
         w.write_bytes(self.last_ds.as_bytes())?;
-        w.write_par(&self.scratch)
+        // scratch[0] is a u_cnt union member (native ulong + padding),
+        // scratch[1..] are doubles.
+        w.write_unival_cnt(self.scratch[PDP_UNKN_SEC_CNT])?;
+        for v in &self.scratch[1..] {
+            w.write_double(*v)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn read_from(r: &mut AlignedReader) -> Result<Self, FormatError> {
         r.pad_to(Self::ALIGN)?;
         let last_ds = r.read_fixed_str::<LAST_DS_LEN>()?;
-        let scratch = r.read_par()?;
+        let mut scratch = [0.0; PAR_COUNT];
+        scratch[PDP_UNKN_SEC_CNT] = r.read_unival_cnt()?;
+        for v in &mut scratch[1..] {
+            *v = r.read_double()?;
+        }
         Ok(Self { last_ds, scratch })
     }
 
@@ -754,22 +832,42 @@ impl CdpPrep {
     pub(crate) const ALIGN: usize = DOUBLE_ALIGN;
     pub(crate) const ENCODED_LEN: usize = PAR_COUNT * DOUBLE_SIZE;
 
-    /// Initial state written by `create` (verified against the rrdtool
-    /// oracle): `scratch[0]` (value) = NaN, rest zero.
+    /// Initial state written by `create` with `unkn_pdp_cnt = 0` (verified
+    /// against the rrdtool oracle): `scratch[0]` (value) = NaN, rest zero.
     pub(crate) fn unknown() -> Self {
+        Self::with_unkn_pdp_cnt(0)
+    }
+
+    /// Initial state written by `create` with the given `unkn_pdp_cnt`
+    /// (rrdtool 1.11.0 `init_cdp` sets `CDP_unkn_pdp_cnt = ((last_up -
+    /// pdp_unknown_sec) % (step * pdp_cnt)) / step` at create time).
+    pub(crate) fn with_unkn_pdp_cnt(unkn: u64) -> Self {
         let mut scratch = [0.0; PAR_COUNT];
-        scratch[0] = NAN_UNKNOWN;
+        scratch[CDP_VAL] = NAN_UNKNOWN;
+        scratch[CDP_UNKN_PDP_CNT] = unkn as f64;
         Self { scratch }
     }
 
     pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
         w.pad_to(Self::ALIGN)?;
-        w.write_par(&self.scratch)
+        // scratch[0] (CDP_val) and scratch[2..] are doubles; scratch[1]
+        // (CDP_unkn_pdp_cnt) is a u_cnt union member (native ulong + padding).
+        w.write_double(self.scratch[CDP_VAL])?;
+        w.write_unival_cnt(self.scratch[CDP_UNKN_PDP_CNT])?;
+        for v in &self.scratch[2..] {
+            w.write_double(*v)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn read_from(r: &mut AlignedReader) -> Result<Self, FormatError> {
         r.pad_to(Self::ALIGN)?;
-        let scratch = r.read_par()?;
+        let mut scratch = [0.0; PAR_COUNT];
+        scratch[CDP_VAL] = r.read_double()?;
+        scratch[CDP_UNKN_PDP_CNT] = r.read_unival_cnt()?;
+        for v in &mut scratch[2..] {
+            *v = r.read_double()?;
+        }
         Ok(Self { scratch })
     }
 
@@ -993,6 +1091,16 @@ mod tests {
         assert_eq!(align_up(1, 8), 8);
         assert_eq!(align_up(8, 8), 8);
         assert_eq!(align_up(9, 4), 12);
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn write_unival_cnt_rejects_counts_above_native_ulong_on_32_bit() {
+        // On 32-bit targets a u_cnt above u32::MAX cannot be encoded as a
+        // native unsigned long: encode() must fail instead of truncating.
+        let mut prep = PdpPrep::unknown();
+        prep.scratch[PDP_UNKN_SEC_CNT] = 4294967296.0; // 2^32
+        assert!(prep.encode().is_err());
     }
 
     #[test]
@@ -1465,14 +1573,16 @@ mod tests {
 
     #[test]
     fn cdp_prep_round_trip() {
+        // scratch[0] (CDP_val) is a double; scratch[1] (CDP_unkn_pdp_cnt)
+        // is a u_cnt union member encoded as a native ulong + zero padding.
         let c = CdpPrep {
-            scratch: [3.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            scratch: [3.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         };
         let bytes = c.encode().unwrap();
         assert_eq!(bytes.len(), CdpPrep::ENCODED_LEN);
         let back = CdpPrep::decode(&bytes).unwrap();
         assert_eq!(back.scratch[0], 3.0);
-        assert!(back.scratch[1].is_nan());
+        assert_eq!(back.scratch[1], 7.0);
     }
 
     #[test]

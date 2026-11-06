@@ -25,10 +25,9 @@ use crate::error::Error;
 use crate::format::{
     self, CdpPrep, FixedStr, PdpPrep, RraPtr, DOUBLE_SIZE, LAST_DS_LEN, ULONG_SIZE,
 };
-use crate::pdp::compute_pdp;
-use crate::reader::{CdpPrepState, PdpPrepState, RrdState, SCRATCH_LEN};
-use crate::rra::{accumulate_pdp, consolidate, reset_scratch, CDP_PDP_CNT};
+use crate::reader::{CdpPrepState, PdpPrepState, RrdState};
 use crate::time_seq::ResolvedTime;
+use crate::{pdp, rra};
 
 /// One CDP value to write into a ring-buffer row.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,7 +49,8 @@ pub(crate) struct UpdatePlan {
     pub last_up: i64,
     /// New per-DS preparation states.
     pub pdp_preps: Vec<PdpPrepState>,
-    /// New per-(DS, RRA) consolidation states (DS-major order).
+    /// New per-(RRA, DS) consolidation states, **RRA-major** file order
+    /// (`cdp_idx = rra_idx * ds_cnt + ds_idx`, rrdtool 1.11.0).
     pub cdp_preps: Vec<CdpPrepState>,
     /// New ring pointers.
     pub rra_ptrs: Vec<u64>,
@@ -58,10 +58,73 @@ pub(crate) struct UpdatePlan {
     pub ring_writes: Vec<RingWrite>,
 }
 
+/// Pushes one `pdp_temp` batch into every RRA: updates each `cdp_prep`
+/// (RRA-major) and appends the ring writes (oracle `update_all_cdp_prep` +
+/// `update_aberrant_cdps` + `write_to_rras`).
+fn push_pdp_batch(
+    state: &RrdState,
+    cdp_preps: &mut [CdpPrepState],
+    rra_ptrs: &mut [u64],
+    ring_writes: &mut Vec<RingWrite>,
+    elapsed_pdp_st: u64,
+    proc_pdp_cnt: u64,
+    pdp_temp: &[f64],
+) {
+    let ds_cnt = state.ds_defs.len();
+    for (rra_idx, rra) in state.rra_defs.iter().enumerate() {
+        let start_off = rra::start_pdp_offset(rra.pdp_cnt, proc_pdp_cnt);
+        let steps = rra::rra_step_cnt(rra.row_cnt, rra.pdp_cnt, elapsed_pdp_st, start_off);
+        for (ds_idx, _) in state.ds_defs.iter().enumerate() {
+            // RRA-major indexing (rrdtool 1.11.0: cdp_idx = rra_idx * ds_cnt + ds_idx).
+            let cdp_idx = rra_idx * ds_cnt + ds_idx;
+            if rra.pdp_cnt > 1 {
+                cdp_preps[cdp_idx].scratch = rra::update_cdp(
+                    &cdp_preps[cdp_idx].scratch,
+                    rra.cf,
+                    pdp_temp[ds_idx],
+                    steps,
+                    elapsed_pdp_st,
+                    start_off,
+                    rra.pdp_cnt,
+                    rra.xff,
+                );
+            } else {
+                // pdp_cnt == 1: no consolidation; the oracle sets the bulk
+                // values via reset_cdp (elapsed > 2) / update_aberrant_cdps.
+                rra::set_bulk_values(
+                    &mut cdp_preps[cdp_idx].scratch,
+                    pdp_temp[ds_idx],
+                    elapsed_pdp_st,
+                );
+            }
+        }
+        // write_to_rras: advance cur_row first, then write `steps` rows
+        // (first row = primary, rest = secondary).
+        let mut cur = rra_ptrs[rra_idx];
+        for k in 0..steps {
+            cur = (cur + 1) % rra.row_cnt;
+            for ds_idx in 0..ds_cnt {
+                let cdp_idx = rra_idx * ds_cnt + ds_idx;
+                let value = rra::bulk_row_value(&cdp_preps[cdp_idx].scratch, k);
+                ring_writes.push(RingWrite {
+                    rra_idx,
+                    row: cur,
+                    ds_idx,
+                    value,
+                });
+            }
+        }
+        rra_ptrs[rra_idx] = cur;
+    }
+}
+
 /// Computes the full update plan from a validated file state.
 ///
 /// This is the pure computation part of [`update`], separated so it can be
-/// unit-tested without touching the filesystem.
+/// unit-tested without touching the filesystem. It mirrors the rrdtool
+/// 1.11.0 oracle (`process_arg` in rrd_update.c), including the JKammler
+/// split of the leftmost open PDP when an update crosses more than one
+/// step boundary from a non-aligned `last_up`.
 pub(crate) fn plan_update(
     state: &RrdState,
     resolved: &ResolvedTime,
@@ -75,75 +138,119 @@ pub(crate) fn plan_update(
         )));
     }
 
-    // P42/P43: compute the PDP for each DS.
-    let mut pdp_results = Vec::with_capacity(ds_cnt);
+    let step = state.pdp_step;
+    let mut interval = resolved.elapsed as f64;
+
+    // update_pdp_prep: pdp_new = rate * interval per DS, plus new last_ds.
+    let mut pdp_new = Vec::with_capacity(ds_cnt);
+    let mut last_dss = Vec::with_capacity(ds_cnt);
     for (i, v) in values.iter().enumerate() {
-        pdp_results.push(compute_pdp(
-            &state.ds_defs[i],
-            &state.pdp_preps[i],
-            *v,
-            resolved,
-        ));
+        let pn = pdp::compute_pdp_new(&state.ds_defs[i], &state.pdp_preps[i], *v, interval);
+        pdp_new.push(pn.pdp_new);
+        last_dss.push(pn.last_ds);
     }
 
-    // P44: push the PDPs into every RRA. Each RRA has a single `cur_row`
-    // shared by all DS, so we accumulate step by step: at each step we
-    // accumulate one PDP per DS; when every DS reaches `pdp_cnt`, we
-    // consolidate all of them, write one CDP per DS at `cur_row`, and
-    // advance `cur_row` once.
-    let rra_cnt = state.rra_defs.len();
+    let mut pdp_preps = state.pdp_preps.clone();
     let mut cdp_preps = state.cdp_preps.clone();
     let mut rra_ptrs = state.rra_ptrs.clone();
     let mut ring_writes = Vec::new();
 
-    for (rra_idx, rra) in state.rra_defs.iter().enumerate() {
-        let mut cur_row = rra_ptrs[rra_idx];
-        for _step in 0..resolved.steps_elapsed {
-            let mut all_full = true;
-            for (ds_idx, pdp) in pdp_results.iter().enumerate() {
-                let cdp_idx = ds_idx * rra_cnt + rra_idx;
-                cdp_preps[cdp_idx].scratch =
-                    accumulate_pdp(rra.cf, &cdp_preps[cdp_idx].scratch, pdp.value);
-                let cnt = cdp_preps[cdp_idx].scratch[CDP_PDP_CNT].max(0.0) as u64;
-                if cnt < rra.pdp_cnt {
-                    all_full = false;
+    if resolved.elapsed_pdp_st == 0 {
+        // simple_update: no step boundary crossed, no ring writes.
+        for i in 0..ds_cnt {
+            pdp_preps[i] = pdp::simple_update(
+                &state.pdp_preps[i],
+                last_dss[i].clone(),
+                interval,
+                pdp_new[i],
+            );
+        }
+    } else {
+        let mut pre_int = resolved.pre_int;
+        let post_int = resolved.post_int;
+        let mut elapsed_pdp_st = resolved.elapsed_pdp_st;
+        let mut proc_pdp_cnt = resolved.proc_pdp_cnt;
+
+        // JKammler bugfix (rrdtool 1.11.0): when the update crosses more than
+        // one step and the leftmost PDP was open (pre_int % step > 0), split
+        // pdp_new proportionally and process the leftmost PDP separately.
+        if elapsed_pdp_st > 1 {
+            let sec_open_pdp = (pre_int as u64) % step;
+            if sec_open_pdp > 0 {
+                let open_pdp_new: Vec<f64> = pdp_new
+                    .iter()
+                    .map(|pn| {
+                        if pn.is_nan() || interval <= 0.0 {
+                            f64::NAN
+                        } else {
+                            pn * sec_open_pdp as f64 / interval
+                        }
+                    })
+                    .collect();
+                for i in 0..ds_cnt {
+                    if !pdp_new[i].is_nan() {
+                        pdp_new[i] -= open_pdp_new[i];
+                    }
                 }
-            }
-            if all_full {
-                // rrdtool semantics: advance cur_row first, then write the
-                // CDP at the new cur_row (the row `cur_row` carries the
-                // timestamp `last_up`).
-                cur_row = (cur_row + 1) % rra.row_cnt;
-                for (ds_idx, _) in pdp_results.iter().enumerate() {
-                    let cdp_idx = ds_idx * rra_cnt + rra_idx;
-                    let cdp =
-                        consolidate(rra.cf, &cdp_preps[cdp_idx].scratch, rra.pdp_cnt, rra.xff);
-                    ring_writes.push(RingWrite {
-                        rra_idx,
-                        row: cur_row,
-                        ds_idx,
-                        value: cdp,
-                    });
-                    cdp_preps[cdp_idx].scratch = reset_scratch();
+                let mut pdp_temp = Vec::with_capacity(ds_cnt);
+                for i in 0..ds_cnt {
+                    let (t, st) = pdp::process_pdp_st(
+                        &state.ds_defs[i],
+                        &pdp_preps[i],
+                        last_dss[i].clone(),
+                        sec_open_pdp as f64,
+                        sec_open_pdp as f64,
+                        0.0,
+                        1,
+                        step,
+                        open_pdp_new[i],
+                    );
+                    pdp_temp.push(t);
+                    pdp_preps[i] = st;
                 }
+                push_pdp_batch(
+                    state,
+                    &mut cdp_preps,
+                    &mut rra_ptrs,
+                    &mut ring_writes,
+                    1,
+                    proc_pdp_cnt,
+                    &pdp_temp,
+                );
+                interval -= sec_open_pdp as f64;
+                pre_int -= sec_open_pdp as f64;
+                elapsed_pdp_st -= 1;
+                proc_pdp_cnt += 1;
             }
         }
-        rra_ptrs[rra_idx] = cur_row;
-    }
 
-    // Build the new pdp_prep states from the PDP results.
-    let pdp_preps: Vec<PdpPrepState> = pdp_results
-        .iter()
-        .map(|r| {
-            let mut scratch = [0.0; SCRATCH_LEN];
-            scratch[0] = r.unknown_sec as f64;
-            scratch[1] = r.value;
-            PdpPrepState {
-                last_ds: r.last_ds.clone(),
-                scratch,
-            }
-        })
-        .collect();
+        // Main batch: process_all_pdp_st + update_all_cdp_prep + write_to_rras.
+        let mut pdp_temp = Vec::with_capacity(ds_cnt);
+        for i in 0..ds_cnt {
+            let (t, st) = pdp::process_pdp_st(
+                &state.ds_defs[i],
+                &pdp_preps[i],
+                last_dss[i].clone(),
+                interval,
+                pre_int,
+                post_int,
+                elapsed_pdp_st,
+                step,
+                pdp_new[i],
+            );
+            pdp_temp.push(t);
+            pdp_preps[i] = st;
+        }
+        push_pdp_batch(
+            state,
+            &mut cdp_preps,
+            &mut rra_ptrs,
+            &mut ring_writes,
+            elapsed_pdp_st,
+            proc_pdp_cnt,
+            &pdp_temp,
+        );
+    }
 
     Ok(UpdatePlan {
         last_up: resolved.at,
@@ -177,6 +284,18 @@ fn poke_f64(buf: &mut [u8], off: usize, v: f64) {
     buf[off..off + DOUBLE_SIZE].copy_from_slice(&v.to_le_bytes());
 }
 
+/// Writes one `unival` `u_cnt` entry (native ulong + zero padding to
+/// `DOUBLE_SIZE`) into `buf` at `off`. `v` carries the count as an `f64`.
+fn poke_unival_cnt(buf: &mut [u8], off: usize, v: f64) -> Result<(), Error> {
+    // Saturating cast: NaN and negatives become 0 (oracle u_cnt semantics).
+    let n = v as u64;
+    poke_ulong(buf, off, n)?;
+    for b in &mut buf[off + ULONG_SIZE..off + DOUBLE_SIZE] {
+        *b = 0;
+    }
+    Ok(())
+}
+
 /// Patches the in-memory file image with the update plan.
 ///
 /// Only the sections that changed are overwritten: `live_head`,
@@ -192,22 +311,40 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
     poke_ulong(buf, layout.live_head_off + format::TIME_T_SIZE, 0)?;
 
     // pdp_prep[i]: last_ds[30] + padding + scratch[10].
+    // scratch[0] (PDP_unkn_sec_cnt) is a u_cnt union member; scratch[1..] are doubles.
     let pdp_scratch_off = format::align_up(LAST_DS_LEN, format::DOUBLE_ALIGN);
     for (i, pdp) in plan.pdp_preps.iter().enumerate() {
         let base = layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN;
         let last_ds = FixedStr::<LAST_DS_LEN>::new(&pdp.last_ds)
             .map_err(|e| Error::InvalidSpec(e.to_string()))?;
         buf[base..base + LAST_DS_LEN].copy_from_slice(last_ds.as_bytes());
-        for (k, &v) in pdp.scratch.iter().enumerate() {
-            poke_f64(buf, base + pdp_scratch_off + k * DOUBLE_SIZE, v);
+        poke_unival_cnt(
+            buf,
+            base + pdp_scratch_off,
+            pdp.scratch[format::PDP_UNKN_SEC_CNT],
+        )?;
+        for k in 1..format::PAR_COUNT {
+            poke_f64(
+                buf,
+                base + pdp_scratch_off + k * DOUBLE_SIZE,
+                pdp.scratch[k],
+            );
         }
     }
 
-    // cdp_prep[idx]: scratch[10] (DS-major order: idx = ds_idx * rra_cnt + rra_idx).
+    // cdp_prep[idx]: scratch[10], RRA-major order (idx = rra_idx * ds_cnt + ds_idx).
+    // scratch[0] (CDP_val) and scratch[2..] are doubles; scratch[1]
+    // (CDP_unkn_pdp_cnt) is a u_cnt union member.
     for (idx, cdp) in plan.cdp_preps.iter().enumerate() {
         let base = layout.cdp_prep_off + idx * CdpPrep::ENCODED_LEN;
-        for (k, &v) in cdp.scratch.iter().enumerate() {
-            poke_f64(buf, base + k * DOUBLE_SIZE, v);
+        poke_f64(buf, base, cdp.scratch[format::CDP_VAL]);
+        poke_unival_cnt(
+            buf,
+            base + DOUBLE_SIZE,
+            cdp.scratch[format::CDP_UNKN_PDP_CNT],
+        )?;
+        for k in 2..format::PAR_COUNT {
+            poke_f64(buf, base + k * DOUBLE_SIZE, cdp.scratch[k]);
         }
     }
 
@@ -348,7 +485,7 @@ pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), 
 mod tests {
     use super::*;
     use crate::api::{ConsolidationFunction, CreateSpec, DataSourceSpec, DsType};
-    use crate::rra::CDP_VAL;
+    use crate::format::{CDP_UNKN_PDP_CNT, CDP_VAL};
 
     fn test_dir(tag: &str) -> std::path::PathBuf {
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
@@ -381,12 +518,7 @@ mod tests {
     }
 
     fn resolved(at: i64, elapsed: u64, step: u64) -> ResolvedTime {
-        ResolvedTime {
-            at,
-            elapsed,
-            steps_elapsed: elapsed / step,
-            step_offset: elapsed % step,
-        }
+        crate::time_seq::resolve_update_time(at - elapsed as i64, step, Timestamp::At(at)).unwrap()
     }
 
     /// Builds a minimal RrdState in memory (1 DS, 1 RRA, step 10, last_up 1000).
@@ -429,18 +561,23 @@ mod tests {
     #[test]
     fn plan_update_single_step_writes_one_cdp_and_advances_row() {
         let st = minimal_state();
-        let res = resolved(1010, 10, 10); // 1 step elapsed
+        // at 1025: elapsed 25, 2 steps crossed, pre_int 20, post_int 5.
+        let res = resolved(1025, 25, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Value(42.0)]).unwrap();
-        assert_eq!(plan.last_up, 1010);
-        assert_eq!(plan.rra_ptrs, vec![1]);
-        assert_eq!(plan.ring_writes.len(), 1);
+        assert_eq!(plan.last_up, 1025);
+        assert_eq!(plan.rra_ptrs, vec![2]);
+        assert_eq!(plan.ring_writes.len(), 2);
         assert_eq!(plan.ring_writes[0].rra_idx, 0);
         assert_eq!(plan.ring_writes[0].row, 1, "cur_row advances before write");
         assert_eq!(plan.ring_writes[0].ds_idx, 0);
+        // pdp_temp = (42*25/25*20) / (2*10) = 42; both rows get 42
+        // (elapsed_pdp_st == 2 → primary and secondary = pdp_temp).
         assert_eq!(plan.ring_writes[0].value, 42.0);
-        // pdp_prep updated
+        assert_eq!(plan.ring_writes[1].row, 2);
+        assert_eq!(plan.ring_writes[1].value, 42.0);
+        // pdp_prep updated: PDP_val keeps rate*post_int = 42*5 = 210.
         assert_eq!(plan.pdp_preps[0].last_ds, "42");
-        assert_eq!(plan.pdp_preps[0].scratch[1], 42.0);
+        assert_eq!(plan.pdp_preps[0].scratch[1], 210.0);
         assert_eq!(plan.pdp_preps[0].scratch[0], 0.0);
     }
 
@@ -453,8 +590,8 @@ mod tests {
         assert_eq!(plan.last_up, 1005);
         assert_eq!(plan.rra_ptrs, vec![0]);
         assert!(plan.ring_writes.is_empty());
-        // pdp_prep still updated with the new value
-        assert_eq!(plan.pdp_preps[0].scratch[1], 42.0);
+        // simple_update: PDP_val accumulates rate*interval = 42*5.
+        assert_eq!(plan.pdp_preps[0].scratch[1], 210.0);
     }
 
     #[test]
@@ -466,7 +603,8 @@ mod tests {
         assert!(plan.ring_writes[0].value.is_nan());
         assert_eq!(plan.pdp_preps[0].last_ds, "U");
         assert!(plan.pdp_preps[0].scratch[1].is_nan());
-        assert_eq!(plan.pdp_preps[0].scratch[0], 10.0);
+        // post_int = 1010 % 10 = 0 → unknown seconds of the new step = 0.
+        assert_eq!(plan.pdp_preps[0].scratch[0], 0.0);
     }
 
     // --- plan_update: multi-step (time jump) ---
@@ -493,44 +631,54 @@ mod tests {
         spec.archives[0].rows = 3; // small ring
         crate::create(&spec).unwrap();
         let st = RrdState::open(&path).unwrap();
-        // elapsed = 50, step = 10 → 5 steps, pdp_cnt = 1, rows = 3 → wraps
+        // elapsed = 50, step = 10 → 5 steps, pdp_cnt = 1, rows = 3 →
+        // rra_step_cnt is capped at row_cnt (oracle min(..., row_cnt)) → 3
+        // writes, wrapping around the ring.
         let res = resolved(1050, 50, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Value(1.0)]).unwrap();
-        assert_eq!(plan.ring_writes.len(), 5);
+        assert_eq!(plan.ring_writes.len(), 3);
         let rows: Vec<u64> = plan.ring_writes.iter().map(|w| w.row).collect();
-        // cur_row starts at 0, advances before each write: 1,2,0,1,2
-        assert_eq!(rows, vec![1, 2, 0, 1, 2]);
-        assert_eq!(plan.rra_ptrs, vec![2]); // (0 + 5) % 3 = 2
+        // cur_row starts at 0, advances before each write: 1,2,0
+        assert_eq!(rows, vec![1, 2, 0]);
+        assert_eq!(plan.rra_ptrs, vec![0]); // (0 + 3) % 3 = 0
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- plan_update: pdp_cnt > 1 (accumulation across steps) ---
 
     #[test]
-    fn plan_update_pdp_cnt_3_accumulates_before_consolidating() {
+    fn plan_update_pdp_cnt_3_consolidates_at_window_boundary() {
         let dir = test_dir("pdp3");
         let path = dir.join("p3.rrd");
         let mut spec = minimal_spec(&path);
         spec.archives[0].pdp_per_cdp = 3;
         crate::create(&spec).unwrap();
         let st = RrdState::open(&path).unwrap();
+        // create: cdp unkn_pdp_cnt = (1000 % 30) / 10 = 1, proc_pdp_cnt = 100.
 
-        // 2 steps: no consolidation yet
+        // at 1020: elapsed_pdp_st = 2, start_pdp_offset = 3 - 100%3 = 2 →
+        // rra_step_cnt = (2-2)/3+1 = 1 row. pdp_temp = 10.
+        // primary = (0 + 10*2) / (3 - 1) = 10 (AVERAGE, unkn=1).
         let res = resolved(1020, 20, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Value(10.0)]).unwrap();
-        assert!(plan.ring_writes.is_empty());
-        assert_eq!(plan.rra_ptrs, vec![0]);
-        assert_eq!(plan.cdp_preps[0].scratch[CDP_PDP_CNT], 2.0);
-        assert_eq!(plan.cdp_preps[0].scratch[CDP_VAL], 20.0);
+        assert_eq!(plan.ring_writes.len(), 1);
+        assert_eq!(plan.ring_writes[0].row, 1);
+        assert_eq!(plan.ring_writes[0].value, 10.0);
+        assert_eq!(plan.rra_ptrs, vec![1]);
+        // carry-over: (2-2)%3 == 0 → AVERAGE → 0; unkn reset to 0.
+        assert_eq!(plan.cdp_preps[0].scratch[CDP_VAL], 0.0);
+        assert_eq!(plan.cdp_preps[0].scratch[CDP_UNKN_PDP_CNT], 0.0);
 
-        // 1 more step (total 3): consolidation fires
+        // at 1030 (from the fresh state): elapsed_pdp_st = 3, start_off = 2 →
+        // 1 row, pdp_temp = 20, primary = (0 + 20*2)/(3-1) = 20.
         let res2 = resolved(1030, 30, 10);
         let plan2 = plan_update(&st, &res2, &[UpdateValue::Value(20.0)]).unwrap();
-        // 3 steps with pdp_cnt=3 → 1 CDP = (20+20+20)/3 = 20 at row 1
         assert_eq!(plan2.ring_writes.len(), 1);
         assert_eq!(plan2.ring_writes[0].row, 1);
         assert_eq!(plan2.ring_writes[0].value, 20.0);
         assert_eq!(plan2.rra_ptrs, vec![1]);
+        // carry-over: (3-2)%3 = 1 → AVERAGE → 20*1 = 20.
+        assert_eq!(plan2.cdp_preps[0].scratch[CDP_VAL], 20.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -600,7 +748,8 @@ mod tests {
         let st2 = RrdState::from_bytes(&bytes).unwrap();
         assert_eq!(st2.last_up, 1010);
         assert_eq!(st2.pdp_preps[0].last_ds, "42");
-        assert_eq!(st2.pdp_preps[0].scratch[1], 42.0);
+        // post_int = 1010 % 10 = 0 → PDP_val = rate * 0 = 0.
+        assert_eq!(st2.pdp_preps[0].scratch[1], 0.0);
         assert_eq!(st2.rra_ptrs, vec![1]);
 
         // Check the ring write: data_off + row 1 * ds_cnt * 8 (cur_row advanced to 1)
@@ -628,7 +777,8 @@ mod tests {
         crate::create(&spec).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         let state = RrdState::from_bytes(&bytes).unwrap();
-        let res = resolved(1010, 10, 10);
+        // at 1025: elapsed 25, post_int 5 → PDP_val = rate * 5 = 55 / 110.
+        let res = resolved(1025, 25, 10);
         let plan = plan_update(
             &state,
             &res,
@@ -639,10 +789,10 @@ mod tests {
 
         let st2 = RrdState::from_bytes(&bytes).unwrap();
         assert_eq!(st2.pdp_preps[0].last_ds, "11");
-        assert_eq!(st2.pdp_preps[0].scratch[1], 11.0);
+        assert_eq!(st2.pdp_preps[0].scratch[1], 55.0);
         assert_eq!(st2.pdp_preps[1].last_ds, "22");
         assert_eq!(
-            st2.pdp_preps[1].scratch[1], 22.0,
+            st2.pdp_preps[1].scratch[1], 110.0,
             "DS 1 pdp_prep must be patched"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -656,13 +806,14 @@ mod tests {
         let path = dir.join("e.rrd");
         crate::create(&minimal_spec(&path)).unwrap();
 
-        update(&path, Timestamp::At(1010), &[UpdateValue::Value(42.0)]).unwrap();
+        // at 1025: elapsed 25, 2 steps crossed → 2 ring rows, PDP_val = 42*5.
+        update(&path, Timestamp::At(1025), &[UpdateValue::Value(42.0)]).unwrap();
 
         let st = RrdState::open(&path).unwrap();
-        assert_eq!(st.last_up, 1010);
+        assert_eq!(st.last_up, 1025);
         assert_eq!(st.pdp_preps[0].last_ds, "42");
-        assert_eq!(st.pdp_preps[0].scratch[1], 42.0);
-        assert_eq!(st.rra_ptrs, vec![1]);
+        assert_eq!(st.pdp_preps[0].scratch[1], 210.0);
+        assert_eq!(st.rra_ptrs, vec![2]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -987,7 +1138,8 @@ mod tests {
         let st = RrdState::open(&path).unwrap();
         assert_eq!(st.last_up, 1020);
         assert_eq!(st.pdp_preps[0].last_ds, "7");
-        assert_eq!(st.pdp_preps[0].scratch[1], 7.0);
+        // post_int = 1020 % 10 = 0 → PDP_val = 0.
+        assert_eq!(st.pdp_preps[0].scratch[1], 0.0);
         assert_eq!(st.rra_ptrs, vec![2], "row 1 kept 42, row 2 gets 7");
         let _ = std::fs::remove_dir_all(&dir);
     }
