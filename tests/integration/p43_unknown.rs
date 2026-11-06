@@ -1,16 +1,16 @@
-//! P43 — integration tests for the UNKNOWN semantics:
-//! end-to-end through `RrdState` + `resolve_time` + `classify_pdp` +
-//! `compute_pdp`, verifying that `U` is never silently treated as zero,
-//! that unknowns propagate correctly, and that the decision table matches
-//! the oracle `rrdtool` on representative scenarios.
+//! P43 — integration tests for the UNKNOWN semantics, end-to-end through
+//! the public API (`create` + `update` + `RrdState::open` + `classify_pdp`),
+//! verifying that `U` is never silently treated as zero, that unknowns
+//! propagate correctly, and that the decision table matches the oracle
+//! `rrdtool` on representative scenarios.
 
 use std::path::Path;
 use std::process::Command;
 
 use crate::common::TempDir;
 use rrrdb::{
-    classify_pdp, compute_pdp, is_unknown, ArchiveSpec, ConsolidationFunction, CreateSpec,
-    DataSourceSpec, DsType, PdpPrepState, RrdState, Timestamp, UnknownReason, UpdateValue,
+    classify_pdp, compute_pdp_new, is_unknown, ArchiveSpec, ConsolidationFunction, CreateSpec,
+    DataSourceSpec, DsType, RrdState, Timestamp, UnknownReason, UpdateValue,
 };
 
 fn temp_dir(tag: &str) -> TempDir {
@@ -87,27 +87,37 @@ fn normalize_fetch(s: &str) -> String {
     out
 }
 
-/// Parses `rrdtool info` output for a `ds[name].<key>` value.
-fn rrdtool_ds_info(path: &Path, ds_name: &str, key: &str) -> String {
-    let info = rrdtool(&["info", path.to_str().unwrap()]);
-    let prefix = format!("ds[{ds_name}].{key} = ");
-    info.lines()
-        .find_map(|l| l.strip_prefix(&prefix))
-        .unwrap_or_else(|| panic!("key {prefix} not found in rrdtool info"))
-        .to_string()
+/// Parses `rrdtool fetch` output into (timestamp, value) pairs.
+fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
+    let s = normalize_fetch(s);
+    let mut out = Vec::new();
+    for line in s.lines() {
+        let line = line.trim();
+        if line.is_empty() || !line.contains(':') {
+            continue;
+        }
+        if let Some((ts, val)) = line.split_once(':') {
+            let ts: i64 = ts.trim().parse().unwrap_or(-1);
+            if ts < 0 {
+                continue;
+            }
+            let val_str = val.trim();
+            let v = if val_str.contains("NaN") || val_str.contains("nan") {
+                f64::NAN
+            } else {
+                val_str.parse::<f64>().unwrap_or(f64::NAN)
+            };
+            out.push((ts, v));
+        }
+    }
+    out
 }
 
-/// Builds a PdpPrepState from a PdpResult (to chain updates in tests).
-fn pdp_from_result(r: &rrrdb::PdpResult) -> PdpPrepState {
-    PdpPrepState {
-        last_ds: r.last_ds.clone(),
-        scratch: {
-            let mut s = [0.0; rrrdb::SCRATCH_LEN];
-            s[0] = r.unknown_sec as f64;
-            s[1] = r.value;
-            s
-        },
+fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
+    if a.is_nan() && b.is_nan() {
+        return;
     }
+    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
 }
 
 // --- is_unknown: U is never zero ---
@@ -118,49 +128,40 @@ fn unknown_is_nan_not_zero() {
     assert!(!is_unknown(0.0), "zero is a known value, not unknown");
 }
 
-// --- End-to-end: first update on a fresh file ---
+// --- classify_pdp vs compute_pdp_new consistency on a fresh file ---
 
 #[test]
-fn first_update_gauge_known_value() {
-    let dir = temp_dir("first_gauge");
+fn classify_matches_compute_pdp_new_on_fresh_file() {
+    let dir = temp_dir("classify_fresh");
     let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
+    let base = 1_699_999_980i64;
     rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
-
     let st = RrdState::open(&path).unwrap();
     let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
 
-    // classify: known
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(42.0),
-        &res,
-    );
-    assert_eq!(c, None);
-
-    // compute: value = 42, unknown_sec = 0
-    let p = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(42.0),
-        &res,
-    );
-    assert_eq!(p.value, 42.0);
-    assert_eq!(p.unknown_sec, 0);
-    assert_eq!(p.last_ds, "42");
+    for (val, expected) in [
+        (UpdateValue::Value(42.0), None),
+        (UpdateValue::Unknown, Some(UnknownReason::SubmittedUnknown)),
+    ] {
+        let c = classify_pdp(&st.ds_defs[0], &st.pdp_preps[0], val, &res);
+        assert_eq!(c, expected, "classify for {val:?}");
+        let pn = compute_pdp_new(&st.ds_defs[0], &st.pdp_preps[0], val, res.elapsed as f64);
+        assert_eq!(
+            c.is_some(),
+            pn.pdp_new.is_nan(),
+            "classify/compute mismatch for {val:?}"
+        );
+    }
 }
 
 #[test]
-fn first_update_derive_is_unknown_no_previous() {
-    let dir = temp_dir("first_derive");
+fn classify_derive_first_update_no_previous() {
+    let dir = temp_dir("classify_derive");
     let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
+    let base = 1_699_999_980i64;
     rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
-
     let st = RrdState::open(&path).unwrap();
     let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
-
     let c = classify_pdp(
         &st.ds_defs[0],
         &st.pdp_preps[0],
@@ -168,192 +169,26 @@ fn first_update_derive_is_unknown_no_previous() {
         &res,
     );
     assert_eq!(c, Some(UnknownReason::NoPreviousValue));
+}
 
-    let p = compute_pdp(
+#[test]
+fn classify_heartbeat_exceeded() {
+    let dir = temp_dir("classify_hb");
+    let path = dir.path().join("x.rrd");
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    // elapsed 40 > heartbeat 20.
+    let res = st.resolve_time(Timestamp::At(base + 40)).unwrap();
+    let c = classify_pdp(
         &st.ds_defs[0],
         &st.pdp_preps[0],
-        UpdateValue::Value(100.0),
+        UpdateValue::Value(84.0),
         &res,
     );
-    assert!(p.value.is_nan());
-    assert_eq!(p.unknown_sec, 10);
-    assert_eq!(p.last_ds, "100");
-}
-
-// --- Propagation of U: known → U → known ---
-
-#[test]
-fn unknown_propagation_gauge_sequence() {
-    let dir = temp_dir("prop_gauge");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    // Step 1: known 42 at base+10
-    let res1 = rrrdb::ResolvedTime {
-        at: base + 10,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p1 = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(42.0),
-        &res1,
-    );
-    assert_eq!(p1.value, 42.0);
-    assert_eq!(p1.unknown_sec, 0);
-
-    // Step 2: U at base+20
-    let pdp1 = pdp_from_result(&p1);
-    let res2 = rrrdb::ResolvedTime {
-        at: base + 20,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let c2 = classify_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Unknown, &res2);
-    assert_eq!(c2, Some(UnknownReason::SubmittedUnknown));
-    let p2 = compute_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Unknown, &res2);
-    assert!(p2.value.is_nan());
-    assert_eq!(p2.unknown_sec, 10);
-    assert_eq!(p2.last_ds, "U");
-
-    // Step 3: known 84 at base+30 — GAUGE does not depend on last_ds
-    let pdp2 = pdp_from_result(&p2);
-    let res3 = rrrdb::ResolvedTime {
-        at: base + 30,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let c3 = classify_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Value(84.0), &res3);
-    assert_eq!(c3, None);
-    let p3 = compute_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Value(84.0), &res3);
-    assert_eq!(p3.value, 84.0);
-    assert_eq!(p3.unknown_sec, 0, "unknown_sec resets after a known value");
-    assert_eq!(p3.last_ds, "84");
-}
-
-#[test]
-fn unknown_propagation_derive_sequence_breaks_on_u() {
-    let dir = temp_dir("prop_derive");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    // Step 1: 100 at base+10 → NaN (no previous), last_ds = "100"
-    let res1 = rrrdb::ResolvedTime {
-        at: base + 10,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p1 = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(100.0),
-        &res1,
-    );
-    assert!(p1.value.is_nan());
-    assert_eq!(p1.last_ds, "100");
-
-    // Step 2: 250 at base+20 → rate 15, connu
-    let pdp1 = pdp_from_result(&p1);
-    let res2 = rrrdb::ResolvedTime {
-        at: base + 20,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p2 = compute_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Value(250.0), &res2);
-    assert!((p2.value - 15.0).abs() < 1e-12);
-    assert_eq!(p2.last_ds, "250");
-
-    // Step 3: U at base+30 → SubmittedUnknown, last_ds = "U"
-    let pdp2 = pdp_from_result(&p2);
-    let res3 = rrrdb::ResolvedTime {
-        at: base + 30,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let c3 = classify_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Unknown, &res3);
-    assert_eq!(c3, Some(UnknownReason::SubmittedUnknown));
-    let p3 = compute_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Unknown, &res3);
-    assert!(p3.value.is_nan());
-    assert_eq!(p3.last_ds, "U");
-
-    // Step 4: 400 at base+40 → NoPreviousValue (U broke the chain)
-    let pdp3 = pdp_from_result(&p3);
-    let res4 = rrrdb::ResolvedTime {
-        at: base + 40,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let c4 = classify_pdp(&st.ds_defs[0], &pdp3, UpdateValue::Value(400.0), &res4);
-    assert_eq!(c4, Some(UnknownReason::NoPreviousValue));
-    let p4 = compute_pdp(&st.ds_defs[0], &pdp3, UpdateValue::Value(400.0), &res4);
-    assert!(p4.value.is_nan());
-    assert_eq!(p4.last_ds, "400");
-}
-
-// --- Heartbeat limits ---
-
-#[test]
-fn heartbeat_exceeded_makes_pdp_unknown_but_updates_last_ds() {
-    let dir = temp_dir("hb_exceed");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    // elapsed = 40 > heartbeat = 20
-    let res = rrrdb::ResolvedTime {
-        at: base + 40,
-        elapsed: 40,
-        steps_elapsed: 4,
-        step_offset: 0,
-    };
-    let pdp = PdpPrepState {
-        last_ds: "42".into(),
-        scratch: {
-            let mut s = [0.0; rrrdb::SCRATCH_LEN];
-            s[1] = f64::NAN;
-            s
-        },
-    };
-    let c = classify_pdp(&st.ds_defs[0], &pdp, UpdateValue::Value(84.0), &res);
     assert_eq!(c, Some(UnknownReason::HeartbeatExceeded));
-
-    let p = compute_pdp(&st.ds_defs[0], &pdp, UpdateValue::Value(84.0), &res);
-    assert!(p.value.is_nan());
-    assert_eq!(p.unknown_sec, 40);
-    assert_eq!(
-        p.last_ds, "84",
-        "last_ds is updated even when heartbeat exceeded"
-    );
-}
-
-#[test]
-fn heartbeat_at_limit_is_accepted() {
-    let dir = temp_dir("hb_limit");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    // elapsed = 20 == heartbeat → accepted (strict >)
-    let res = rrrdb::ResolvedTime {
-        at: base + 20,
-        elapsed: 20,
-        steps_elapsed: 2,
-        step_offset: 0,
-    };
+    // elapsed == heartbeat → known (strict >).
+    let res = st.resolve_time(Timestamp::At(base + 20)).unwrap();
     let c = classify_pdp(
         &st.ds_defs[0],
         &st.pdp_preps[0],
@@ -361,59 +196,13 @@ fn heartbeat_at_limit_is_accepted() {
         &res,
     );
     assert_eq!(c, None);
-    let p = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(42.0),
-        &res,
-    );
-    assert_eq!(p.value, 42.0);
 }
 
-// --- Intervals without data: unknown_sec accumulation ---
-
 #[test]
-fn unknown_sec_accumulates_over_consecutive_unknowns() {
-    let dir = temp_dir("unknown_acc");
+fn classify_out_of_bounds_on_rate() {
+    let dir = temp_dir("classify_bounds");
     let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    // Three consecutive U updates: unknown_sec = 5 + 3 + 8 = 16
-    let mut pdp = st.pdp_preps[0].clone();
-    for (i, elapsed) in [5u64, 3, 8].iter().enumerate() {
-        let res = rrrdb::ResolvedTime {
-            at: base + 10 + *elapsed as i64 * (i as i64 + 1),
-            elapsed: *elapsed,
-            steps_elapsed: *elapsed / 10,
-            step_offset: *elapsed % 10,
-        };
-        let p = compute_pdp(&st.ds_defs[0], &pdp, UpdateValue::Unknown, &res);
-        assert!(p.value.is_nan());
-        pdp = pdp_from_result(&p);
-    }
-    assert_eq!(pdp.scratch[0], 16.0, "unknown_sec must accumulate 5+3+8=16");
-
-    // A known value resets unknown_sec to 0
-    let res = rrrdb::ResolvedTime {
-        at: base + 100,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p = compute_pdp(&st.ds_defs[0], &pdp, UpdateValue::Value(42.0), &res);
-    assert_eq!(p.value, 42.0);
-    assert_eq!(p.unknown_sec, 0, "unknown_sec resets to 0 on a known value");
-}
-
-// --- Min/max bounds make a known submission unknown ---
-
-#[test]
-fn out_of_bounds_submission_is_unknown() {
-    let dir = temp_dir("bounds");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
+    let base = 1_699_999_980i64;
     rrrdb::create(&spec(
         &path,
         base,
@@ -422,131 +211,129 @@ fn out_of_bounds_submission_is_unknown() {
     ))
     .unwrap();
     let st = RrdState::open(&path).unwrap();
-
     let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
-
-    // 5 < min 10 → unknown
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(5.0),
-        &res,
-    );
-    assert_eq!(c, Some(UnknownReason::OutOfBounds));
-    let p = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(5.0),
-        &res,
-    );
-    assert!(p.value.is_nan());
     assert_eq!(
-        p.last_ds, "5",
-        "last_ds keeps the submitted value even when out of bounds"
+        classify_pdp(
+            &st.ds_defs[0],
+            &st.pdp_preps[0],
+            UpdateValue::Value(5.0),
+            &res
+        ),
+        Some(UnknownReason::OutOfBounds)
     );
-
-    // 200 > max 100 → unknown
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(200.0),
-        &res,
+    assert_eq!(
+        classify_pdp(
+            &st.ds_defs[0],
+            &st.pdp_preps[0],
+            UpdateValue::Value(200.0),
+            &res
+        ),
+        Some(UnknownReason::OutOfBounds)
     );
-    assert_eq!(c, Some(UnknownReason::OutOfBounds));
-
-    // 50 within [10, 100] → known
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(50.0),
-        &res,
+    assert_eq!(
+        classify_pdp(
+            &st.ds_defs[0],
+            &st.pdp_preps[0],
+            UpdateValue::Value(50.0),
+            &res
+        ),
+        None
     );
-    assert_eq!(c, None);
 }
 
-// --- Differential tests with rrdtool oracle ---
+// --- End-to-end U propagation through update() ---
 
 #[test]
+fn unknown_propagation_gauge_sequence() {
+    let dir = temp_dir("prop_gauge");
+    let path = dir.path().join("x.rrd");
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+
+    rrrdb::update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.pdp_preps[0].last_ds, "42");
+
+    rrrdb::update(&path, Timestamp::At(base + 20), &[UpdateValue::Unknown]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.pdp_preps[0].last_ds, "U");
+    assert!(st.pdp_preps[0].scratch[1].is_nan());
+
+    // GAUGE does not depend on last_ds: known again.
+    rrrdb::update(&path, Timestamp::At(base + 30), &[UpdateValue::Value(84.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.pdp_preps[0].last_ds, "84");
+    assert_eq!(st.pdp_preps[0].scratch[0], 0.0, "unknown_sec resets");
+}
+
+#[test]
+fn unknown_propagation_derive_chain_breaks_on_u() {
+    let dir = temp_dir("prop_derive");
+    let path = dir.path().join("x.rrd");
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
+
+    // 100: no previous → NaN PDP, but last_ds = "100".
+    rrrdb::update(
+        &path,
+        Timestamp::At(base + 10),
+        &[UpdateValue::Value(100.0)],
+    )
+    .unwrap();
+    // 250: rate 15 → known.
+    rrrdb::update(
+        &path,
+        Timestamp::At(base + 20),
+        &[UpdateValue::Value(250.0)],
+    )
+    .unwrap();
+    // U: last_ds = "U".
+    rrrdb::update(&path, Timestamp::At(base + 30), &[UpdateValue::Unknown]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.pdp_preps[0].last_ds, "U");
+    // 400: last_ds == "U" → NoPreviousValue.
+    let res = st.resolve_time(Timestamp::At(base + 40)).unwrap();
+    let c = classify_pdp(
+        &st.ds_defs[0],
+        &st.pdp_preps[0],
+        UpdateValue::Value(400.0),
+        &res,
+    );
+    assert_eq!(c, Some(UnknownReason::NoPreviousValue));
+    rrrdb::update(
+        &path,
+        Timestamp::At(base + 40),
+        &[UpdateValue::Value(400.0)],
+    )
+    .unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.pdp_preps[0].last_ds, "400");
+}
+
+#[test]
+fn heartbeat_exceeded_updates_last_ds_but_unknown_pdp() {
+    let dir = temp_dir("hb_e2e");
+    let path = dir.path().join("x.rrd");
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
+    rrrdb::update(&path, Timestamp::At(base + 40), &[UpdateValue::Value(84.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(
+        st.pdp_preps[0].last_ds, "84",
+        "last_ds updated despite heartbeat"
+    );
+    assert!(st.pdp_preps[0].scratch[1].is_nan(), "PDP unknown");
+}
+
+// --- Differential tests with the rrdtool oracle ---
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_unknown_sequence_gauge() {
     let dir = temp_dir("diff_u_gauge");
-    let base = 1_700_000_000i64;
+    let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
-
-    // Oracle: create + updates 42, U, 84
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:1:100",
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:42", base + 10),
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:U", base + 20),
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:84", base + 30),
-    ]);
-
-    let o_last = rrdtool_ds_info(&oracle, "v", "last_ds");
-    assert_eq!(o_last, "\"84\"", "oracle last_ds after 42,U,84");
-
-    // Our side: same sequence
-    let path = dir.path().join("x.rrd");
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    let res1 = rrrdb::ResolvedTime {
-        at: base + 10,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p1 = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(42.0),
-        &res1,
-    );
-    assert_eq!(p1.last_ds, "42");
-
-    let pdp1 = pdp_from_result(&p1);
-    let res2 = rrrdb::ResolvedTime {
-        at: base + 20,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p2 = compute_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Unknown, &res2);
-    assert_eq!(p2.last_ds, "U");
-
-    let pdp2 = pdp_from_result(&p2);
-    let res3 = rrrdb::ResolvedTime {
-        at: base + 30,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p3 = compute_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Value(84.0), &res3);
-    assert_eq!(p3.last_ds, "84", "our last_ds matches oracle");
-}
-
-#[test]
-fn differential_unknown_fetch_shows_nan_not_zero() {
-    let dir = temp_dir("diff_fetch_nan");
-    let base = 1_700_000_000i64;
-    let oracle = dir.path().join("oracle.rrd");
+    let ours = dir.path().join("ours.rrd");
 
     rrdtool(&[
         "create",
@@ -558,40 +345,68 @@ fn differential_unknown_fetch_shows_nan_not_zero() {
         "DS:v:GAUGE:600:U:U",
         "RRA:AVERAGE:0.5:1:100",
     ]);
-    // Only a U update: the RRA row must be NaN, not 0.
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:U", base + 10),
-    ]);
+    rrrdb::create(&spec(&ours, base, 10, gauge("v", 600, None, None))).unwrap();
+    for (ts, val) in [
+        (base + 10, "42"),
+        (base + 20, "U"),
+        (base + 30, "84"),
+        (base + 40, "U"),
+        (base + 50, "21"),
+    ] {
+        rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
+        let uv = if val == "U" {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value(val.parse().unwrap())
+        };
+        rrrdb::update(&ours, Timestamp::At(ts), &[uv]).unwrap();
+    }
 
-    let fetch = rrdtool(&[
+    let end = base + 60;
+    let of = rrdtool(&[
         "fetch",
         oracle.to_str().unwrap(),
         "AVERAGE",
         "--start",
         &base.to_string(),
         "--end",
-        &(base + 20).to_string(),
+        &end.to_string(),
     ]);
-    let fetch = normalize_fetch(&fetch);
-    assert!(
-        fetch.contains("NaN") || fetch.contains("nan"),
-        "oracle fetch must show NaN for an unknown update, got: {fetch}"
-    );
-    assert!(
-        !fetch.contains("0.0000000000e+00"),
-        "oracle fetch must NOT show 0 for an unknown update, got: {fetch}"
-    );
+    let mf = rrdtool(&[
+        "fetch",
+        ours.to_str().unwrap(),
+        "AVERAGE",
+        "--start",
+        &base.to_string(),
+        "--end",
+        &end.to_string(),
+    ]);
+    let orows = parse_fetch(&of);
+    let mrows = parse_fetch(&mf);
+    assert_eq!(orows.len(), mrows.len());
+    for ((ots, ov), (mts, mv)) in orows.iter().zip(mrows.iter()) {
+        assert_eq!(ots, mts);
+        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
+    }
+    // Sanity: the U rows must be NaN on both sides, never 0.
+    for (ts, v) in orows.iter().zip(mrows.iter()) {
+        if ts.0 == base + 20 || ts.0 == base + 40 {
+            assert!(
+                ts.1.is_nan() && v.1.is_nan(),
+                "U rows must be NaN: {ts:?} {v:?}"
+            );
+        }
+    }
 }
 
 #[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_derive_unknown_chain() {
     let dir = temp_dir("diff_derive_u");
-    let base = 1_700_000_000i64;
+    let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
+    let ours = dir.path().join("ours.rrd");
 
-    // DERIVE: 100, U, 400 → the U breaks the chain, 400 yields NaN
     rrdtool(&[
         "create",
         oracle.to_str().unwrap(),
@@ -602,85 +417,112 @@ fn differential_derive_unknown_chain() {
         "DS:c:DERIVE:600:U:U",
         "RRA:AVERAGE:0.5:1:100",
     ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:100", base + 10),
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:U", base + 20),
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:400", base + 30),
-    ]);
+    rrrdb::create(&spec(&ours, base, 10, derive("c", 600))).unwrap();
+    // DERIVE: 100, U, 400 → the U breaks the chain, 400 yields NaN.
+    for (ts, val) in [
+        (base + 10, "100"),
+        (base + 20, "U"),
+        (base + 30, "400"),
+        (base + 40, "900"), // rate (900-400)/10 = 50
+    ] {
+        rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
+        let uv = if val == "U" {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value(val.parse().unwrap())
+        };
+        rrrdb::update(&ours, Timestamp::At(ts), &[uv]).unwrap();
+    }
 
-    let o_last = rrdtool_ds_info(&oracle, "c", "last_ds");
-    assert_eq!(o_last, "\"400\"");
-
-    // Fetch: base+30 should be NaN (U broke the DERIVE chain)
-    let fetch = rrdtool(&[
+    let end = base + 50;
+    let of = rrdtool(&[
         "fetch",
         oracle.to_str().unwrap(),
         "AVERAGE",
         "--start",
         &base.to_string(),
         "--end",
-        &(base + 40).to_string(),
+        &end.to_string(),
     ]);
-    let fetch = normalize_fetch(&fetch);
-    // The row at base+30 (third update) must be NaN
+    let mf = rrdtool(&[
+        "fetch",
+        ours.to_str().unwrap(),
+        "AVERAGE",
+        "--start",
+        &base.to_string(),
+        "--end",
+        &end.to_string(),
+    ]);
+    let orows = parse_fetch(&of);
+    let mrows = parse_fetch(&mf);
+    assert_eq!(orows.len(), mrows.len());
+    for ((ots, ov), (mts, mv)) in orows.iter().zip(mrows.iter()) {
+        assert_eq!(ots, mts);
+        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
+    }
+    // base+30 must be NaN on both sides (U broke the DERIVE chain).
+    let v30 = orows
+        .iter()
+        .find(|(ts, _)| *ts == base + 30)
+        .map(|(_, v)| *v);
+    let m30 = mrows
+        .iter()
+        .find(|(ts, _)| *ts == base + 30)
+        .map(|(_, v)| *v);
     assert!(
-        fetch.contains("NaN") || fetch.contains("nan"),
-        "oracle fetch must show NaN after U breaks DERIVE chain, got: {fetch}"
+        v30.is_some_and(|v| v.is_nan()),
+        "oracle base+30 NaN: {orows:?}"
     );
-
-    // Our side: same sequence
-    let path = dir.path().join("x.rrd");
-    rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-
-    let res1 = rrrdb::ResolvedTime {
-        at: base + 10,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p1 = compute_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(100.0),
-        &res1,
+    assert!(
+        m30.is_some_and(|v| v.is_nan()),
+        "ours base+30 NaN: {mrows:?}"
     );
-    assert!(p1.value.is_nan()); // no previous
+}
 
-    let pdp1 = pdp_from_result(&p1);
-    let res2 = rrrdb::ResolvedTime {
-        at: base + 20,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let p2 = compute_pdp(&st.ds_defs[0], &pdp1, UpdateValue::Unknown, &res2);
-    assert_eq!(p2.last_ds, "U");
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_unknown_only_update_is_nan_not_zero() {
+    let dir = temp_dir("diff_fetch_nan");
+    let base = 1_699_999_980i64;
+    let oracle = dir.path().join("oracle.rrd");
+    let ours = dir.path().join("ours.rrd");
 
-    let pdp2 = pdp_from_result(&p2);
-    let res3 = rrrdb::ResolvedTime {
-        at: base + 30,
-        elapsed: 10,
-        steps_elapsed: 1,
-        step_offset: 0,
-    };
-    let c3 = classify_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Value(400.0), &res3);
-    assert_eq!(
-        c3,
-        Some(UnknownReason::NoPreviousValue),
-        "U broke the DERIVE chain"
-    );
-    let p3 = compute_pdp(&st.ds_defs[0], &pdp2, UpdateValue::Value(400.0), &res3);
-    assert!(p3.value.is_nan());
-    assert_eq!(p3.last_ds, "400");
+    rrdtool(&[
+        "create",
+        oracle.to_str().unwrap(),
+        "--step",
+        "10",
+        "--start",
+        &base.to_string(),
+        "DS:v:GAUGE:600:U:U",
+        "RRA:AVERAGE:0.5:1:100",
+    ]);
+    rrrdb::create(&spec(&ours, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:U", base + 10),
+    ]);
+    rrrdb::update(&ours, Timestamp::At(base + 10), &[UpdateValue::Unknown]).unwrap();
+
+    for path in [&oracle, &ours] {
+        let fetch = rrdtool(&[
+            "fetch",
+            path.to_str().unwrap(),
+            "AVERAGE",
+            "--start",
+            &base.to_string(),
+            "--end",
+            &(base + 20).to_string(),
+        ]);
+        let fetch = normalize_fetch(&fetch);
+        assert!(
+            fetch.contains("NaN") || fetch.contains("nan"),
+            "fetch must show NaN for an unknown update ({path:?}): {fetch}"
+        );
+        assert!(
+            !fetch.contains("0.0000000000e+00"),
+            "fetch must NOT show 0 for an unknown update ({path:?}): {fetch}"
+        );
+    }
 }

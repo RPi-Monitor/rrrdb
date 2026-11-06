@@ -1,15 +1,17 @@
 //! P44 — integration tests for RRA (Round Robin Archive) updates:
-//! consolidation of PDPs into CDPs, xff handling, circular ring pointers,
-//! ring wrap-around, time jumps (missing periods), and mixed known/unknown
-//! values. Includes differential tests against the `rrdtool` oracle.
+//! consolidation of PDPs into CDPs (rrdtool 1.11.0 `update_cdp` semantics),
+//! xff handling, circular ring pointers, ring wrap-around, time jumps, and
+//! mixed known/unknown values. Includes differential tests against the
+//! `rrdtool` oracle.
 
 use std::path::Path;
 use std::process::Command;
 
 use crate::common::TempDir;
 use rrrdb::{
-    accumulate_pdp, consolidate, push_pdps, ConsolidationFunction, CreateSpec, DataSourceSpec,
-    DsType, RraDefInfo, Timestamp, CDP_PDP_CNT, CDP_UNKN_CNT, CDP_VAL, SCRATCH_LEN,
+    bulk_row_value, rra_step_cnt, set_bulk_values, start_pdp_offset, update_cdp,
+    ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue,
+    CDP_PRIMARY, CDP_SECONDARY, CDP_UNKN_CNT, CDP_VAL_IDX, SCRATCH_LEN,
 };
 
 fn temp_dir(tag: &str) -> TempDir {
@@ -44,19 +46,6 @@ fn spec(
             .collect(),
         overwrite: false,
     }
-}
-
-fn rra_info(cf: ConsolidationFunction, pdp_cnt: u64, row_cnt: u64, xff: f64) -> RraDefInfo {
-    RraDefInfo {
-        cf,
-        row_cnt,
-        pdp_cnt,
-        xff,
-    }
-}
-
-fn fresh_scratch() -> [f64; SCRATCH_LEN] {
-    rrrdb::reset_scratch()
 }
 
 /// Runs `rrdtool` and returns stdout, panics on failure.
@@ -95,625 +84,171 @@ fn normalize_fetch(s: &str) -> String {
 }
 
 /// Parses `rrdtool fetch` output into (timestamp, value) pairs.
-/// Values can be "NaN" or a float in scientific notation.
 fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
     let s = normalize_fetch(s);
     let mut out = Vec::new();
     for line in s.lines() {
         let line = line.trim();
-        if line.is_empty()
-            || line.contains("value")
-            || line.contains(':') && !line.contains("e+") && !line.contains("e-")
-        {
-            // Header line like "v" or empty
-            if !line.contains(':') {
-                continue;
-            }
+        if line.is_empty() || !line.contains(':') {
+            continue;
         }
         if let Some((ts, val)) = line.split_once(':') {
             let ts: i64 = ts.trim().parse().unwrap_or(-1);
+            if ts < 0 {
+                continue;
+            }
             let val_str = val.trim();
             let v = if val_str.contains("NaN") || val_str.contains("nan") {
                 f64::NAN
             } else {
                 val_str.parse::<f64>().unwrap_or(f64::NAN)
             };
-            if ts >= 0 {
-                out.push((ts, v));
-            }
+            out.push((ts, v));
         }
     }
     out
 }
 
-// --- One step (pdp_cnt = 1) ---
-
-#[test]
-fn one_step_pdp_cnt_1_writes_cdp_immediately() {
-    let r = rra_info(ConsolidationFunction::Average, 1, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, 42.0, 1);
-    assert_eq!(res.written, vec![42.0]);
-    assert_eq!(res.cur_row, 1);
-}
-
-#[test]
-fn one_step_max_cf_writes_max() {
-    let r = rra_info(ConsolidationFunction::Maximum, 1, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, 42.0, 1);
-    assert_eq!(res.written, vec![42.0]);
-}
-
-// --- Several steps (pdp_cnt = 1, multiple steps at once) ---
-
-#[test]
-fn several_steps_pdp_cnt_1_writes_multiple_cdps() {
-    let r = rra_info(ConsolidationFunction::Average, 1, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, 42.0, 5);
-    assert_eq!(res.written, vec![42.0; 5]);
-    assert_eq!(res.cur_row, 5);
-}
-
-// --- Exactly at archive boundary (pdp_cnt = N, exactly N steps) ---
-
-#[test]
-fn exactly_pdp_cnt_steps_consolidates_one_cdp() {
-    let r = rra_info(ConsolidationFunction::Average, 3, 10, 0.5);
-    // Push 3 PDPs of 10, 20, 30 → CDP = (10+20+30)/3 = 20
-    let s0 = fresh_scratch();
-    let res = push_pdps(&r, &s0, 0, 10.0, 1);
-    let res = push_pdps(&r, &res.scratch, res.cur_row, 20.0, 1);
-    let res = push_pdps(&r, &res.scratch, res.cur_row, 30.0, 1);
-    assert_eq!(res.written, vec![20.0]);
-    assert_eq!(res.cur_row, 1);
-    assert_eq!(
-        res.scratch[CDP_PDP_CNT], 0.0,
-        "scratch reset after consolidation"
-    );
-}
-
-#[test]
-fn one_step_below_pdp_cnt_does_not_consolidate() {
-    let r = rra_info(ConsolidationFunction::Average, 3, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, 10.0, 2);
-    assert!(res.written.is_empty());
-    assert_eq!(res.cur_row, 0);
-    assert_eq!(res.scratch[CDP_PDP_CNT], 2.0);
-}
-
-// --- Ring wrap-around (cur_row reaches row_cnt) ---
-
-#[test]
-fn ring_wraps_around_at_row_cnt() {
-    let r = rra_info(ConsolidationFunction::Average, 1, 3, 0.5);
-    // Start at cur_row = 2 (last row), push 2 steps → writes at 2, then 0 (wrap).
-    let res = push_pdps(&r, &fresh_scratch(), 2, 42.0, 2);
-    assert_eq!(res.written, vec![42.0, 42.0]);
-    assert_eq!(res.cur_row, 1, "2 → 0 (wrap) → 1");
-}
-
-#[test]
-fn ring_full_rotation_returns_to_start() {
-    let r = rra_info(ConsolidationFunction::Average, 1, 5, 0.5);
-    // Push exactly row_cnt steps → cur_row back to 0.
-    let res = push_pdps(&r, &fresh_scratch(), 0, 42.0, 5);
-    assert_eq!(res.written.len(), 5);
-    assert_eq!(res.cur_row, 0, "full rotation returns to 0");
-}
-
-// --- Time jump (missing periods → unknown intermediate PDPs) ---
-
-#[test]
-fn time_jump_pushes_unknown_pdps_for_intermediate_steps() {
-    // pdp_cnt = 2, xff = 0.5: a jump of 5 steps with NaN PDPs →
-    // 2 CDPs written (both NaN since 2/2 unknowns > 0.5), 1 PDP left over.
-    let r = rra_info(ConsolidationFunction::Average, 2, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, f64::NAN, 5);
-    assert_eq!(res.written.len(), 2);
-    assert!(res.written[0].is_nan());
-    assert!(res.written[1].is_nan());
-    assert_eq!(res.cur_row, 2);
-    assert_eq!(res.scratch[CDP_PDP_CNT], 1.0);
-}
-
-#[test]
-fn time_jump_with_known_pdp_consolidates_known_cdps() {
-    // pdp_cnt = 1: a jump of 3 steps with known PDP 42 → 3 CDPs of 42.
-    let r = rra_info(ConsolidationFunction::Average, 1, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, 42.0, 3);
-    assert_eq!(res.written, vec![42.0, 42.0, 42.0]);
-    assert_eq!(res.cur_row, 3);
-}
-
-// --- Mixed U and known values ---
-
-#[test]
-fn mixed_known_unknown_within_xff_consolidates() {
-    // pdp_cnt = 4, xff = 0.5: 1 unknown + 3 known (20 each) →
-    // unkn/total = 1/4 = 0.25 ≤ 0.5 → AVERAGE = 60/3 = 20
-    let r = rra_info(ConsolidationFunction::Average, 4, 10, 0.5);
-    let s0 = fresh_scratch();
-    let res = push_pdps(&r, &s0, 0, f64::NAN, 1);
-    let res = push_pdps(&r, &res.scratch, res.cur_row, 20.0, 3);
-    assert_eq!(res.written, vec![20.0]);
-}
-
-#[test]
-fn mixed_known_unknown_exceeding_xff_writes_nan() {
-    // pdp_cnt = 4, xff = 0.5: 3 unknown + 1 known → unkn/total = 3/4 = 0.75 > 0.5 → NaN
-    let r = rra_info(ConsolidationFunction::Average, 4, 10, 0.5);
-    let s0 = fresh_scratch();
-    let res = push_pdps(&r, &s0, 0, f64::NAN, 3);
-    let res = push_pdps(&r, &res.scratch, res.cur_row, 20.0, 1);
-    assert_eq!(res.written.len(), 1);
-    assert!(res.written[0].is_nan());
-}
-
-#[test]
-fn xff_at_exact_boundary_is_known() {
-    // pdp_cnt = 2, xff = 0.5: 1 unknown + 1 known → 1/2 = 0.5, NOT > 0.5 → known.
-    let r = rra_info(ConsolidationFunction::Average, 2, 10, 0.5);
-    let s0 = fresh_scratch();
-    let res = push_pdps(&r, &s0, 0, f64::NAN, 1);
-    let res = push_pdps(&r, &res.scratch, res.cur_row, 30.0, 1);
-    assert_eq!(res.written, vec![30.0], "xff boundary: 0.5 is not > 0.5");
-}
-
-// --- All four consolidation functions ---
-
-#[test]
-fn consolidate_average_max_min_last() {
-    let r_avg = rra_info(ConsolidationFunction::Average, 3, 10, 0.5);
-    let r_max = rra_info(ConsolidationFunction::Maximum, 3, 10, 0.5);
-    let r_min = rra_info(ConsolidationFunction::Minimum, 3, 10, 0.5);
-    let r_last = rra_info(ConsolidationFunction::Last, 3, 10, 0.5);
-
-    for (r, expected) in [
-        (&r_avg, 20.0),  // (10+20+30)/3
-        (&r_max, 30.0),  // max(10,20,30)
-        (&r_min, 10.0),  // min(10,20,30)
-        (&r_last, 30.0), // last = 30
-    ] {
-        let s0 = fresh_scratch();
-        let res = push_pdps(r, &s0, 0, 10.0, 1);
-        let res = push_pdps(r, &res.scratch, res.cur_row, 20.0, 1);
-        let res = push_pdps(r, &res.scratch, res.cur_row, 30.0, 1);
-        assert_eq!(res.written, vec![expected], "cf={:?}", r.cf);
+fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
+    if a.is_nan() && b.is_nan() {
+        return;
     }
+    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
 }
 
-// --- accumulate_pdp / consolidate direct tests ---
+fn fresh_scratch() -> [f64; SCRATCH_LEN] {
+    let mut s = [0.0; SCRATCH_LEN];
+    s[CDP_VAL_IDX] = f64::NAN;
+    s
+}
+
+// --- start_pdp_offset / rra_step_cnt (oracle update_all_cdp_prep) ---
 
 #[test]
-fn accumulate_then_consolidate_round_trip() {
+fn start_pdp_offset_is_pdp_cnt_minus_proc_mod_pdp_cnt() {
+    assert_eq!(start_pdp_offset(1, 100), 1);
+    assert_eq!(start_pdp_offset(3, 100), 2); // 3 - 100%3 = 3-1
+    assert_eq!(start_pdp_offset(3, 99), 3); // 3 - 0
+    assert_eq!(start_pdp_offset(2, 100), 2); // 2 - 0
+}
+
+#[test]
+fn rra_step_cnt_capped_at_row_cnt_and_zero_when_offset_exceeds() {
+    // pdp_cnt=1: start_off=1 → steps = elapsed (capped at row_cnt).
+    assert_eq!(rra_step_cnt(10, 1, 5, 1), 5);
+    assert_eq!(rra_step_cnt(3, 1, 5, 1), 3, "capped at row_cnt");
+    // pdp_cnt=3, proc_pdp_cnt=100 → start_off=2.
+    assert_eq!(rra_step_cnt(10, 3, 2, 2), 1); // (2-2)/3+1
+    assert_eq!(rra_step_cnt(10, 3, 5, 2), 2); // (5-2)/3+1
+    assert_eq!(rra_step_cnt(10, 3, 1, 2), 0, "start_off > elapsed → 0");
+}
+
+// --- update_cdp: xff and carry-over semantics ---
+
+#[test]
+fn update_cdp_xff_exceeded_writes_nan_primary() {
+    // pdp_cnt=3, xff=0.5, unkn=2 → 2 > 1.5 → primary NaN.
     let mut s = fresh_scratch();
-    s = accumulate_pdp(ConsolidationFunction::Average, &s, 10.0);
-    s = accumulate_pdp(ConsolidationFunction::Average, &s, 20.0);
-    assert_eq!(s[CDP_VAL], 30.0);
-    assert_eq!(s[CDP_UNKN_CNT], 0.0);
-    assert_eq!(s[CDP_PDP_CNT], 2.0);
-    let cdp = consolidate(ConsolidationFunction::Average, &s, 2, 0.5);
-    assert_eq!(cdp, 15.0);
-}
-
-// --- Differential tests with rrdtool oracle ---
-// base = -3000: a multiple of 30 (pdp_cnt=3 × step=10) in the past, so
-// rrdtool create --start accepts it and fetch timestamps align naturally.
-
-#[test]
-fn differential_single_update_pdp_cnt_1() {
-    let dir = temp_dir("diff_single");
-    let base = 1_699_999_980i64;
-    let oracle = dir.path().join("oracle.rrd");
-
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:1:10",
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:42", base + 10),
-    ]);
-
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "AVERAGE",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 20).to_string(),
-    ]);
-    let rows = parse_fetch(&fetch);
-    let v = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 10)
-        .map(|(_, v)| *v);
-    assert_eq!(v, Some(42.0), "oracle fetch: {rows:?}");
-
-    // Our side: same update
-    let r = rra_info(ConsolidationFunction::Average, 1, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, 42.0, 1);
-    assert_eq!(res.written, vec![42.0], "our CDP matches oracle");
+    s[CDP_UNKN_CNT] = 2.0;
+    let out = update_cdp(&s, ConsolidationFunction::Average, 10.0, 1, 2, 2, 3, 0.5);
+    assert!(out[CDP_PRIMARY].is_nan(), "unkn 2 > 3*0.5 → NaN primary");
+    assert_eq!(out[CDP_SECONDARY], 10.0);
+    assert_eq!(out[CDP_UNKN_CNT], 0.0, "known pdp_temp resets unkn");
 }
 
 #[test]
-fn differential_multiple_updates_pdp_cnt_1() {
-    let dir = temp_dir("diff_multi");
-    let base = 1_699_999_980i64;
-    let oracle = dir.path().join("oracle.rrd");
+fn update_cdp_average_primary_uses_carry_and_offset() {
+    // pdp_cnt=3, unkn=1, start_off=2, pdp_temp=10 → primary = (0 + 10*2)/(3-1) = 10.
+    let mut s = fresh_scratch();
+    s[CDP_UNKN_CNT] = 1.0;
+    let out = update_cdp(&s, ConsolidationFunction::Average, 10.0, 1, 2, 2, 3, 0.5);
+    assert_eq!(out[CDP_PRIMARY], 10.0);
+    // carry-over: (2-2)%3 == 0 → AVERAGE → 0.
+    assert_eq!(out[CDP_VAL_IDX], 0.0);
+}
 
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:1:10",
-    ]);
-    for (i, v) in [10.0, 20.0, 30.0].iter().enumerate() {
-        rrdtool(&[
-            "update",
-            oracle.to_str().unwrap(),
-            &format!("{}:{}", base + 10 * (i as i64 + 1), v),
-        ]);
-    }
+#[test]
+fn update_cdp_max_min_last() {
+    let s = fresh_scratch();
+    // MAX: cum NaN → -INF, cur 42 → primary 42; carry (4-1)%2=1 → pdp_temp.
+    let out = update_cdp(&s, ConsolidationFunction::Maximum, 42.0, 1, 4, 1, 2, 0.5);
+    assert_eq!(out[CDP_PRIMARY], 42.0);
+    assert_eq!(out[CDP_VAL_IDX], 42.0);
+    // MIN: cum NaN → +INF, cur 42 → primary 42.
+    let out = update_cdp(&s, ConsolidationFunction::Minimum, 42.0, 1, 3, 1, 2, 0.5);
+    assert_eq!(out[CDP_PRIMARY], 42.0);
+    // LAST: primary = pdp_temp.
+    let out = update_cdp(&s, ConsolidationFunction::Last, 42.0, 1, 3, 1, 2, 0.5);
+    assert_eq!(out[CDP_PRIMARY], 42.0);
+}
 
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "AVERAGE",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 40).to_string(),
-    ]);
-    let rows = parse_fetch(&fetch);
-
-    // Our side: push 3 PDPs one at a time
-    let r = rra_info(ConsolidationFunction::Average, 1, 10, 0.5);
-    let mut scratch = fresh_scratch();
-    let mut cur_row = 0u64;
-    let mut our_cdps = Vec::new();
-    for v in [10.0, 20.0, 30.0] {
-        let res = push_pdps(&r, &scratch, cur_row, v, 1);
-        scratch = res.scratch;
-        cur_row = res.cur_row;
-        our_cdps.extend(res.written);
-    }
-    assert_eq!(our_cdps, vec![10.0, 20.0, 30.0]);
-
-    let v10 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 10)
-        .map(|(_, v)| *v);
-    let v20 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 20)
-        .map(|(_, v)| *v);
-    let v30 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 30)
-        .map(|(_, v)| *v);
-    assert_eq!(
-        (v10, v20, v30),
-        (Some(10.0), Some(20.0), Some(30.0)),
-        "oracle fetch: {rows:?}"
+#[test]
+fn update_cdp_nan_pdp_temp_accumulates_unknowns() {
+    let mut s = fresh_scratch();
+    s[CDP_UNKN_CNT] = 1.0;
+    // rra_step_cnt=0 branch: unkn += elapsed.
+    let out = update_cdp(
+        &s,
+        ConsolidationFunction::Average,
+        f64::NAN,
+        0,
+        4,
+        2,
+        3,
+        0.5,
     );
-}
-
-#[test]
-fn differential_pdp_cnt_3_average() {
-    let dir = temp_dir("diff_pdp3");
-    let base = 1_699_999_980i64; // multiple of 30 → CDP timestamps align on base+30, base+60, ...
-    let oracle = dir.path().join("oracle.rrd");
-
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:3:10",
-    ]);
-    for (i, v) in [10.0, 20.0, 30.0, 40.0, 50.0, 60.0].iter().enumerate() {
-        rrdtool(&[
-            "update",
-            oracle.to_str().unwrap(),
-            &format!("{}:{}", base + 10 * (i as i64 + 1), v),
-        ]);
-    }
-
-    // Fetch at resolution 30 (the RRA step).
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "AVERAGE",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 70).to_string(),
-        "--resolution",
-        "30",
-    ]);
-    let rows = parse_fetch(&fetch);
-
-    // Our side: pdp_cnt=3, push 6 PDPs → 2 CDPs: (10+20+30)/3=20, (40+50+60)/3=50
-    let r = rra_info(ConsolidationFunction::Average, 3, 10, 0.5);
-    let mut scratch = fresh_scratch();
-    let mut cur_row = 0u64;
-    let mut our_cdps = Vec::new();
-    for v in [10.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
-        let res = push_pdps(&r, &scratch, cur_row, v, 1);
-        scratch = res.scratch;
-        cur_row = res.cur_row;
-        our_cdps.extend(res.written);
-    }
-    assert_eq!(our_cdps, vec![20.0, 50.0]);
-
-    // Oracle: CDP at base+30 must be 20, at base+60 must be 50.
-    let v30 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 30)
-        .map(|(_, v)| *v);
-    let v60 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 60)
-        .map(|(_, v)| *v);
-    assert_eq!(v30, Some(20.0), "oracle CDP at base+30: {rows:?}");
-    assert_eq!(v60, Some(50.0), "oracle CDP at base+60: {rows:?}");
-}
-
-#[test]
-fn differential_unknown_update_writes_nan() {
-    let dir = temp_dir("diff_unan");
-    let base = 1_699_999_980i64;
-    let oracle = dir.path().join("oracle.rrd");
-
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:1:10",
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:U", base + 10),
-    ]);
-
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "AVERAGE",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 20).to_string(),
-    ]);
-    let rows = parse_fetch(&fetch);
-    let v = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 10)
-        .map(|(_, v)| *v);
-    assert!(
-        v.is_some_and(|v| v.is_nan()),
-        "oracle must show NaN for U, got {rows:?}"
+    assert_eq!(out[CDP_UNKN_CNT], 5.0);
+    // rra_step_cnt>0 branch with NaN: unkn += start_off, then reset to
+    // (elapsed - start_off) % pdp_cnt.
+    let out = update_cdp(
+        &s,
+        ConsolidationFunction::Average,
+        f64::NAN,
+        1,
+        5,
+        2,
+        3,
+        0.5,
     );
+    assert_eq!(out[CDP_UNKN_CNT], ((5u64 - 2) % 3) as f64);
+    assert!(out[CDP_SECONDARY].is_nan());
+}
 
-    // Our side: push one NaN PDP with pdp_cnt=1, xff=0.5 → unkn/total = 1/1 = 1.0 > 0.5 → NaN
-    let r = rra_info(ConsolidationFunction::Average, 1, 10, 0.5);
-    let res = push_pdps(&r, &fresh_scratch(), 0, f64::NAN, 1);
-    assert_eq!(res.written.len(), 1);
-    assert!(res.written[0].is_nan(), "our CDP must be NaN for U");
+// --- set_bulk_values / bulk_row_value (pdp_cnt == 1 path) ---
+
+#[test]
+fn bulk_values_for_pdp_cnt_1() {
+    let mut s = fresh_scratch();
+    set_bulk_values(&mut s, 42.0, 1);
+    assert_eq!(s[CDP_PRIMARY], 42.0);
+    assert_eq!(s[CDP_SECONDARY], 0.0, "elapsed 1 → secondary untouched");
+    assert_eq!(bulk_row_value(&s, 0), 42.0);
+    set_bulk_values(&mut s, 42.0, 2);
+    assert_eq!(s[CDP_SECONDARY], 42.0, "elapsed 2 → both set");
+    assert_eq!(bulk_row_value(&s, 1), 42.0);
+    set_bulk_values(&mut s, 7.0, 5);
+    assert_eq!(s[CDP_PRIMARY], 7.0);
+    assert_eq!(s[CDP_SECONDARY], 7.0, "elapsed > 2 → reset_cdp sets both");
+}
+
+// --- End-to-end through update(): ring contents ---
+
+/// Reads the ring value of `rra_idx`, `row`, `ds_idx` from the file bytes.
+fn ring_value(st: &RrdState, bytes: &[u8], rra_idx: usize, row: usize, ds_idx: usize) -> f64 {
+    let ds_cnt = st.ds_defs.len();
+    let mut base = st.layout.data_off;
+    for r in &st.rra_defs[..rra_idx] {
+        base += r.row_cnt as usize * ds_cnt * 8;
+    }
+    let off = base + (row * ds_cnt + ds_idx) * 8;
+    f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
 }
 
 #[test]
-fn differential_ring_wraparound() {
-    let dir = temp_dir("diff_wrap");
-    let base = 1_699_999_980i64;
-    let oracle = dir.path().join("oracle.rrd");
-
-    // rows = 3, pdp_cnt = 1: after 5 updates the ring wraps around.
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:1:3",
-    ]);
-    for (i, v) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().enumerate() {
-        rrdtool(&[
-            "update",
-            oracle.to_str().unwrap(),
-            &format!("{}:{}", base + 10 * (i as i64 + 1), v),
-        ]);
-    }
-
-    // Our side: push 5 PDPs into a ring of 3 rows starting at cur_row=0.
-    let r = rra_info(ConsolidationFunction::Average, 1, 3, 0.5);
-    let mut scratch = fresh_scratch();
-    let mut cur_row = 0u64;
-    let mut all_written = Vec::new();
-    for v in [1.0, 2.0, 3.0, 4.0, 5.0] {
-        let res = push_pdps(&r, &scratch, cur_row, v, 1);
-        scratch = res.scratch;
-        cur_row = res.cur_row;
-        all_written.extend(res.written);
-    }
-    assert_eq!(all_written, vec![1.0, 2.0, 3.0, 4.0, 5.0]);
-    assert_eq!(cur_row, 2, "5 writes into ring of 3: 0→1→2→0→1→2");
-
-    // Oracle: after wrap, the ring holds 3, 4, 5 (1 and 2 were overwritten).
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "AVERAGE",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 60).to_string(),
-    ]);
-    let rows = parse_fetch(&fetch);
-    let oracle_vals: Vec<f64> = rows
-        .iter()
-        .filter(|(_, v)| !v.is_nan())
-        .map(|(_, v)| *v)
-        .collect();
-    assert_eq!(
-        oracle_vals,
-        vec![3.0, 4.0, 5.0],
-        "oracle ring after wrap holds only last 3: {rows:?}"
-    );
-}
-
-#[test]
-fn differential_time_jump_creates_unknown_gap() {
-    let dir = temp_dir("diff_jump");
-    let base = 1_699_999_980i64;
-    let oracle = dir.path().join("oracle.rrd");
-
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:AVERAGE:0.5:1:20",
-    ]);
-    // Update at base+10 with 42, then jump to base+50 with 84 (gap of 40s = 4 steps)
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:42", base + 10),
-    ]);
-    rrdtool(&[
-        "update",
-        oracle.to_str().unwrap(),
-        &format!("{}:84", base + 50),
-    ]);
-
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "AVERAGE",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 60).to_string(),
-    ]);
-    let rows = parse_fetch(&fetch);
-
-    // Our side: first update pushes 1 PDP (42), second pushes 4 PDPs (84).
-    let r = rra_info(ConsolidationFunction::Average, 1, 20, 0.5);
-    let mut scratch = fresh_scratch();
-    let mut cur_row = 0u64;
-    let mut all_written = Vec::new();
-    let res = push_pdps(&r, &scratch, cur_row, 42.0, 1);
-    scratch = res.scratch;
-    cur_row = res.cur_row;
-    all_written.extend(res.written);
-    let res = push_pdps(&r, &scratch, cur_row, 84.0, 4);
-    all_written.extend(res.written);
-
-    assert_eq!(all_written, vec![42.0, 84.0, 84.0, 84.0, 84.0]);
-
-    // Oracle: base+10 must be 42, base+50 must be 84.
-    let v10 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 10)
-        .map(|(_, v)| *v);
-    let v50 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 50)
-        .map(|(_, v)| *v);
-    assert_eq!(v10, Some(42.0), "oracle base+10: {rows:?}");
-    assert_eq!(v50, Some(84.0), "oracle base+50: {rows:?}");
-}
-
-#[test]
-fn differential_max_cf() {
-    let dir = temp_dir("diff_max");
-    let base = 1_699_999_980i64;
-    let oracle = dir.path().join("oracle.rrd");
-
-    rrdtool(&[
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        "10",
-        "--start",
-        &base.to_string(),
-        "DS:v:GAUGE:600:U:U",
-        "RRA:MAX:0.5:3:10",
-    ]);
-    for (i, v) in [10.0, 42.0, 5.0].iter().enumerate() {
-        rrdtool(&[
-            "update",
-            oracle.to_str().unwrap(),
-            &format!("{}:{}", base + 10 * (i as i64 + 1), v),
-        ]);
-    }
-
-    // Our side: pdp_cnt=3, MAX → max(10, 42, 5) = 42
-    let r = rra_info(ConsolidationFunction::Maximum, 3, 10, 0.5);
-    let mut scratch = fresh_scratch();
-    let mut cur_row = 0u64;
-    let mut cdps = Vec::new();
-    for v in [10.0, 42.0, 5.0] {
-        let res = push_pdps(&r, &scratch, cur_row, v, 1);
-        scratch = res.scratch;
-        cur_row = res.cur_row;
-        cdps.extend(res.written);
-    }
-    assert_eq!(cdps, vec![42.0]);
-
-    // Oracle: fetch MAX at resolution 30 → CDP at base+30 must be 42.
-    let fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        "MAX",
-        "--start",
-        &base.to_string(),
-        "--end",
-        &(base + 40).to_string(),
-        "--resolution",
-        "30",
-    ]);
-    let rows = parse_fetch(&fetch);
-    let v30 = rows
-        .iter()
-        .find(|(ts, _)| *ts == base + 30)
-        .map(|(_, v)| *v);
-    assert_eq!(v30, Some(42.0), "oracle MAX CDP at base+30: {rows:?}");
-}
-
-// --- End-to-end through RrdState (create + read + push) ---
-
-#[test]
-fn end_to_end_create_then_push_pdps() {
-    let dir = temp_dir("e2e");
+fn e2e_single_update_pdp_cnt_1_writes_row_1() {
+    let dir = temp_dir("e2e_single");
     let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
+    let base = 1_699_999_980i64;
     rrrdb::create(&spec(
         &path,
         base,
@@ -721,69 +256,403 @@ fn end_to_end_create_then_push_pdps() {
         vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
     ))
     .unwrap();
-
-    let st = rrrdb::RrdState::open(&path).unwrap();
-    assert_eq!(st.rra_defs.len(), 1);
-    assert_eq!(st.rra_defs[0].pdp_cnt, 1);
-    assert_eq!(st.rra_defs[0].row_cnt, 10);
-    assert_eq!(st.rra_ptrs, vec![0]);
-
-    // Push 3 PDPs through the RRA
-    let r = &st.rra_defs[0];
-    let mut scratch = st.cdp_preps[0].scratch;
-    let mut cur_row = st.rra_ptrs[0];
-    let mut cdps = Vec::new();
-    for v in [10.0, 20.0, 30.0] {
-        let res = push_pdps(r, &scratch, cur_row, v, 1);
-        scratch = res.scratch;
-        cur_row = res.cur_row;
-        cdps.extend(res.written);
-    }
-    assert_eq!(cdps, vec![10.0, 20.0, 30.0]);
-    assert_eq!(cur_row, 3);
+    rrrdb::update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.rra_ptrs, vec![1]);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(ring_value(&st, &bytes, 0, 1, 0), 42.0);
 }
 
 #[test]
-fn end_to_end_multi_rra_push() {
+fn e2e_ring_wraparound() {
+    let dir = temp_dir("e2e_wrap");
+    let path = dir.path().join("x.rrd");
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(
+        &path,
+        base,
+        10,
+        vec![(ConsolidationFunction::Average, 0.5, 1, 3)],
+    ))
+    .unwrap();
+    for (i, v) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().enumerate() {
+        rrrdb::update(
+            &path,
+            Timestamp::At(base + 10 * (i as i64 + 1)),
+            &[UpdateValue::Value(*v)],
+        )
+        .unwrap();
+    }
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.rra_ptrs, vec![2]); // 5 writes into ring of 3
+    let bytes = std::fs::read(&path).unwrap();
+    // advance-before-write: rows 1,2,0,1,2 got 1,2,3,4,5 → row0=3, row1=4, row2=5
+    assert_eq!(ring_value(&st, &bytes, 0, 0, 0), 3.0);
+    assert_eq!(ring_value(&st, &bytes, 0, 1, 0), 4.0);
+    assert_eq!(ring_value(&st, &bytes, 0, 2, 0), 5.0);
+}
+
+#[test]
+fn e2e_time_jump_writes_one_cdp_per_step() {
+    let dir = temp_dir("e2e_jump");
+    let path = dir.path().join("x.rrd");
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(
+        &path,
+        base,
+        10,
+        vec![(ConsolidationFunction::Average, 0.5, 1, 20)],
+    ))
+    .unwrap();
+    // Jump base → base+50: 5 steps, all carrying the same pdp_temp.
+    rrrdb::update(&path, Timestamp::At(base + 50), &[UpdateValue::Value(7.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.rra_ptrs, vec![5]);
+    let bytes = std::fs::read(&path).unwrap();
+    for row in 1..=5usize {
+        assert_eq!(ring_value(&st, &bytes, 0, row, 0), 7.0, "row {row}");
+    }
+}
+
+#[test]
+fn e2e_pdp_cnt_3_consolidates_at_window_boundary() {
+    let dir = temp_dir("e2e_pdp3");
+    let path = dir.path().join("x.rrd");
+    // base is a multiple of 30 → proc_pdp_cnt % 3 == 0 → start_off = 3.
+    let base = 1_699_999_980i64;
+    rrrdb::create(&spec(
+        &path,
+        base,
+        10,
+        vec![(ConsolidationFunction::Average, 0.5, 3, 10)],
+    ))
+    .unwrap();
+    rrrdb::update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(10.0)]).unwrap();
+    rrrdb::update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(20.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.rra_ptrs, vec![0], "no CDP before the window completes");
+    rrrdb::update(&path, Timestamp::At(base + 30), &[UpdateValue::Value(30.0)]).unwrap();
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.rra_ptrs, vec![1]);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_approx_eq(ring_value(&st, &bytes, 0, 1, 0), 20.0, "CDP = (10+20+30)/3");
+}
+
+#[test]
+fn e2e_multi_ds_multi_rra_rra_major_cdp() {
     let dir = temp_dir("e2e_multi");
     let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    // Two RRAs: pdp_cnt=1 rows=10, pdp_cnt=3 rows=5
-    rrrdb::create(&spec(
+    let base = 1_699_999_980i64;
+    let mut s = spec(
         &path,
         base,
         10,
         vec![
             (ConsolidationFunction::Average, 0.5, 1, 10),
-            (ConsolidationFunction::Maximum, 0.5, 3, 5),
+            (ConsolidationFunction::Maximum, 0.5, 2, 5),
         ],
-    ))
+    );
+    s.data_sources.push(DataSourceSpec {
+        name: "w".into(),
+        ds_type: DsType::Gauge,
+        heartbeat: 600,
+        min: None,
+        max: None,
+    });
+    rrrdb::create(&s).unwrap();
+
+    // 2 steps elapsed in one update.
+    rrrdb::update(
+        &path,
+        Timestamp::At(base + 20),
+        &[UpdateValue::Value(10.0), UpdateValue::Value(99.0)],
+    )
     .unwrap();
 
-    let st = rrrdb::RrdState::open(&path).unwrap();
-    assert_eq!(st.rra_defs.len(), 2);
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.rra_ptrs, vec![2, 1]);
+    // cdp_preps are RRA-major: idx = rra_idx * ds_cnt + ds_idx.
+    assert_eq!(st.cdp_preps.len(), 4);
+    let bytes = std::fs::read(&path).unwrap();
+    // RRA0 (pdp_cnt=1): rows 1,2 hold 10/99 per DS.
+    assert_eq!(ring_value(&st, &bytes, 0, 1, 0), 10.0);
+    assert_eq!(ring_value(&st, &bytes, 0, 1, 1), 99.0);
+    assert_eq!(ring_value(&st, &bytes, 0, 2, 0), 10.0);
+    // RRA1 (MAX, pdp_cnt=2): 1 CDP at row 1 = max(10,10)=10 / max(99,99)=99.
+    assert_approx_eq(ring_value(&st, &bytes, 1, 1, 0), 10.0, "RRA1 DS0");
+    assert_approx_eq(ring_value(&st, &bytes, 1, 1, 1), 99.0, "RRA1 DS1");
+}
 
-    // Push 3 PDPs (10, 20, 30) into both RRAs
-    let mut scratch0 = st.cdp_preps[0].scratch; // DS0, RRA0
-    let mut scratch1 = st.cdp_preps[1].scratch; // DS0, RRA1
-    let mut row0 = st.rra_ptrs[0];
-    let mut row1 = st.rra_ptrs[1];
-    let mut cdps0 = Vec::new();
-    let mut cdps1 = Vec::new();
-    for v in [10.0, 20.0, 30.0] {
-        let r0 = push_pdps(&st.rra_defs[0], &scratch0, row0, v, 1);
-        scratch0 = r0.scratch;
-        row0 = r0.cur_row;
-        cdps0.extend(r0.written);
-        let r1 = push_pdps(&st.rra_defs[1], &scratch1, row1, v, 1);
-        scratch1 = r1.scratch;
-        row1 = r1.cur_row;
-        cdps1.extend(r1.written);
+// --- Differential tests with the rrdtool oracle ---
+
+/// Parsed `rrdtool fetch` rows: (timestamp, value) pairs.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+type FetchRows = Vec<(i64, f64)>;
+
+/// Creates the same file with rrdtool and rrrdb, applies the same updates
+/// to both, and compares the parsed fetch rows.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_fetch(
+    tag: &str,
+    base: i64,
+    step: u64,
+    rra_defs: &[&str],
+    updates: &[(i64, &str)],
+    cf: &str,
+    resolution: u64,
+) -> (FetchRows, FetchRows) {
+    let dir = temp_dir(tag);
+    let oracle = dir.path().join("oracle.rrd");
+    let ours = dir.path().join("ours.rrd");
+    let base_s = base.to_string();
+    let step_s = step.to_string();
+    let mut args = vec![
+        "create",
+        oracle.to_str().unwrap(),
+        "--step",
+        &step_s,
+        "--start",
+        &base_s,
+        "DS:v:GAUGE:600:U:U",
+    ];
+    for r in rra_defs {
+        args.push(r);
     }
-    // RRA0 (pdp_cnt=1): 3 CDPs
-    assert_eq!(cdps0, vec![10.0, 20.0, 30.0]);
-    assert_eq!(row0, 3);
-    // RRA1 (pdp_cnt=3, MAX): 1 CDP = max(10,20,30) = 30
-    assert_eq!(cdps1, vec![30.0]);
-    assert_eq!(row1, 1);
+    rrdtool(&args);
+    let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = rra_defs
+        .iter()
+        .map(|s| {
+            let parts: Vec<&str> = s.split(':').collect();
+            let cf = match parts[1] {
+                "AVERAGE" => ConsolidationFunction::Average,
+                "MAX" => ConsolidationFunction::Maximum,
+                "MIN" => ConsolidationFunction::Minimum,
+                "LAST" => ConsolidationFunction::Last,
+                other => panic!("unknown CF {other}"),
+            };
+            (
+                cf,
+                parts[2].parse().unwrap(),
+                parts[3].parse().unwrap(),
+                parts[4].parse().unwrap(),
+            )
+        })
+        .collect();
+    rrrdb::create(&spec(&ours, base, step, rras)).unwrap();
+    for (ts, val) in updates {
+        rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
+        let uv = if *val == "U" {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value(val.parse().unwrap())
+        };
+        rrrdb::update(&ours, Timestamp::At(*ts), &[uv]).unwrap();
+    }
+    let end = base + (updates.len() as i64 + 2) * step as i64;
+    let end_s = end.to_string();
+    let res_s = resolution.to_string();
+    let of = rrdtool(&[
+        "fetch",
+        oracle.to_str().unwrap(),
+        cf,
+        "--start",
+        &base_s,
+        "--end",
+        &end_s,
+        "--resolution",
+        &res_s,
+    ]);
+    let mf = rrdtool(&[
+        "fetch",
+        ours.to_str().unwrap(),
+        cf,
+        "--start",
+        &base_s,
+        "--end",
+        &end_s,
+        "--resolution",
+        &res_s,
+    ]);
+    (parse_fetch(&of), parse_fetch(&mf))
+}
+
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn assert_fetch_eq(oracle: &[(i64, f64)], ours: &[(i64, f64)], ctx: &str) {
+    assert_eq!(oracle.len(), ours.len(), "{ctx}: row count mismatch");
+    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
+        assert_eq!(ots, mts, "{ctx}: timestamp mismatch");
+        assert_approx_eq(*ov, *mv, &format!("{ctx} ts={ots}"));
+    }
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_pdp_cnt_3_average() {
+    let base = 1_699_999_980i64; // multiple of 30 → CDP windows align on base+30, +60, ...
+    let (o, m) = differential_fetch(
+        "diff_pdp3",
+        base,
+        10,
+        &["RRA:AVERAGE:0.5:3:10"],
+        &[
+            (base + 10, "10"),
+            (base + 20, "20"),
+            (base + 30, "30"),
+            (base + 40, "40"),
+            (base + 50, "50"),
+            (base + 60, "60"),
+        ],
+        "AVERAGE",
+        30,
+    );
+    assert_fetch_eq(&o, &m, "pdp_cnt=3 AVERAGE");
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_max_cf() {
+    let base = 1_699_999_980i64;
+    let (o, m) = differential_fetch(
+        "diff_max",
+        base,
+        10,
+        &["RRA:MAX:0.5:3:10"],
+        &[
+            (base + 10, "10"),
+            (base + 20, "42"),
+            (base + 30, "5"),
+            (base + 40, "100"),
+            (base + 50, "1"),
+            (base + 60, "50"),
+        ],
+        "MAX",
+        30,
+    );
+    assert_fetch_eq(&o, &m, "MAX");
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_min_and_last_cf() {
+    let base = 1_699_999_980i64;
+    for cf in ["MIN", "LAST"] {
+        let (o, m) = differential_fetch(
+            &format!("diff_{cf}"),
+            base,
+            10,
+            &[&format!("RRA:{cf}:0.5:2:10")],
+            &[
+                (base + 10, "10"),
+                (base + 20, "42"),
+                (base + 30, "5"),
+                (base + 40, "100"),
+            ],
+            cf,
+            20,
+        );
+        assert_fetch_eq(&o, &m, cf);
+    }
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_unknown_mixed_with_known() {
+    // pdp_cnt=4, xff=0.5: 1 unknown + 3 known → 1/4 ≤ 0.5 → known CDP;
+    // 3 unknown + 1 known → 3/4 > 0.5 → NaN CDP.
+    // base must be a multiple of 40 (pdp_cnt=4 × step=10) for CDP alignment.
+    let base = 1_699_999_920i64;
+    let (o, m) = differential_fetch(
+        "diff_xff",
+        base,
+        10,
+        &["RRA:AVERAGE:0.5:4:10"],
+        &[
+            (base + 10, "U"),
+            (base + 20, "20"),
+            (base + 30, "20"),
+            (base + 40, "20"), // CDP 1: 1 unkn / 4 → known 20
+            (base + 50, "U"),
+            (base + 60, "U"),
+            (base + 70, "U"),
+            (base + 80, "30"), // CDP 2: 3 unkn / 4 > 0.5 → NaN
+        ],
+        "AVERAGE",
+        40,
+    );
+    assert_fetch_eq(&o, &m, "xff mixed");
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_time_jump_gap() {
+    let base = 1_699_999_980i64;
+    let (o, m) = differential_fetch(
+        "diff_jump",
+        base,
+        10,
+        &["RRA:AVERAGE:0.5:1:20"],
+        &[(base + 10, "42"), (base + 50, "84")],
+        "AVERAGE",
+        10,
+    );
+    assert_fetch_eq(&o, &m, "time jump");
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_ring_wraparound() {
+    let base = 1_699_999_980i64;
+    let (o, m) = differential_fetch(
+        "diff_wrap",
+        base,
+        10,
+        &["RRA:AVERAGE:0.5:1:3"],
+        &[
+            (base + 10, "1"),
+            (base + 20, "2"),
+            (base + 30, "3"),
+            (base + 40, "4"),
+            (base + 50, "5"),
+        ],
+        "AVERAGE",
+        10,
+    );
+    assert_fetch_eq(&o, &m, "wraparound");
+}
+
+#[test]
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn differential_multi_rra() {
+    let base = 1_699_999_980i64;
+    let (o, m) = differential_fetch(
+        "diff_multi",
+        base,
+        10,
+        &["RRA:AVERAGE:0.5:1:10", "RRA:AVERAGE:0.5:3:5"],
+        &[
+            (base + 10, "10"),
+            (base + 20, "20"),
+            (base + 30, "30"),
+            (base + 40, "40"),
+        ],
+        "AVERAGE",
+        10,
+    );
+    assert_fetch_eq(&o, &m, "multi-RRA (fetch at step resolution)");
+    // Also compare at the second RRA's resolution.
+    let (o, m) = differential_fetch(
+        "diff_multi30",
+        base,
+        10,
+        &["RRA:AVERAGE:0.5:1:10", "RRA:AVERAGE:0.5:3:5"],
+        &[
+            (base + 10, "10"),
+            (base + 20, "20"),
+            (base + 30, "30"),
+            (base + 40, "40"),
+        ],
+        "AVERAGE",
+        30,
+    );
+    assert_fetch_eq(&o, &m, "multi-RRA (fetch at 30s resolution)");
 }

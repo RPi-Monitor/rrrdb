@@ -1,0 +1,923 @@
+//! P50 — systematic differential tests against the `rrdtool` oracle
+//! (RRDtool 1.11.0, Debian package, compiled 2026-08-08).
+//!
+//! For each scenario, the same create + update sequence is applied to the
+//! oracle (`rrdtool` CLI) and to the crate (`rrrdb::create` / `rrrdb::update`),
+//! then the observable results are compared:
+//! - `rrdtool info` on both files, normalized (strip `filename` and the
+//!   non-deterministic `cur_row` — accepted difference ADR-014), with
+//!   locale-independent decimal dots;
+//! - `rrdtool fetch` on both files at each RRA's resolution, parsed into
+//!   (timestamp, values) rows and compared with NaN equality + epsilon;
+//! - rejection parity for invalid inputs.
+//!
+//! Mandatory cases (PLAN.md P50): creation of each supported profile,
+//! first updates, multiple DS, unknown values, heartbeat/min/max and time
+//! boundaries, multiple RRAs and ring rotation, invalid inputs and
+//! existing file.
+//!
+//! Accepted differences (documented in `docs/differential-tests.md`):
+//! - `cur_row` is random in the oracle at create time, 0 in the crate
+//!   (ADR-014);
+//! - `rrdtool create` on an existing file silently overwrites it, while the
+//!   crate returns `Error::FileExists` unless `overwrite` is set (ADR-005);
+//! - `Timestamp::Now` uses whole seconds (usec = 0).
+
+use std::path::Path;
+use std::process::Command;
+
+use crate::common::TempDir;
+use rrrdb::{
+    update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error,
+    Timestamp, UpdateValue,
+};
+
+/// Base timestamp for all scenarios: a multiple of 10 (aligned on step 10).
+const BASE: i64 = 1_699_999_980;
+
+/// The five RRA families of the RPi-Monitor profiles (INVENTAIRE_P00.md §3):
+/// (pdp_per_cdp, rows), all AVERAGE with xff = 0.5.
+const RPI_MONITOR_RRAS: [(u64, u64); 5] =
+    [(1, 8640), (6, 2880), (60, 2016), (180, 1488), (360, 8784)];
+
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(&format!("p50_{tag}"))
+}
+
+// --- rrdtool helpers ---
+
+/// Runs `rrdtool`, returns stdout; panics on failure.
+fn rrdtool(args: &[&str]) -> String {
+    let out = Command::new("rrdtool")
+        .args(args)
+        .output()
+        .expect("failed to run rrdtool");
+    assert!(
+        out.status.success(),
+        "rrdtool {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Runs `rrdtool`, returns (success, stderr) without panicking.
+fn rrdtool_status(args: &[&str]) -> (bool, String) {
+    let out = Command::new("rrdtool")
+        .args(args)
+        .output()
+        .expect("failed to run rrdtool");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Replaces decimal commas (FR locale) with dots, digit-to-digit only.
+fn normalize_locale(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b','
+            && i > 0
+            && i + 1 < bytes.len()
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            out.push('.');
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// Normalizes `rrdtool info` output for comparison: strips the `filename`
+/// line and every `rra[N].cur_row` line (random in the oracle, ADR-014),
+/// and normalizes the decimal separator.
+fn normalize_info(s: &str) -> String {
+    let mut out = String::new();
+    for line in s.lines() {
+        let t = line.trim_end();
+        if t.starts_with("filename =") {
+            continue;
+        }
+        if t.contains(".cur_row =") {
+            continue;
+        }
+        out.push_str(&normalize_locale(t));
+        out.push('\n');
+    }
+    out
+}
+
+/// Parses `rrdtool fetch` output into (timestamp, values[]) rows.
+/// Handles one or more DS columns; NaN parses as NaN.
+fn parse_fetch(s: &str) -> Vec<(i64, Vec<f64>)> {
+    let s = normalize_locale(s);
+    let mut out = Vec::new();
+    for line in s.lines() {
+        let line = line.trim();
+        if line.is_empty() || !line.contains(':') {
+            continue;
+        }
+        let Some((ts, vals)) = line.split_once(':') else {
+            continue;
+        };
+        let Ok(ts) = ts.trim().parse::<i64>() else {
+            continue;
+        };
+        let mut row = Vec::new();
+        for tok in vals.split_whitespace() {
+            let v = if tok.contains("NaN") || tok.contains("nan") {
+                f64::NAN
+            } else {
+                tok.parse::<f64>().unwrap_or(f64::NAN)
+            };
+            row.push(v);
+        }
+        out.push((ts, row));
+    }
+    out
+}
+
+fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
+    if a.is_nan() && b.is_nan() {
+        return;
+    }
+    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
+}
+
+// --- spec builders ---
+
+fn ds_spec(
+    name: &str,
+    ds_type: DsType,
+    heartbeat: u64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> DataSourceSpec {
+    DataSourceSpec {
+        name: name.into(),
+        ds_type,
+        heartbeat,
+        min,
+        max,
+    }
+}
+
+fn gauge(name: &str, heartbeat: u64) -> DataSourceSpec {
+    ds_spec(name, DsType::Gauge, heartbeat, None, None)
+}
+
+fn spec(
+    path: &Path,
+    start: i64,
+    step: u64,
+    data_sources: Vec<DataSourceSpec>,
+    rras: Vec<(ConsolidationFunction, f64, u64, u64)>,
+) -> CreateSpec {
+    CreateSpec {
+        path: path.to_path_buf(),
+        start: Timestamp::At(start),
+        step,
+        data_sources,
+        archives: rras
+            .into_iter()
+            .map(|(cf, xff, pdp_per_cdp, rows)| ArchiveSpec {
+                cf,
+                xff,
+                pdp_per_cdp,
+                rows,
+            })
+            .collect(),
+        overwrite: false,
+    }
+}
+
+/// Builds the rrdtool CLI DS definition string, e.g. `DS:v:GAUGE:600:U:U`.
+fn oracle_ds(ds: &DataSourceSpec) -> String {
+    let ty = match ds.ds_type {
+        DsType::Gauge => "GAUGE",
+        DsType::Derive => "DERIVE",
+    };
+    let min = ds.min.map(|v| v.to_string()).unwrap_or_else(|| "U".into());
+    let max = ds.max.map(|v| v.to_string()).unwrap_or_else(|| "U".into());
+    format!("DS:{}:{}:{}:{}:{}", ds.name, ty, ds.heartbeat, min, max)
+}
+
+/// Builds the rrdtool CLI RRA definition string, e.g. `RRA:AVERAGE:0.5:1:10`.
+fn oracle_rra(cf: ConsolidationFunction, xff: f64, pdp_cnt: u64, rows: u64) -> String {
+    let cf_s = match cf {
+        ConsolidationFunction::Average => "AVERAGE",
+        ConsolidationFunction::Maximum => "MAX",
+        ConsolidationFunction::Minimum => "MIN",
+        ConsolidationFunction::Last => "LAST",
+    };
+    format!("RRA:{cf_s}:{xff}:{pdp_cnt}:{rows}")
+}
+
+/// Creates the same file with the oracle and with the crate.
+fn create_both(
+    dir: &TempDir,
+    tag: &str,
+    start: i64,
+    step: u64,
+    data_sources: &[DataSourceSpec],
+    rras: &[(ConsolidationFunction, f64, u64, u64)],
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let oracle = dir.path().join(format!("{tag}_oracle.rrd"));
+    let ours = dir.path().join(format!("{tag}_ours.rrd"));
+    let mut args: Vec<String> = vec![
+        "create".into(),
+        oracle.to_str().unwrap().into(),
+        "--step".into(),
+        step.to_string(),
+        "--start".into(),
+        start.to_string(),
+    ];
+    for ds in data_sources {
+        args.push(oracle_ds(ds));
+    }
+    for (cf, xff, pdp_cnt, rows) in rras {
+        args.push(oracle_rra(*cf, *xff, *pdp_cnt, *rows));
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    rrdtool(&arg_refs);
+    rrrdb::create(&spec(
+        &ours,
+        start,
+        step,
+        data_sources.to_vec(),
+        rras.to_vec(),
+    ))
+    .unwrap();
+    (oracle, ours)
+}
+
+/// Applies the same updates to both files. `updates` are (timestamp, values)
+/// where values are strings ("U" or a number), one per DS.
+fn apply_updates(oracle: &Path, ours: &Path, updates: &[(i64, Vec<String>)]) {
+    for (ts, vals) in updates {
+        let upd = format!("{}:{}", ts, vals.join(":"));
+        rrdtool(&["update", oracle.to_str().unwrap(), &upd]);
+        let uvs: Vec<UpdateValue> = vals
+            .iter()
+            .map(|v| {
+                if v == "U" {
+                    UpdateValue::Unknown
+                } else {
+                    UpdateValue::Value(v.parse().unwrap())
+                }
+            })
+            .collect();
+        update(ours, Timestamp::At(*ts), &uvs).unwrap();
+    }
+}
+
+/// Compares normalized `rrdtool info` of both files.
+fn assert_info_eq(oracle: &Path, ours: &Path, ctx: &str) {
+    let oi = normalize_info(&rrdtool(&["info", oracle.to_str().unwrap()]));
+    let mi = normalize_info(&rrdtool(&["info", ours.to_str().unwrap()]));
+    assert_eq!(
+        oi, mi,
+        "info mismatch ({ctx}):\n--- oracle ---\n{oi}\n--- ours ---\n{mi}"
+    );
+}
+
+/// Compares `rrdtool fetch` of both files at the given resolution and CF.
+fn assert_fetch_eq(
+    oracle: &Path,
+    ours: &Path,
+    cf: &str,
+    start: i64,
+    end: i64,
+    resolution: u64,
+    ctx: &str,
+) {
+    let args = |p: &Path| {
+        rrdtool(&[
+            "fetch",
+            p.to_str().unwrap(),
+            cf,
+            "--start",
+            &start.to_string(),
+            "--end",
+            &end.to_string(),
+            "--resolution",
+            &resolution.to_string(),
+        ])
+    };
+    let orows = parse_fetch(&args(oracle));
+    let mrows = parse_fetch(&args(ours));
+    assert_eq!(
+        orows.len(),
+        mrows.len(),
+        "{ctx}: row count mismatch\noracle: {orows:?}\nours: {mrows:?}"
+    );
+    for ((ots, ovs), (mts, mvs)) in orows.iter().zip(mrows.iter()) {
+        assert_eq!(ots, mts, "{ctx}: timestamp mismatch");
+        assert_eq!(
+            ovs.len(),
+            mvs.len(),
+            "{ctx}: column count mismatch at ts={ots}"
+        );
+        for (k, (ov, mv)) in ovs.iter().zip(mvs.iter()).enumerate() {
+            assert_approx_eq(*ov, *mv, &format!("{ctx} ts={ots} col={k}"));
+        }
+    }
+}
+
+// ============================================================================
+// 1. Creation of each supported profile
+// ============================================================================
+
+#[test]
+fn create_each_rra_family_matches_oracle_info() {
+    for (i, &(pdp_cnt, rows)) in RPI_MONITOR_RRAS.iter().enumerate() {
+        let dir = temp_dir(&format!("create_family_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "f",
+            BASE,
+            10,
+            &[gauge("value", 600)],
+            &[(ConsolidationFunction::Average, 0.5, pdp_cnt, rows)],
+        );
+        assert_info_eq(
+            &oracle,
+            &ours,
+            &format!("family pdp_cnt={pdp_cnt} rows={rows}"),
+        );
+    }
+}
+
+#[test]
+fn create_full_rpi_monitor_profile_matches_oracle_info() {
+    let dir = temp_dir("create_full");
+    let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = RPI_MONITOR_RRAS
+        .iter()
+        .map(|&(p, r)| (ConsolidationFunction::Average, 0.5, p, r))
+        .collect();
+    let (oracle, ours) = create_both(&dir, "full", BASE, 10, &[gauge("value", 600)], &rras);
+    assert_info_eq(&oracle, &ours, "full RPi-Monitor profile");
+}
+
+#[test]
+fn create_derive_with_min_matches_oracle_info() {
+    // DERIVE with min=0 (network-style profile, INVENTAIRE_P00.md §3).
+    let dir = temp_dir("create_derive");
+    let ds = ds_spec("rx", DsType::Derive, 600, Some(0.0), None);
+    let (oracle, ours) = create_both(
+        &dir,
+        "d",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 8640)],
+    );
+    assert_info_eq(&oracle, &ours, "DERIVE min=0");
+}
+
+// ============================================================================
+// 2. First updates
+// ============================================================================
+
+#[test]
+fn first_updates_match_oracle() {
+    let dir = temp_dir("first_updates");
+    let (oracle, ours) = create_both(
+        &dir,
+        "fu",
+        BASE,
+        10,
+        &[gauge("v", 600)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["42".into()]),
+            (BASE + 20, vec!["84".into()]),
+            (BASE + 25, vec!["21".into()]), // non-aligned
+            (BASE + 40, vec!["7".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "first updates info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 50,
+        10,
+        "first updates fetch",
+    );
+}
+
+#[test]
+fn first_update_derive_matches_oracle() {
+    let dir = temp_dir("first_derive");
+    let (oracle, ours) = create_both(
+        &dir,
+        "fd",
+        BASE,
+        10,
+        &[ds_spec("c", DsType::Derive, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]), // NaN: no previous
+            (BASE + 20, vec!["250".into()]), // rate 15
+            (BASE + 33, vec!["400".into()]), // non-aligned
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "derive first updates info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "derive fetch",
+    );
+}
+
+// ============================================================================
+// 3. Multiple data sources
+// ============================================================================
+
+#[test]
+fn multi_ds_matches_oracle() {
+    let dir = temp_dir("multi_ds");
+    let dss = vec![
+        gauge("v", 600),
+        ds_spec("c", DsType::Derive, 600, Some(0.0), None),
+    ];
+    let (oracle, ours) = create_both(
+        &dir,
+        "md",
+        BASE,
+        10,
+        &dss,
+        &[
+            (ConsolidationFunction::Average, 0.5, 1, 50),
+            (ConsolidationFunction::Maximum, 0.5, 3, 20),
+        ],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10".into(), "1000".into()]),
+            (BASE + 20, vec!["20".into(), "1150".into()]),
+            (BASE + 30, vec!["30".into(), "U".into()]),
+            (BASE + 45, vec!["40".into(), "1400".into()]),
+            (BASE + 60, vec!["U".into(), "1600".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "multi-DS info");
+    // Fetch at step resolution (RRA 0) and at 30 s (RRA 1).
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 70,
+        10,
+        "multi-DS fetch 10s",
+    );
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "MAX",
+        BASE,
+        BASE + 70,
+        30,
+        "multi-DS fetch 30s",
+    );
+}
+
+// ============================================================================
+// 4. Unknown values
+// ============================================================================
+
+#[test]
+fn unknown_values_match_oracle() {
+    let dir = temp_dir("unknown");
+    let (oracle, ours) = create_both(
+        &dir,
+        "u",
+        BASE,
+        10,
+        &[gauge("v", 600)],
+        &[(ConsolidationFunction::Average, 0.5, 2, 20)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["42".into()]),
+            (BASE + 20, vec!["U".into()]),
+            (BASE + 30, vec!["84".into()]),
+            (BASE + 40, vec!["U".into()]),
+            (BASE + 50, vec!["U".into()]),
+            (BASE + 60, vec!["21".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "unknown info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 70,
+        20,
+        "unknown fetch",
+    );
+}
+
+// ============================================================================
+// 5. Heartbeat, min/max, time boundaries
+// ============================================================================
+
+#[test]
+fn heartbeat_min_max_and_boundaries_match_oracle() {
+    let dir = temp_dir("hb_mm");
+    let ds = ds_spec("v", DsType::Gauge, 30, Some(10.0), Some(100.0));
+    let (oracle, ours) = create_both(
+        &dir,
+        "hb",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["42".into()]),  // known
+            (BASE + 20, vec!["200".into()]), // > max → NaN
+            (BASE + 30, vec!["5".into()]),   // < min → NaN
+            (BASE + 40, vec!["10".into()]),  // == min → known
+            (BASE + 50, vec!["100".into()]), // == max → known
+            (BASE + 90, vec!["50".into()]),  // elapsed 40 > heartbeat 30 → NaN
+            (BASE + 100, vec!["60".into()]), // elapsed 10 ≤ 30 → known
+            (BASE + 109, vec!["70".into()]), // non-aligned, 9 s
+            (BASE + 110, vec!["80".into()]), // exactly on boundary
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "heartbeat/min/max info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 120,
+        10,
+        "heartbeat/min/max fetch",
+    );
+}
+
+#[test]
+fn non_aligned_base_matches_oracle() {
+    // base NOT a multiple of step: exercises the JKammler split of the
+    // leftmost open PDP (rrdtool 1.11.0 process_arg).
+    let base = 1_699_999_985i64;
+    let dir = temp_dir("nonaligned");
+    let (oracle, ours) = create_both(
+        &dir,
+        "na",
+        base,
+        10,
+        &[gauge("v", 600)],
+        &[
+            (ConsolidationFunction::Average, 0.5, 1, 30),
+            (ConsolidationFunction::Average, 0.5, 3, 10),
+        ],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (base + 7, vec!["10".into()]),
+            (base + 23, vec!["20".into()]),
+            (base + 25, vec!["30".into()]),
+            (base + 61, vec!["40".into()]),
+            (base + 100, vec!["50".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "non-aligned info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        base,
+        base + 110,
+        10,
+        "non-aligned fetch 10s",
+    );
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        base,
+        base + 110,
+        30,
+        "non-aligned fetch 30s",
+    );
+}
+
+// ============================================================================
+// 6. Multiple RRAs and ring rotation
+// ============================================================================
+
+#[test]
+fn multi_rra_ring_rotation_and_time_jump_match_oracle() {
+    let dir = temp_dir("rotation");
+    // Small rings to force wrap-around quickly; several pdp_cnt values.
+    let rras = vec![
+        (ConsolidationFunction::Average, 0.5, 1u64, 5u64),
+        (ConsolidationFunction::Average, 0.5, 3, 4),
+        (ConsolidationFunction::Maximum, 0.5, 6, 3),
+    ];
+    let (oracle, ours) = create_both(&dir, "rot", BASE, 10, &[gauge("v", 600)], &rras);
+    // 12 updates at step boundaries (wraps all rings), then a time jump.
+    let mut updates: Vec<(i64, Vec<String>)> = (1..=12i64)
+        .map(|i| (BASE + 10 * i, vec![(i * 10).to_string()]))
+        .collect();
+    updates.push((BASE + 200, vec!["999".into()])); // jump of 8 steps
+    updates.push((BASE + 210, vec!["U".into()]));
+    apply_updates(&oracle, &ours, &updates);
+    assert_info_eq(&oracle, &ours, "rotation info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 220,
+        10,
+        "rotation fetch 10s",
+    );
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 220,
+        30,
+        "rotation fetch 30s",
+    );
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "MAX",
+        BASE,
+        BASE + 220,
+        60,
+        "rotation fetch 60s",
+    );
+}
+
+#[test]
+fn full_profile_updates_match_oracle() {
+    let dir = temp_dir("full_updates");
+    let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = RPI_MONITOR_RRAS
+        .iter()
+        .map(|&(p, r)| (ConsolidationFunction::Average, 0.5, p, r))
+        .collect();
+    let (oracle, ours) = create_both(&dir, "full", BASE, 10, &[gauge("value", 600)], &rras);
+    // A realistic sequence: regular 10 s updates with varying values,
+    // including a gap and an unknown.
+    let mut updates: Vec<(i64, Vec<String>)> = Vec::new();
+    for i in 1..=30i64 {
+        let v = if i % 7 == 0 {
+            "U".to_string()
+        } else {
+            (i * 3).to_string()
+        };
+        updates.push((BASE + 10 * i, vec![v]));
+    }
+    updates.push((BASE + 500, vec!["123".into()])); // time jump
+    apply_updates(&oracle, &ours, &updates);
+    assert_info_eq(&oracle, &ours, "full profile updates info");
+    // Fetch each RRA family at its own resolution.
+    for &(pdp_cnt, _) in &RPI_MONITOR_RRAS {
+        assert_fetch_eq(
+            &oracle,
+            &ours,
+            "AVERAGE",
+            BASE,
+            BASE + 520,
+            10 * pdp_cnt,
+            &format!("full profile fetch res={}", 10 * pdp_cnt),
+        );
+    }
+}
+
+// ============================================================================
+// 7. Invalid inputs and existing file: rejection parity
+// ============================================================================
+
+#[test]
+fn invalid_updates_rejected_by_both() {
+    let dir = temp_dir("invalid_updates");
+    let (oracle, ours) = create_both(
+        &dir,
+        "inv",
+        BASE,
+        10,
+        &[gauge("v", 600)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 10)],
+    );
+    apply_updates(&oracle, &ours, &[(BASE + 10, vec!["42".into()])]);
+
+    // Update at or before last_up → both reject.
+    let (o_ok, o_err) = rrdtool_status(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:1", BASE + 10),
+    ]);
+    assert!(!o_ok, "oracle must reject ts == last_up: {o_err}");
+    let err = update(&ours, Timestamp::At(BASE + 10), &[UpdateValue::Value(1.0)]).unwrap_err();
+    assert!(matches!(err, Error::InvalidTimestamp(_)), "got {err:?}");
+    let (o_ok, _) = rrdtool_status(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:1", BASE + 5),
+    ]);
+    assert!(!o_ok, "oracle must reject ts < last_up");
+    let err = update(&ours, Timestamp::At(BASE + 5), &[UpdateValue::Value(1.0)]).unwrap_err();
+    assert!(matches!(err, Error::InvalidTimestamp(_)), "got {err:?}");
+
+    // Wrong value count → both reject ("found extra data" / InvalidSpec).
+    let (o_ok, o_err) = rrdtool_status(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:1:2", BASE + 20),
+    ]);
+    assert!(!o_ok, "oracle must reject extra values: {o_err}");
+    assert!(o_err.contains("extra data"), "oracle error: {o_err}");
+    let err = update(
+        &ours,
+        Timestamp::At(BASE + 20),
+        &[UpdateValue::Value(1.0), UpdateValue::Value(2.0)],
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+
+    // Non-numeric value → the oracle rejects the string "abc".
+    let (o_ok, _) = rrdtool_status(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:abc", BASE + 20),
+    ]);
+    assert!(!o_ok, "oracle must reject non-numeric value");
+    // The literal "NaN" is accepted by the oracle and yields an unknown PDP;
+    // our `UpdateValue::Value(NaN)` must behave identically.
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:NaN", BASE + 20),
+    ]);
+    update(
+        &ours,
+        Timestamp::At(BASE + 20),
+        &[UpdateValue::Value(f64::NAN)],
+    )
+    .unwrap();
+    assert_info_eq(&oracle, &ours, "NaN update info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 30,
+        10,
+        "NaN update fetch",
+    );
+}
+
+#[test]
+fn invalid_create_rejected_by_both() {
+    let dir = temp_dir("invalid_create");
+    let cases: Vec<Vec<String>> = vec![
+        vec![
+            "DS:bad name:GAUGE:600:U:U".into(),
+            "RRA:AVERAGE:0.5:1:10".into(),
+        ], // space in DS name
+        vec!["DS:v:GAUGE:0:U:U".into(), "RRA:AVERAGE:0.5:1:10".into()], // heartbeat 0
+        vec!["DS:v:GAUGE:600:U:U".into(), "RRA:AVERAGE:1:1:10".into()], // xff >= 1
+        vec!["DS:v:GAUGE:600:U:U".into(), "RRA:AVERAGE:0.5:1:0".into()], // rows 0
+        vec![
+            "DS:v:GAUGE:600:U:U".into(),
+            "DS:v:GAUGE:600:U:U".into(),
+            "RRA:AVERAGE:0.5:1:10".into(),
+        ], // duplicate DS
+    ];
+    for (i, case) in cases.iter().enumerate() {
+        let opath = dir.path().join(format!("c{i}.rrd"));
+        let mut oargs: Vec<String> = vec![
+            "create".into(),
+            opath.to_str().unwrap().into(),
+            "--step".into(),
+            "10".into(),
+            "--start".into(),
+            BASE.to_string(),
+        ];
+        oargs.extend(case.iter().cloned());
+        let oarg_refs: Vec<&str> = oargs.iter().map(|s| s.as_str()).collect();
+        let (o_ok, _) = rrdtool_status(&oarg_refs);
+        assert!(!o_ok, "oracle must reject case {i}: {case:?}");
+        let mpath = dir.path().join(format!("m{i}.rrd"));
+        let mut spec = spec(
+            &mpath,
+            BASE,
+            10,
+            vec![gauge("v", 600)],
+            vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
+        );
+        // Emulate the invalid case through the closest crate API misuse.
+        match i {
+            0 => spec.data_sources[0].name = "bad name".into(),
+            1 => spec.data_sources[0].heartbeat = 0,
+            2 => spec.archives[0].xff = 1.0,
+            3 => spec.archives[0].rows = 0,
+            _ => spec.data_sources.push(gauge("v", 600)),
+        }
+        let err = rrrdb::create(&spec).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(_) | Error::DuplicateDataSource(_)),
+            "crate must reject case {i}: got {err:?}"
+        );
+    }
+    // step 0 is rejected by both (oracle: --step 0).
+    let (o_ok, _) = rrdtool_status(&[
+        "create",
+        dir.path().join("s0.rrd").to_str().unwrap(),
+        "--step",
+        "0",
+        "--start",
+        &BASE.to_string(),
+        "DS:v:GAUGE:600:U:U",
+        "RRA:AVERAGE:0.5:1:10",
+    ]);
+    assert!(!o_ok, "oracle must reject --step 0");
+    let err = rrrdb::create(&spec(
+        &dir.path().join("s0m.rrd"),
+        BASE,
+        0,
+        vec![gauge("v", 600)],
+        vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
+    ))
+    .unwrap_err();
+    assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+}
+
+#[test]
+fn create_on_existing_file_parity() {
+    // Accepted difference (ADR-005): the oracle silently overwrites an
+    // existing file; the crate returns FileExists unless overwrite=true.
+    let dir = temp_dir("existing");
+    let opath = dir.path().join("o.rrd");
+    let mpath = dir.path().join("m.rrd");
+    let rras = vec![(ConsolidationFunction::Average, 0.5, 1u64, 10u64)];
+    rrdtool(&[
+        "create",
+        opath.to_str().unwrap(),
+        "--step",
+        "10",
+        "--start",
+        &BASE.to_string(),
+        "DS:v:GAUGE:600:U:U",
+        "RRA:AVERAGE:0.5:1:10",
+    ]);
+    rrrdb::create(&spec(&mpath, BASE, 10, vec![gauge("v", 600)], rras.clone())).unwrap();
+    // Oracle: second create succeeds (overwrites).
+    let (o_ok, _) = rrdtool_status(&[
+        "create",
+        opath.to_str().unwrap(),
+        "--step",
+        "10",
+        "--start",
+        &BASE.to_string(),
+        "DS:v:GAUGE:600:U:U",
+        "RRA:AVERAGE:0.5:1:10",
+    ]);
+    assert!(o_ok, "oracle create on existing file succeeds (overwrites)");
+    // Crate: FileExists without overwrite.
+    let err =
+        rrrdb::create(&spec(&mpath, BASE, 10, vec![gauge("v", 600)], rras.clone())).unwrap_err();
+    assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
+    // With overwrite=true the crate succeeds, like the oracle.
+    let mut s = spec(&mpath, BASE, 10, vec![gauge("v", 600)], rras);
+    s.overwrite = true;
+    rrrdb::create(&s).unwrap();
+    assert_info_eq(&opath, &mpath, "create on existing file (overwrite)");
+}

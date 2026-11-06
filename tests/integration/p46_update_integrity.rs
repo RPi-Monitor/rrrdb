@@ -213,7 +213,9 @@ fn update_in_readonly_directory_fails_cleanly_then_recovers() {
     update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(7.0)]).unwrap();
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 20);
-    assert_eq!(st.pdp_preps[0].scratch[1], 7.0);
+    // post_int = (base+20) % 10 = 0 → PDP_val = 0; last_ds carries the value.
+    assert_eq!(st.pdp_preps[0].last_ds, "7");
+    assert_eq!(st.pdp_preps[0].scratch[1], 0.0);
     assert_eq!(st.rra_ptrs, vec![2]);
     assert!(temp_leaks(dir.path()).is_empty());
 }
@@ -266,7 +268,9 @@ fn update_with_overlong_temp_name_fails_cleanly() {
     update(&short, Timestamp::At(base + 20), &[UpdateValue::Value(7.0)]).unwrap();
     let st = RrdState::open(&short).unwrap();
     assert_eq!(st.last_up, base + 20);
-    assert_eq!(st.pdp_preps[0].scratch[1], 7.0);
+    // post_int = (base+20) % 10 = 0 → PDP_val = 0; last_ds carries the value.
+    assert_eq!(st.pdp_preps[0].last_ds, "7");
+    assert_eq!(st.pdp_preps[0].scratch[1], 0.0);
     assert_eq!(st.rra_ptrs, vec![2]);
 }
 

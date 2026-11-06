@@ -14,4 +14,6 @@ mod p43_unknown;
 mod p44_rra_update;
 mod p45_update_e2e;
 mod p46_update_integrity;
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+mod p50_differential;
 mod smoke;

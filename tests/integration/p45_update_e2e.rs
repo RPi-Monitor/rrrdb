@@ -137,7 +137,8 @@ fn e2e_single_update_pdp_cnt_1() {
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 10);
     assert_eq!(st.pdp_preps[0].last_ds, "42");
-    assert_eq!(st.pdp_preps[0].scratch[1], 42.0);
+    // post_int = (base+10) % 10 = 0 → PDP_val = rate * 0 = 0.
+    assert_eq!(st.pdp_preps[0].scratch[1], 0.0);
     assert_eq!(st.rra_ptrs, vec![1]);
 
     // The ring row 1 must hold 42.0 (cur_row advances before write)
@@ -247,7 +248,8 @@ fn e2e_ring_wraparound() {
 fn e2e_pdp_cnt_3_accumulates_across_updates() {
     let dir = temp_dir("pdp3");
     let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
+    // base is a multiple of 30 → proc_pdp_cnt % 3 == 0 → CDP windows align.
+    let base = 1_699_999_980i64;
     rrrdb::create(&spec(
         &path,
         base,
@@ -306,8 +308,8 @@ fn e2e_multi_ds_multi_rra() {
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 20);
     assert_eq!(st.rra_ptrs, vec![2, 1]);
-    // cdp_preps: DS-major, so idx = ds_idx * rra_cnt + rra_idx
-    // RRA1 (MAX, pdp_cnt=2): after 2 steps, 1 CDP per DS at row 0
+    // cdp_preps are RRA-major: idx = rra_idx * ds_cnt + ds_idx.
+    // RRA1 (MAX, pdp_cnt=2): after 2 steps, 1 CDP per DS at row 1.
     let bytes = std::fs::read(&path).unwrap();
     // RRA0 data base = data_off, RRA1 data base = data_off + 10 * 2 * 8
     let rra1_base = st.layout.data_off + 10 * 2 * 8;
