@@ -212,39 +212,58 @@ Ouvrir les fichiers produits par le crate avec la version cible de `javascriptrr
 
 **Acceptation :** le lecteur cible lit les fichiers du périmètre retenu sans aucun changement, ou tout changement requis est soumis à une décision séparée.
 
-## Jalon 6 — durcissement
+## Jalon 6 — audit
 
-### P60 — Tests de propriétés et génératifs
+### P60 — Audit du code
+
+Faire un audit du code à la recherche d'erreur d'architecture logicielle. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
+
+### P61 — Audit des tests unitaires
+
+Faire un audit des tests et vérifier qu'ils sont significatifs et non redondant.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
+
+### P62 — Audit des tests de mutation
+
+Faire un audit des tests et qu'il ne reste pas de mutant tuables. Vérifier que les mutants équivalant le sont bien.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
+
+### P63 — Audit des ADR
+
+Faire un audit des ADR et valider que chacun est justifié et non redandant.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
+
+
+## Jalon 7 — durcissement
+
+### P70 — Tests de propriétés et génératifs
 
 Ajouter des tests basés sur des propriétés : encodage/décodage cohérent, pointeurs toujours dans les bornes, nombre de lignes conservé, dates ordonnées après une mise à jour valide et invariants de structure. Les propriétés doivent rester spécifiques au modèle RRD, et pas simplement tester que le code ne panique pas.
 
-### P61 — Fuzzing des entrées et fichiers
+### P71 — Fuzzing des entrées et fichiers
 
 Fuzzer les structures de fichiers et les chemins d'erreur avec des limites de temps/mémoire. Stocker les cas minimaux qui trouvent un bug comme tests de régression.
 
-### P62 — Vérification de la portabilité et des ressources
+### P72 — Vérification de la portabilité et des ressources
 
 Tester sur Linux x86_64 et l'architecture ARM64/ARMv7 réellement visée, les permissions, les chemins, les tailles importantes et les accès concurrents selon les garanties retenues.
 
-### P63 — Performance minimale
+### P73 — Performance minimale
 
 Mesurer la création et la mise à jour dans un scénario représentatif. Ne faire aucune optimisation avant d'avoir des mesures reproductibles et des tests qui protègent la sémantique.
 
-## Jalon 7 — livraison du crate
+## Jalon 8 — livraison du crate
 
-### P70 — Finaliser documentation et API
+### P80 — Finaliser documentation et API
 
 Documenter l'API publique, les erreurs, les versions de format supportées, les types DS/RRA inclus, les limites, des exemples Rust et la procédure de reproduction des tests. Ajouter des exemples qui ne dépendent pas d'un environnement spécial.
 
-### P71 — CI et règles de protection
+### P81 — CI et règles de protection
 
 La CI doit exécuter au minimum : formatage, lint, tests normaux, tests différentiels disponibles, couverture, campagne de mutants, et tests ciblés sur les plateformes prises en charge. Les seuils ne doivent pas pouvoir être abaissés silencieusement.
 
-### P72 — Revue finale avec humain
+### P82 — Revue finale avec humain
 
 Présenter : résumé du comportement supporté, rapport de compatibilité (`rrdtool` oracle + `javascriptrrd`), rapports de couverture et mutations, limites connues, changements d'API, risques restants et procédure de retour arrière.
 
-### P80 — Build et paquet reproductibles
+### P90 — Build et paquet reproductibles
 
 Construire le crate pour chaque architecture cible de façon reproductible (`Cargo.lock`, `rust-toolchain.toml`) et documenter la procédure de lecture des fichiers produits par `javascriptrrd`.
 
