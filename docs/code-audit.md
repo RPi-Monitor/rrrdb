@@ -222,6 +222,25 @@ stands today (post-P51).
 No ADR was found unjustified or obsolete-without-successor. The only actionable ADR-level
 follow-up is extending ADR-018's fsync to the `create` path (F1/F9).
 
+Mechanical cross-checks on the register itself: ADR-001..ADR-021 are all present in
+`prompt-context/decisions.md`, and every `ADR-xxx` referenced in `src/`, `docs/` or
+`prompt-context/` resolves to an existing entry — no orphan ADR, no dangling reference.
+ADR-009 is correctly marked « Remplacé par ADR-013 » (the nightly-branch rule survives
+inside ADR-013), and ADR-011 is retired as planned and verified: `grep -rn
+'allow(dead_code)' src/` → no matches. The six mutant-equivalence ADRs
+(ADR-010/012/016/017/019/021) each record a distinct proof tied to its campaign — they are
+complementary, not redundant.
+
+Two informational observations, no action required:
+
+- **O1:** four comments in `src/` (`src/api.rs:574`, `src/api.rs:600`, `src/format.rs:958`,
+  `src/format.rs:1246`) still cite ADR-009 for 32-bit coverage; ADR-009 is superseded, the
+  live reference is ADR-013. Cosmetic (code comments only); fix opportunistically if those
+  lines are touched.
+- **O2:** the six per-campaign equivalent-mutant ADRs could eventually be consolidated into a
+  single "equivalent mutants register"; they are kept separate today because each entry is
+  tied to a specific campaign report.
+
 ## Verification performed for this audit
 
 - Full read of `src/{lib,api,error,format,reader,time_seq,pdp,rra,unknown,update}.rs`,
@@ -234,3 +253,4 @@ follow-up is extending ADR-018's fsync to the `create` path (F1/F9).
 - `git status` clean before and after the audit: no source file modified.
 - Post-audit gates re-run: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test` — all green (the audit changed no code, so this confirms no accidental edit).
+
