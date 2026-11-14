@@ -214,21 +214,17 @@ Ouvrir les fichiers produits par le crate avec la version cible de `javascriptrr
 
 ## Jalon 6 — audit
 
-### P60 — Audit du code
+### P60 — Audit du code et des ADR
 
-Faire un audit du code à la recherche d'erreur d'architecture logicielle. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
+Faire un audit du code à la recherche d'erreur d'architecture logicielle. Faire un audit des ADR et valider que chacun est justifié et non redandant.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant. 
 
-### P61 — Audit des tests unitaires
+### P61 — Audit des tests unitaires et tests d'intégration
 
 Faire un audit des tests et vérifier qu'ils sont significatifs et non redondant.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
 
 ### P62 — Audit des tests de mutation
 
 Faire un audit des tests et qu'il ne reste pas de mutant tuables. Vérifier que les mutants équivalant le sont bien.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
-
-### P63 — Audit des ADR
-
-Faire un audit des ADR et valider que chacun est justifié et non redandant.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
 
 
 ## Jalon 7 — durcissement
