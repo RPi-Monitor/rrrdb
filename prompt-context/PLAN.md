@@ -227,6 +227,10 @@ Faire un audit des tests et vérifier qu'ils sont significatifs et non redondant
 Faire un audit des tests et qu'il ne reste pas de mutant tuables. Vérifier que les mutants équivalant le sont bien.. Présenter un rapport détaillant ce qui est bien fait et, si nécessaire (pas obligatoire), présenter les améliorations possible en argumentant.
 
 
+### P63 — Résumé des actions à réaliser
+
+Créé un document de résumé des trouvailles et propose moi une stratégie de mise à jour. On peut décider de faire les fixes maintenant ou plus tard en fonction des priorité des fixes et les tâches suivantes.
+
 ## Jalon 7 — durcissement
 
 ### P70 — Tests de propriétés et génératifs
