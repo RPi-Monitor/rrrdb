@@ -231,6 +231,15 @@ Faire un audit des tests et qu'il ne reste pas de mutant tuables. Vérifier que 
 
 Créé un document de résumé des trouvailles et propose moi une stratégie de mise à jour. On peut décider de faire les fixes maintenant ou plus tard en fonction des priorité des fixes et les tâches suivantes.
 
+### P64 — Correction des points vue lors de l'audit
+
+Dans cette étape, on va traité chaque action issue de l'audit en utilisant notre méthodologie `COMMENCE`, `DEMARRE P64 - audit action X`, `COMMIT`, `VALIDÉ P64 - audit action X`. Dans les tableaux de @docs/audit-actions.md, tu rajouteras une 1ere colonne qui tracera l'avancement du developpement en mettant `Done` dans la case quand l'action est terminée.
+
+P64 sera terminé quand toutes les actions de l'audit seront terminée.
+
+Attention: Si, au cours du developpement une action parait inappropriée, préviens Xavier pour avoir son avis. Il ne sera peut-être pas nécessaire de la faire. Tu noteras que dans cette phrase on te demande de prendre du recul sur ce qui t'ai demandé de faire.
+
+
 ## Jalon 7 — durcissement
 
 ### P70 — Tests de propriétés et génératifs
