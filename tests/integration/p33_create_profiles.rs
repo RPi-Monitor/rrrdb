@@ -238,7 +238,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_dump() {
     );
 }
 
-/// The file size of the full profile must match the computed layout
+/// The file size of the full profile must equal the computed layout exactly
 /// (guards the data section size: sum(rows) * ds_cnt * 8 bytes).
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
@@ -248,22 +248,13 @@ fn create_rpi_monitor_profile_file_size_matches_layout() {
     rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
 
     let meta = std::fs::metadata(&path).unwrap();
-    let rows: Vec<u64> = RPI_MONITOR_RRAS.iter().map(|&(_, r)| r).collect();
-    // 1 DS, 5 RRAs: the layout must be computable and match the file size.
-    // compute_layout is crate-private, so verify via the public skeleton_len
-    // is not possible for multi-RRA; instead check the size is consistent
-    // with the sum of data rows plus a plausible header.
-    let data_bytes: u64 = rows.iter().sum::<u64>() * 8; // 1 DS
-    assert!(
-        meta.len() > data_bytes,
-        "file must be larger than the data section alone"
-    );
-    // The header for 1 DS + 5 RRA is bounded: 5 * RraDef + 5 * RraPtr +
-    // 5 * CdpPrep + 1 * DsDef + 1 * PdpPrep + stat_head + live_head + magic.
-    // A generous upper bound (1 MiB) still proves the data section dominates.
-    assert!(
-        meta.len() < data_bytes + 1_048_576,
-        "file size {meta:?} implausibly larger than data + header bound"
+    // 1 DS + 5 RRAs: the on-disk size must equal the layout computed from
+    // the file itself (header + sum(rows) * ds_cnt * 8 bytes of data).
+    let state = rrrdb::RrdState::open(&path).unwrap();
+    assert_eq!(
+        meta.len() as usize,
+        state.layout.total_len,
+        "file size must equal the layout total_len exactly"
     );
 }
 
