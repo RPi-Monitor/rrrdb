@@ -254,3 +254,90 @@ Two informational observations, no action required:
 - Post-audit gates re-run: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test` — all green (the audit changed no code, so this confirms no accidental edit).
 
+## Second pass — focused re-audit (defensive code & irregular frame timing)
+
+Scope: re-read of the create/update path (`src/time_seq.rs`, `src/pdp.rs`, `src/rra.rs`,
+`src/unknown.rs`, `src/update.rs`, `src/reader.rs`, `src/lib.rs`, `src/api.rs`,
+`src/format.rs`) with two targets: (1) defensive code for states that cannot occur,
+(2) correctness of `create`/`update` when update timestamps are **not cadenced** on the
+base step. Evidence beyond code reading: the P50 differential suite re-run
+(`cargo test --test integration p50_differential` → 14/14 ok) and one extra ad-hoc
+differential probe against the `rrdtool` 1.11.0 oracle (see F13). Still read-only on
+`src/` and `tests/`; only this report was extended.
+
+### F10 — Defensive guards for impossible states (low)
+
+Several sites guard conditions that are provably impossible in production. None is a
+bug and each is cheap, but they are dead defensive branches; the project rules (no dead
+paths, 100 % mutation discipline) prefer these expressed as documented invariants or
+`debug_assert!`:
+
+- `src/time_seq.rs:105-118` — the `pdp_step == 0` guard is commented "guaranteed by
+  RrdState validation (P40) … we guard anyway"; unreachable in production
+  (`RrdState::from_bytes` rejects `pdp_step == 0` at `src/reader.rs:134`), reachable only
+  from the unit test that calls `resolve_update_time` directly with `0`.
+- `src/time_seq.rs:66-81` — `Timestamp::Now` pre-epoch clock fallback `.unwrap_or(0)`
+  ("never happens in practice").
+- `src/lib.rs:173-179` — `create`'s `Timestamp::Now`: `map_or(0, …)` plus
+  `i64::try_from(d.as_secs()).unwrap_or(i64::MAX)` (overflow needs ~292 billion years).
+- `src/format.rs:784-786` — `FixedStr::new("U").unwrap_or_else(|_| …)`: the constant
+  `"U"` cannot fail to fit in `last_ds[30]`; this is the only `unwrap_or_else` in
+  production code.
+- `src/update.rs:183` — `interval <= 0.0` in the JKammler split: `interval` is
+  `resolved.elapsed as f64` with `elapsed > 0` enforced in `resolve_update_time`, and
+  `sec_open_pdp = pre_int % step ≤ pre_int ≤ elapsed`, so `interval` stays > 0 after the
+  split. Impossible.
+- `src/pdp.rs:180,211,215` and `src/rra.rs:71,173` — `.max(0.0)` clamps on `u_cnt` scratch
+  values: read from disk as unsigned longs (≥ 0) and only ever assigned non-negative
+  values (`post_int.floor()`, `saturating_add`, `0.0`), so the clamp never fires.
+- `src/pdp.rs:182` — `saturating_mul(elapsed_pdp_st, pdp_step)` cannot saturate for
+  `step ≤ i64::MAX` (`diff_pdp_st ≤ elapsed + step ≤ 2·i64::MAX < u64::MAX`).
+
+Not in this category: `src/reader.rs:147-148`
+`usize::try_from(..).unwrap_or(usize::MAX)` — on 32-bit targets that conversion can
+genuinely fail, so the fallback is reachable there.
+
+### F11 — Create boundary: non-positive `start` is accepted, and the docs say otherwise (low)
+
+`CreateSpec::validate` (`src/api.rs:272-277`) only checks `fits_time_t`, so on 64-bit
+`Timestamp::At(0)` and negative starts pass (a unit test asserts `last_up == 0` is
+written, `src/lib.rs:510`). But `docs/differential-tests.md` "Accepted differences"
+item 4 (line 78) claims "the oracle stores 0; the crate rejects a non-positive start" —
+stale on both clauses: ADR-014 item 6 documents (and we re-verified with
+`rrdtool create --start 0` → `last_update = 1796425200`, `--start -105` → silently
+replaced by now) that the oracle CLI uses *now* even with `--start 0`, and the crate
+writes `spec.start` as-is. For a negative `start`, `build_image` (`src/lib.rs:261`)
+computes `pdp_unkn_sec = (last_up as u64) % step` (unsigned wrap); the oracle CLI can
+never produce a negative `last_up`, so that path has no oracle-verified counterpart.
+Suggested: either reject `start <= 0` (matching the documented intent) or declare
+negative starts out of the verified perimeter — and fix the stale line in
+`docs/differential-tests.md` either way.
+
+### F12 — No upper sanity bound on `step` beyond the native width (informational)
+
+On 64-bit, `fits_ulong(step, 8)` accepts up to `u64::MAX`, and `resolve_update_time`
+casts `pdp_step as i64` (`src/time_seq.rs:121`), which wraps for `step > i64::MAX`. No
+panic occurs (`step == 0` is the only division hazard and is guarded), but results for
+such absurd steps are wrap-defined and have no oracle parity coverage. Bounding `step`
+to `i64::MAX as u64` (the oracle's update math uses `pdp_step` as a signed long) would
+close it.
+
+### F13 — Irregular (non-cadenced) frame timing: no divergence found
+
+Beyond code reading, two pieces of execution evidence:
+
+- P50 differential suite re-run green: `cargo test --test integration p50_differential`
+  → 14/14 ok (covers non-aligned base, sub-step updates, multi-step time jumps, ring
+  wrap-around, `U`, heartbeat and min/max boundaries).
+- Extra ad-hoc differential probe run for this pass: base `1_699_999_987` (not a
+  multiple of step 10), 2 DS (`GAUGE` + `DERIVE` with `min=0`), 4 RRAs (`AVERAGE`
+  pdp_cnt 1 and 3, `MAX` 6, `LAST` 2), irregular update sequence `+3, +9, +11(U), +26,
+  +27, +58, +100, +101(U), +250, +900` (the last one beyond the 600 s heartbeat).
+  Result: `rrdtool info` identical (after the documented filename/`cur_row`
+  normalization) and `rrdtool fetch` identical at resolutions 10/20/30/60 s — 0 diffs
+  over 101/101/34/17 rows.
+
+The JKammler proportional split of the leftmost open PDP, the `pre_int`/`post_int`
+decomposition, `simple_update` accumulation within a step, and the ring writes all
+behave oracle-identically when frames do not arrive on step boundaries.
+
