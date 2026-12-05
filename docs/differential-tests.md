@@ -75,8 +75,11 @@ here; each one is an explicit, documented decision (see
 3. **`Timestamp::Now` uses whole seconds** (`last_up_usec = 0`); the oracle
    CLI also truncates to seconds. Sub-second updates are not part of the
    supported perimeter.
-4. **`last_up` with `--start 0`**: the oracle stores 0; the crate rejects a
-   non-positive start (documented in ADR-014).
+4. **`last_up` with `--start 0`**: the oracle CLI replaces a zero `--start`
+   with the current time (`last_up` = now even with `--start 0`, ADR-014
+   item 6); the crate accepts `start = 0` and writes `last_up = 0`
+   (`last_up = spec.start`, `src/lib.rs`). Accepted difference, documented
+   in ADR-014 item 6.
 
 ## Engine semantics verified by the differential suite
 
