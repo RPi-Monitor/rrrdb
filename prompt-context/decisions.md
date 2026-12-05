@@ -160,3 +160,9 @@ Gabarit :
   8. `src/update.rs:384` `sync_all` → `Ok(())` : déjà documenté ADR-019.
 - **Timeouts (3)** : `i += 1` → `i *= 1` dans `strtod_prefix` (`src/pdp.rs:53`, `src/pdp.rs:61`, `src/pdp.rs:82`) : boucle infinie, tuée par le timeout de 20 s de cargo-mutants — comptabilisée comme « caught by timeout ».
 - **Conséquences :** score de mutation effectif P50 = mutants tués (y compris timeouts) / mutants éligibles non équivalents = 100 % ; les 8 équivalents ci-dessus (dont ADR-019) sont documentés ici, conformément à `STRATEGIE_TESTS.md` §3.
+
+## ADR-022 — Liberté d'API avant première livraison : les changements cassants sont permis (P63, 2026-12-05)
+
+- **Contexte :** l'audit P60 avait parké deux améliorations d'API en « V2 » parce qu'elles cassent la compatibilité (CA-3/F3 : réduire la surface publique en rendant les modules moteur `pub(crate)` ; CA-4/F4 : scinder `Error::InvalidSpec` en entrée appelant vs invariant interne). Le crate n'a encore fait l'objet d'aucune livraison (pas de release, pas de publication, version 0.1.0, aucun consommateur externe à l'exception des tests du dépôt). La contrainte de compatibilité semver ne s'applique donc pas encore.
+- **Décision :** tant que le crate n'est pas livré, les changements cassants d'API sont autorisés et ne doivent pas être parkés « pour V2 » pour des raisons de compatibilité. CA-3 et CA-4 rejoignent la vague de remédiation courante (voir `docs/audit-actions.md`). La borne reste la première livraison/publlication : à partir de ce moment, ADR-008 et la politique semver s'appliquent et tout changement cassant nécessitera une décision explicite.
+- **Conséquences :** `docs/audit-actions.md` met à jour la stratégie (CA-3/CA-4 en vague 2, plus de vague « V2 ») ; les tests d'intégration qui importent des ré-exports internes devront être ajustés avec CA-3 ; aucun impact sur le format de fichier ni sur la compatibilité binaire avec `javascriptrrd`/`rrdtool` (ADR-001/002 inchangés).
