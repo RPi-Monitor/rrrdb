@@ -76,7 +76,7 @@ and any breaking change needs an explicit decision.
 | Done | Action | Content | Findings |
 |---|---|---|---|
 | Done | A7 | Fix the stale line in `docs/differential-tests.md` (item 4: oracle does **not** store 0 for `--start 0`; the crate accepts `start = 0` and writes it — accepted difference per ADR-014 item 6) | CA-12 (doc part) |
-|  | A11 | Match error variants in the `api.rs` validation tests | TA-7 |
+| Done | A11 | Match error variants in the `api.rs` validation tests | TA-7 |
 |  | A12 | Exact file-size assertion in `p33` via `RrdState::open` | TA-8 |
 |  | A13 | Run the STRATEGIE_TESTS §5 manual-mutation checklist once; store the result table as `docs/manual-mutations.md` (mutations are applied and reverted one at a time — no persistent `src/` change) | MU-1 |
 

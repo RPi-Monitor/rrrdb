@@ -396,9 +396,12 @@ mod tests {
 
     #[test]
     fn ds_name_must_be_non_empty_and_short_enough() {
-        assert!(ds("").validate().is_err());
+        assert!(matches!(ds("").validate(), Err(Error::InvalidSpec(_))));
         let too_long = "x".repeat(DS_NAME_MAX_LEN + 1);
-        assert!(ds(&too_long).validate().is_err());
+        assert!(matches!(
+            ds(&too_long).validate(),
+            Err(Error::InvalidSpec(_))
+        ));
         let max_len = "x".repeat(DS_NAME_MAX_LEN);
         assert!(ds(&max_len).validate().is_ok());
     }
@@ -409,7 +412,10 @@ mod tests {
         assert!(ds("a-b_c9").validate().is_ok());
         // Rejected by the rrdtool oracle: space, '.', ':', '/', '@', non-ASCII, NUL
         for bad in ["a b", "a.b", "a:b", "a/b", "a@b", "é", "a\0b"] {
-            assert!(ds(bad).validate().is_err(), "name {bad:?} must be rejected");
+            assert!(
+                matches!(ds(bad).validate(), Err(Error::InvalidSpec(_))),
+                "name {bad:?} must be rejected"
+            );
         }
     }
 
@@ -445,19 +451,19 @@ mod tests {
     fn ds_heartbeat_must_be_positive() {
         let mut spec = ds("value");
         spec.heartbeat = 0;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     #[test]
     fn ds_bounds_must_be_ordered_and_not_nan() {
         let mut spec = ds("value");
         spec.min = Some(f64::NAN);
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.min = Some(10.0);
         spec.max = Some(5.0);
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.max = Some(10.0);
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.max = Some(20.0);
         assert!(spec.validate().is_ok());
     }
@@ -466,9 +472,9 @@ mod tests {
     fn rra_xff_must_be_in_zero_one() {
         let mut spec = rra();
         spec.xff = -0.1;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.xff = 1.0;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.xff = 0.0;
         assert!(spec.validate().is_ok());
     }
@@ -477,10 +483,10 @@ mod tests {
     fn rra_counts_must_be_positive() {
         let mut spec = rra();
         spec.pdp_per_cdp = 0;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.pdp_per_cdp = 1;
         spec.rows = 0;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     #[test]
@@ -495,13 +501,13 @@ mod tests {
     fn create_spec_requires_step_ds_and_archives() {
         let mut spec = create_spec();
         spec.step = 0;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.step = 10;
         spec.data_sources.clear();
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.data_sources = vec![ds("value")];
         spec.archives.clear();
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     #[test]
@@ -532,7 +538,13 @@ mod tests {
         );
         // Rejected by the rrdtool oracle ("Unrecognized consolidation function")
         for bad in ["FOO", "MAXIMUM", "MINIMUM", "average"] {
-            assert!(bad.parse::<ConsolidationFunction>().is_err(), "cf {bad:?}");
+            assert!(
+                matches!(
+                    bad.parse::<ConsolidationFunction>(),
+                    Err(Error::InvalidSpec(_))
+                ),
+                "cf {bad:?}"
+            );
         }
     }
 
@@ -542,7 +554,7 @@ mod tests {
         // semantics: we deliberately reject it (documented divergence).
         let mut spec = rra();
         spec.xff = f64::NAN;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     #[test]
@@ -550,7 +562,7 @@ mod tests {
         // rows * ds_cnt * 8 overflows u64 with a single DS
         let mut spec = create_spec();
         spec.archives[0].rows = u64::MAX;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         // Largest row count accepted under MAX_FILE_SIZE (P34): total file
         // size (header + data) must stay <= MAX_FILE_SIZE.
         let header = crate::format::compute_layout(1, 1, &[0]).unwrap().total_len as u64;
@@ -568,7 +580,7 @@ mod tests {
         spec.archives[0].rows = u64::MAX / 8;
         spec.archives.push(rra());
         spec.archives[1].rows = u64::MAX / 8;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     // 32-bit-only path (ADR-009): covered by the armhf docker tests (P62).
@@ -577,7 +589,7 @@ mod tests {
     fn rows_above_the_native_ulong_range_are_rejected_on_32_bit() {
         let mut spec = create_spec();
         spec.archives[0].rows = u64::from(u32::MAX) + 1;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     // 32-bit-only (P34): rows = u32::MAX passes the fits_ulong and u64 data
@@ -604,13 +616,13 @@ mod tests {
     fn step_start_and_pdp_per_cdp_above_the_native_range_are_rejected_on_32_bit() {
         let mut spec = create_spec();
         spec.step = u64::from(u32::MAX) + 1;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.step = 10;
         spec.start = Timestamp::At(i64::from(i32::MAX) + 1);
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
         spec.start = Timestamp::At(0);
         spec.archives[0].pdp_per_cdp = u64::from(u32::MAX) + 1;
-        assert!(spec.validate().is_err());
+        assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     #[test]
