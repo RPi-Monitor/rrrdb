@@ -2,7 +2,10 @@
 
 This document defines what `rrrdb::update` guarantees when something fails
 mid-operation, and the explicit limits of that guarantee. It covers the
-`update` path; `rrrdb::create` uses the same temp-file + rename pattern.
+`update` path; `rrrdb::create` uses the **same shared atomic-write helper**
+(`src/atomic.rs`, P64 A1): temp file in the same directory, fully written,
+fsync'd, then `rename(2)` — the fsync-before-rename guarantee applies to
+`create` as well (ADR-024, extending ADR-018).
 
 ## Guarantee: whole-file atomic swap
 

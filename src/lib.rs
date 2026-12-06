@@ -15,6 +15,7 @@ compile_error!(
 );
 
 pub mod api;
+mod atomic;
 pub mod error;
 mod format;
 pub mod pdp;
@@ -160,10 +161,12 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
 /// Creates a new RRD file (version `0003`) from a specification (P32).
 ///
 /// The spec is validated first; the file image is then built entirely in
-/// memory and written **atomically**: a temporary file is created in the
-/// target directory, fully written, then renamed over the target. A failure
-/// at any point never leaves a partial file at `spec.path` nor a leftover
-/// temporary file (the temp file is removed on error).
+/// memory and written **atomically** through the shared helper
+/// ([`mod@atomic`]): a temporary file is created in the target directory,
+/// fully written, fsync'd, then renamed over the target (ADR-024 extends
+/// ADR-018 to `create`). A failure at any point never leaves a partial
+/// file at `spec.path` nor a leftover temporary file (the temp file is
+/// removed on error).
 ///
 /// Each RRA ring starts at a pseudo-random `cur_row` in `[0, rows)`, mimicking
 /// the oracle's `rand() % row_cnt` (ADR-023). Use [`create_with_cur_row`] for
@@ -384,32 +387,26 @@ fn write_image_to<W: Write>(sink: W, image: &RrdFile<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes a file image atomically: temp file in the same directory (same
-/// filesystem, so `rename` is atomic), then rename over `path`. On any
-/// error the temp file is removed — no partial file, no temp leak.
+/// Writes a file image atomically through the shared helper
+/// ([`mod@atomic`]): temp file in the same directory (same filesystem, so
+/// `rename` is atomic), fully written, fsync'd, then renamed over `path`.
+/// On any error the temp file is removed — no partial file, no temp leak.
+///
+/// P64 A1: `create` now shares the exact write path of `update`, including
+/// the pre-rename fsync (ADR-024).
 fn write_image_atomic(path: &Path, image: &RrdFile<'_>) -> Result<(), Error> {
-    let dir = path.parent().unwrap_or_else(|| Path::new(""));
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| Error::InvalidSpec(format!("invalid target path: {}", path.display())))?;
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let tmp = dir.join(format!(
-        ".{file_name}.rrrdb-tmp-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| -> Result<(), Error> {
-        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        write_image_to(file, image)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        // Best-effort cleanup: never leak the temporary file.
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    write_image_atomic_with(path, image, atomic::open_tmp_file)
+}
+
+/// Injectable variant of [`write_image_atomic`]: tests pass their own
+/// temp-file opener (e.g. a fault-injecting sink) to fail each write phase
+/// independently.
+fn write_image_atomic_with<W, F>(path: &Path, image: &RrdFile<'_>, open_tmp: F) -> Result<(), Error>
+where
+    W: atomic::SyncWrite,
+    F: FnOnce(&Path) -> io::Result<W>,
+{
+    atomic::write_atomic_with(path, open_tmp, |file| write_image_to(file, image))
 }
 
 #[cfg(test)]
@@ -657,6 +654,49 @@ mod tests {
         let err = create(&spec).unwrap_err();
         assert!(matches!(err, Error::Io(_)));
         // Only the directory itself remains: no temp file leak.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn create_path_sync_failure_leaves_no_file_and_no_temp() {
+        // P64 A1: the create path goes through the same shared atomic
+        // helper as update, including the pre-rename fsync. Inject a sync
+        // failure on the image write: error returned, no target file, no
+        // temp leak.
+        use crate::atomic::testkit::open_real_then_inject;
+
+        let dir = test_dir("a1_sync_fail");
+        let path = dir.path().join("x.rrd");
+        let image = build_image(&minimal_spec(&path), 1000, &[0]).unwrap();
+        let err =
+            write_image_atomic_with(&path, &image.rrd_file(), open_real_then_inject(false, true))
+                .unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(!path.exists(), "no target file must be created");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "no temp file must remain"
+        );
+    }
+
+    #[test]
+    fn create_path_write_through_injected_sink_produces_valid_file() {
+        // Success path of write_image_atomic_with (and the non-failing arms
+        // of the injected sink): the fsync and rename must happen.
+        use crate::atomic::testkit::open_real_then_inject;
+
+        let dir = test_dir("a1_inject_ok");
+        let path = dir.path().join("x.rrd");
+        let image = build_image(&minimal_spec(&path), 1000, &[0]).unwrap();
+        write_image_atomic_with(
+            &path,
+            &image.rrd_file(),
+            open_real_then_inject(false, false),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"RRD\0");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

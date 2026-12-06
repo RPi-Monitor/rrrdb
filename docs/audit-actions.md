@@ -87,7 +87,7 @@ re-triage survivors, and update the affected ADRs in one commit series.
 
 | Done | Action | Content | Findings |
 |---|---|---|---|
-|  | A1 | Shared atomic-write helper for `create` + `update`; fsync temp before rename in both; extend ADR-018 | CA-1 |
+| Done | A1 | Shared atomic-write helper for `create` + `update`; fsync temp before rename in both; extend ADR-018 | CA-1 |
 |  | A2 | `#[doc(hidden)]` on `write_skeleton`/`SkeletonSpec`/`skeleton_len` | CA-2 |
 |  | A3 | Single UNKNOWN classification shared by `classify_pdp` and `compute_pdp_new` | CA-5 |
 |  | A4 | Oracle probe for non-finite `last_ds`; extend `strtod_prefix` (`inf`/`infinity`/`nan`, hex) if confirmed; add differential test | CA-6 |
