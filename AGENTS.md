@@ -82,11 +82,11 @@ rrrdb/
    * Toujours préfixer les commandes shell avec `rtk` lorsque c'est pertinent (ex. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`, `rtk read <fichier>`) afin de compacter la sortie et économiser les tokens dans le contexte du LLM.
    * Le hook `rtk-rewrite` (`~/.vibe/hooks.toml`) est configuré pour intercepter les appels `bash` ; en cas de doute, utiliser `rtk` explicitement.
 
-## Règle de conduite du developpement (COMMENCE / DEMARRE / COMMIT / VALIDÉ)
+## Règle de conduite du developpement (PREPARE / DEMARRE / COMMIT / VALIDÉ)
 
 Pour chaque sous-étape :
 
-1. **COMMENCE + Présentation + DEMARRE** : A la réception de `COMMENCE`, l'IA présente l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat, puis demande explicitement `DEMARRE`. Aucun travail ne commence avant cette autorisation.
+1. **PREPARE + Présentation + DEMARRE** : A la réception de `PREPARE`, l'IA présente l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat, puis demande explicitement `DEMARRE`. Aucun travail ne commence avant cette autorisation.
 2. **Développement** : après `DEMARRE`, l'IA effectue la sous-étape. Avant chaque commit, elle explique ce qui a été fait et demande l'accord explicite de l'utilisateur. 
 3. **Commit** : A la réception de `COMMIT`, l'IA  effectue les commits sont petits et atomiques (une unité logique par commit). C'est L'IA qui décide quoi commiter et quand. Il peut y avoir plusieurs commit dans une séance de developpement.
 4. **Tests + VALIDÉ** : l'IA exécute les tests pertinents, présente les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8), explique les choix en langage clair, les limites et les éventuels écarts, puis demande `VALIDÉ`.

@@ -233,7 +233,7 @@ Créé un document de résumé des trouvailles et propose moi une stratégie de 
 
 ### P64 — Correction des points vue lors de l'audit
 
-Dans cette étape, on va traité chaque action issue de l'audit en utilisant notre méthodologie `COMMENCE`, `DEMARRE P64 - audit action X`, `COMMIT`, `VALIDÉ P64 - audit action X`. Dans les tableaux de @docs/audit-actions.md, tu rajouteras une 1ere colonne qui tracera l'avancement du developpement en mettant `Done` dans la case quand l'action est terminée.
+Dans cette étape, on va traité chaque action issue de l'audit en utilisant notre méthodologie `PREPARE`, `DEMARRE P64 - audit action X`, `COMMIT`, `VALIDÉ P64 - audit action X`. Dans les tableaux de @docs/audit-actions.md, tu rajouteras une 1ere colonne qui tracera l'avancement du developpement en mettant `Done` dans la case quand l'action est terminée.
 
 P64 sera terminé quand toutes les actions de l'audit seront terminée.
 
