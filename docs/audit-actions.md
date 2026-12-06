@@ -99,7 +99,7 @@ re-triage survivors, and update the affected ADRs in one commit series.
 |  | A9 | Move shared test helpers into `common.rs` (do this **before** P70/P71 add new tests, to avoid more drift) | TA-1 |
 |  | A10 | Trim/mark the cross-level duplicated tests per TA-2..TA-6 | TA-2..TA-6 |
 |  | A16 | Shrink the public API (`pub(crate)` engine modules, re-export only the contract — CA-3) and split `Error::InvalidSpec` into caller-input vs internal-invariant variants (CA-4); update the `tests/integration/` imports accordingly. Breaking, allowed pre-delivery (ADR-022) | CA-3, CA-4 |
-|  | A17 | Random `cur_row` in release `create` via dependency injection: single shared `create_inner(spec, cur_row)`; public `create(spec)` draws an oracle-conformant random `cur_row`, public `create_with_cur_row(spec, cur_row)` for deterministic tests; new ADR revising ADR-014 item 6; tests: determinism of the injected path, in-bounds random path, P50/P31/P51 stay green (they already normalize `cur_row`) | REQ-1 |
+| Done | A17 | Random `cur_row` in release `create` via dependency injection: single shared `create_inner(spec, cur_row)`; public `create(spec)` draws an oracle-conformant random `cur_row`, public `create_with_cur_row(spec, cur_row)` for deterministic tests; new ADR revising ADR-014 item 6; tests: determinism of the injected path, in-bounds random path, P50/P31/P51 stay green (they already normalize `cur_row`) | REQ-1 |
 
 ### CI (with P81)
 
