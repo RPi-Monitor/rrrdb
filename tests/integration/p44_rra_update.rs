@@ -18,6 +18,13 @@ fn temp_dir(tag: &str) -> TempDir {
     TempDir::new(&format!("p44_it_{tag}"))
 }
 
+/// Deterministic `create`: all `cur_row` start at 0 so ring-position
+/// assertions are reproducible (ADR-023).
+fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
+    let zeros = vec![0u64; spec.archives.len()];
+    rrrdb::create_with_cur_row(spec, &zeros)
+}
+
 fn spec(
     path: &Path,
     start: i64,
@@ -249,7 +256,7 @@ fn e2e_single_update_pdp_cnt_1_writes_row_1() {
     let dir = temp_dir("e2e_single");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -268,7 +275,7 @@ fn e2e_ring_wraparound() {
     let dir = temp_dir("e2e_wrap");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -297,7 +304,7 @@ fn e2e_time_jump_writes_one_cdp_per_step() {
     let dir = temp_dir("e2e_jump");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -320,7 +327,7 @@ fn e2e_pdp_cnt_3_consolidates_at_window_boundary() {
     let path = dir.path().join("x.rrd");
     // base is a multiple of 30 → proc_pdp_cnt % 3 == 0 → start_off = 3.
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -359,7 +366,7 @@ fn e2e_multi_ds_multi_rra_rra_major_cdp() {
         min: None,
         max: None,
     });
-    rrrdb::create(&s).unwrap();
+    create_det(&s).unwrap();
 
     // 2 steps elapsed in one update.
     rrrdb::update(
@@ -438,7 +445,7 @@ fn differential_fetch(
             )
         })
         .collect();
-    rrrdb::create(&spec(&ours, base, step, rras)).unwrap();
+    create_det(&spec(&ours, base, step, rras)).unwrap();
     for (ts, val) in updates {
         rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
         let uv = if *val == "U" {

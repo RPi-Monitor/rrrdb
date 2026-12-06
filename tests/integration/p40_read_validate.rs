@@ -16,6 +16,12 @@ fn temp_dir(tag: &str) -> TempDir {
     TempDir::new(&format!("p40_it_{tag}"))
 }
 
+/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
+fn create_det(spec: &CreateSpec) -> Result<(), Error> {
+    let zeros = vec![0u64; spec.archives.len()];
+    rrrdb::create_with_cur_row(spec, &zeros)
+}
+
 fn minimal_spec(path: &Path) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
@@ -81,7 +87,7 @@ fn multi_spec(path: &Path) -> CreateSpec {
 fn open_validates_a_file_created_by_create() {
     let dir = temp_dir("valid");
     let path = dir.path().join("min.rrd");
-    rrrdb::create(&minimal_spec(&path)).unwrap();
+    create_det(&minimal_spec(&path)).unwrap();
 
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.ds_cnt, 1);
@@ -117,7 +123,7 @@ fn open_validates_a_file_created_by_create() {
 fn open_validates_a_multi_ds_rra_file() {
     let dir = temp_dir("multi");
     let path = dir.path().join("multi.rrd");
-    rrrdb::create(&multi_spec(&path)).unwrap();
+    create_det(&multi_spec(&path)).unwrap();
 
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.ds_cnt, 2);
@@ -154,7 +160,7 @@ fn open_rejects_a_file_with_a_bad_magic() {
 fn open_rejects_a_file_with_a_bad_version() {
     let dir = temp_dir("badversion");
     let path = dir.path().join("min.rrd");
-    rrrdb::create(&minimal_spec(&path)).unwrap();
+    create_det(&minimal_spec(&path)).unwrap();
     // Overwrite the version field (bytes 4..9) with "0004\0".
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[4..9].copy_from_slice(b"0004\0");
@@ -167,7 +173,7 @@ fn open_rejects_a_file_with_a_bad_version() {
 fn from_bytes_rejects_every_truncation_and_any_extra_byte() {
     let dir = temp_dir("trunc");
     let path = dir.path().join("min.rrd");
-    rrrdb::create(&minimal_spec(&path)).unwrap();
+    create_det(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
 
     // The complete image is accepted.
@@ -194,7 +200,7 @@ fn from_bytes_rejects_every_truncation_and_any_extra_byte() {
 fn open_rejects_a_truncated_file_on_disk() {
     let dir = temp_dir("truncdisk");
     let path = dir.path().join("min.rrd");
-    rrrdb::create(&minimal_spec(&path)).unwrap();
+    create_det(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     // Cut the file in the middle of the header (before the data section).
     std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();

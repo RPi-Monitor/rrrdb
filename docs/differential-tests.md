@@ -63,12 +63,14 @@ Every remaining difference between the crate and the oracle is listed
 here; each one is an explicit, documented decision (see
 `prompt-context/decisions.md`):
 
-1. **`cur_row` at create time**: the oracle picks a random starting row;
-   the crate uses 0 (ADR-014). This only changes which physical row holds
-   the oldest data, not the observable time series: `rrdtool fetch` and
-   `rrdtool dump` rotate the ring by `cur_row`, so both files present the
-   same chronological data. The `cur_row` lines are stripped from the
-   `info` comparison.
+1. **`cur_row` at create time**: the oracle picks a random starting row
+   (`rand() % rows`); the crate's `create` does the same since P64 A17
+   (ADR-023) — both are random, so no systematic discriminator remains.
+   The exact values still differ between the two files of a pair, so the
+   `cur_row` lines are stripped from the `info` comparison. This only
+   changes which physical row holds the oldest data, not the observable
+   time series: `rrdtool fetch` and `rrdtool dump` rotate the ring by
+   `cur_row`, so both files present the same chronological data.
 2. **`rrdtool create` on an existing file silently overwrites it**; the
    crate returns `Error::FileExists` unless `overwrite = true` (ADR-005).
    Verified by `create_on_existing_file_parity`.

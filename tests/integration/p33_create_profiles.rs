@@ -30,6 +30,13 @@ const RPI_MONITOR_RRAS: [(u64, u64); 5] = [
     (360, 8784), // 1 year, 1 h
 ];
 
+/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
+    let zeros = vec![0u64; spec.archives.len()];
+    rrrdb::create_with_cur_row(spec, &zeros)
+}
+
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn temp_dir(tag: &str) -> TempDir {
     TempDir::new(&format!("p33_it_{tag}"))
@@ -138,7 +145,7 @@ fn rrdtool_dump(path: &Path) -> String {
 fn create_rpi_monitor_profile_matches_rrdtool_info() {
     let dir = temp_dir("profile_info");
     let path = dir.path().join("profile.rrd");
-    rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
+    create_det(&rpi_monitor_spec(&path)).unwrap();
 
     let info = rrdtool_info(&path);
     for expected in [
@@ -183,7 +190,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_info() {
 fn create_rpi_monitor_profile_matches_rrdtool_dump() {
     let dir = temp_dir("profile_dump");
     let path = dir.path().join("profile.rrd");
-    rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
+    create_det(&rpi_monitor_spec(&path)).unwrap();
 
     let dump = rrdtool_dump(&path);
     for expected in [
@@ -245,7 +252,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_dump() {
 fn create_rpi_monitor_profile_file_size_matches_layout() {
     let dir = temp_dir("profile_size");
     let path = dir.path().join("profile.rrd");
-    rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
+    create_det(&rpi_monitor_spec(&path)).unwrap();
 
     let meta = std::fs::metadata(&path).unwrap();
     // 1 DS + 5 RRAs: the on-disk size must equal the layout computed from
@@ -266,7 +273,7 @@ fn create_each_rra_family_matches_rrdtool_info() {
     for &(pdp_per_cdp, rows) in &RPI_MONITOR_RRAS {
         let dir = temp_dir(&format!("rra_{pdp_per_cdp}_{rows}"));
         let path = dir.path().join("single.rrd");
-        rrrdb::create(&single_rra_spec(&path, pdp_per_cdp, rows)).unwrap();
+        create_det(&single_rra_spec(&path, pdp_per_cdp, rows)).unwrap();
 
         let info = rrdtool_info(&path);
         for expected in [
@@ -298,7 +305,7 @@ fn create_each_rra_family_matches_rrdtool_info() {
 fn create_derive_profile_matches_rrdtool_info() {
     let dir = temp_dir("derive");
     let path = dir.path().join("network.rrd");
-    rrrdb::create(&derive_spec(&path)).unwrap();
+    create_det(&derive_spec(&path)).unwrap();
 
     let info = rrdtool_info(&path);
     for expected in [
@@ -323,7 +330,7 @@ fn create_derive_profile_matches_rrdtool_info() {
 fn create_rpi_monitor_profile_leaves_no_temp_file() {
     let dir = temp_dir("no_temp");
     let path = dir.path().join("profile.rrd");
-    rrrdb::create(&rpi_monitor_spec(&path)).unwrap();
+    create_det(&rpi_monitor_spec(&path)).unwrap();
 
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(entries.len(), 1, "only the target file must remain");

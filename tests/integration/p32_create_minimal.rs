@@ -20,6 +20,13 @@ fn temp_dir(tag: &str) -> TempDir {
     TempDir::new(&format!("p32_it_{tag}"))
 }
 
+/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+fn create_det(spec: &CreateSpec) -> Result<(), Error> {
+    let zeros = vec![0u64; spec.archives.len()];
+    rrrdb::create_with_cur_row(spec, &zeros)
+}
+
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn minimal_spec(path: &Path) -> CreateSpec {
     CreateSpec {
@@ -59,7 +66,7 @@ fn rrdtool(args: &[&str], path: &Path) -> std::process::Output {
 fn create_minimal_matches_rrdtool_info_and_dump() {
     let dir = temp_dir("oracle");
     let path = dir.path().join("min.rrd");
-    rrrdb::create(&minimal_spec(&path)).unwrap();
+    create_det(&minimal_spec(&path)).unwrap();
 
     let out = rrdtool(&["info"], &path);
     assert!(
@@ -132,7 +139,7 @@ fn create_with_now_start_sets_last_update_near_now() {
         .as_secs() as i64;
     let mut spec = minimal_spec(&path);
     spec.start = Timestamp::Now;
-    rrrdb::create(&spec).unwrap();
+    create_det(&spec).unwrap();
     let after = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -162,7 +169,7 @@ fn create_with_now_start_sets_last_update_near_now() {
 fn create_in_missing_directory_fails_with_io_and_leaves_nothing() {
     let dir = temp_dir("missing");
     let path = dir.path().join("no_such_subdir").join("x.rrd");
-    let err = rrrdb::create(&minimal_spec(&path)).unwrap_err();
+    let err = create_det(&minimal_spec(&path)).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");
     assert!(!path.exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -177,13 +184,13 @@ fn create_existing_file_requires_overwrite() {
     let path = dir.path().join("x.rrd");
     std::fs::write(&path, b"sentinel").unwrap();
 
-    let err = rrrdb::create(&minimal_spec(&path)).unwrap_err();
+    let err = create_det(&minimal_spec(&path)).unwrap_err();
     assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
     assert_eq!(std::fs::read(&path).unwrap(), b"sentinel");
 
     let mut spec = minimal_spec(&path);
     spec.overwrite = true;
-    rrrdb::create(&spec).unwrap();
+    create_det(&spec).unwrap();
     let out = rrdtool(&["info"], &path);
     assert!(
         out.status.success(),
@@ -202,7 +209,7 @@ fn create_rejects_invalid_spec_without_touching_the_filesystem() {
     let path = dir.path().join("x.rrd");
     let mut spec = minimal_spec(&path);
     spec.step = 0;
-    let err = rrrdb::create(&spec).unwrap_err();
+    let err = create_det(&spec).unwrap_err();
     assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

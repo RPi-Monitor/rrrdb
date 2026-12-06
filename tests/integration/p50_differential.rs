@@ -5,7 +5,7 @@
 //! oracle (`rrdtool` CLI) and to the crate (`rrrdb::create` / `rrrdb::update`),
 //! then the observable results are compared:
 //! - `rrdtool info` on both files, normalized (strip `filename` and the
-//!   non-deterministic `cur_row` — accepted difference ADR-014), with
+//!   non-deterministic `cur_row` — both sides random since ADR-023), with
 //!   locale-independent decimal dots;
 //! - `rrdtool fetch` on both files at each RRA's resolution, parsed into
 //!   (timestamp, values) rows and compared with NaN equality + epsilon;
@@ -17,8 +17,9 @@
 //! existing file.
 //!
 //! Accepted differences (documented in `docs/differential-tests.md`):
-//! - `cur_row` is random in the oracle at create time, 0 in the crate
-//!   (ADR-014);
+//! - `cur_row` is random in both the oracle and the crate at create time
+//!   (ADR-023; values differ between the two files of a pair, stripped
+//!   from the info comparison);
 //! - `rrdtool create` on an existing file silently overwrites it, while the
 //!   crate returns `Error::FileExists` unless `overwrite` is set (ADR-005);
 //! - `Timestamp::Now` uses whole seconds (usec = 0).

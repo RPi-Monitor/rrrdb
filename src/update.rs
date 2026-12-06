@@ -530,7 +530,7 @@ mod tests {
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let path = dir.join("s.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let st = RrdState::open(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         st
@@ -629,7 +629,7 @@ mod tests {
         let path = dir.join("w.rrd");
         let mut spec = minimal_spec(&path);
         spec.archives[0].rows = 3; // small ring
-        crate::create(&spec).unwrap();
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
         let st = RrdState::open(&path).unwrap();
         // elapsed = 50, step = 10 → 5 steps, pdp_cnt = 1, rows = 3 →
         // rra_step_cnt is capped at row_cnt (oracle min(..., row_cnt)) → 3
@@ -652,7 +652,7 @@ mod tests {
         let path = dir.join("p3.rrd");
         let mut spec = minimal_spec(&path);
         spec.archives[0].pdp_per_cdp = 3;
-        crate::create(&spec).unwrap();
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
         let st = RrdState::open(&path).unwrap();
         // create: cdp unkn_pdp_cnt = (1000 % 30) / 10 = 1, proc_pdp_cnt = 100.
 
@@ -702,7 +702,7 @@ mod tests {
             pdp_per_cdp: 2,
             rows: 5,
         });
-        crate::create(&spec).unwrap();
+        crate::create_with_cur_row(&spec, &[0, 0]).unwrap();
         let st = RrdState::open(&path).unwrap();
 
         // 2 steps elapsed, RRA[1] has pdp_cnt=2 → 1 consolidation per DS
@@ -737,7 +737,7 @@ mod tests {
     fn apply_plan_patches_all_sections() {
         let dir = test_dir("patch");
         let path = dir.join("p.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         let state = RrdState::from_bytes(&bytes).unwrap();
         let res = resolved(1010, 10, 10);
@@ -774,7 +774,7 @@ mod tests {
             min: None,
             max: None,
         });
-        crate::create(&spec).unwrap();
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         let state = RrdState::from_bytes(&bytes).unwrap();
         // at 1025: elapsed 25, post_int 5 → PDP_val = rate * 5 = 55 / 110.
@@ -804,7 +804,7 @@ mod tests {
     fn update_end_to_end_single_value() {
         let dir = test_dir("e2e");
         let path = dir.join("e.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
 
         // at 1025: elapsed 25, 2 steps crossed → 2 ring rows, PDP_val = 42*5.
         update(&path, Timestamp::At(1025), &[UpdateValue::Value(42.0)]).unwrap();
@@ -821,7 +821,7 @@ mod tests {
     fn update_end_to_end_sequence_of_updates() {
         let dir = test_dir("seq");
         let path = dir.join("s.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
 
         update(&path, Timestamp::At(1010), &[UpdateValue::Value(10.0)]).unwrap();
         update(&path, Timestamp::At(1020), &[UpdateValue::Value(20.0)]).unwrap();
@@ -839,7 +839,7 @@ mod tests {
     fn update_rejects_timestamp_not_after_last_up() {
         let dir = test_dir("badts");
         let path = dir.join("b.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         // last_up = 1000, try 1000 (equal) and 999 (before)
         let err = update(&path, Timestamp::At(1000), &[UpdateValue::Value(1.0)]).unwrap_err();
         assert!(matches!(err, Error::InvalidTimestamp(_)), "got {err:?}");
@@ -855,7 +855,7 @@ mod tests {
     fn update_rejects_wrong_value_count() {
         let dir = test_dir("badcount");
         let path = dir.join("c.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let err = update(&path, Timestamp::At(1010), &[]).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -884,7 +884,7 @@ mod tests {
     fn update_leaves_no_temp_file_on_success() {
         let dir = test_dir("notmp");
         let path = dir.join("n.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap();
         let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(entries.len(), 1, "only the .rrd file must remain");
@@ -896,7 +896,7 @@ mod tests {
     fn update_with_time_jump_writes_unknown_intermediate_cdps() {
         let dir = test_dir("jump");
         let path = dir.join("j.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         // Jump from 1000 to 1050: 5 steps, all carrying the submitted value
         // (in this model every elapsed step gets the same PDP value).
         update(&path, Timestamp::At(1050), &[UpdateValue::Value(5.0)]).unwrap();
@@ -1062,7 +1062,7 @@ mod tests {
     fn write_failure_at_create_phase_leaves_file_untouched() {
         let dir = test_dir("p46_fail_create");
         let path = dir.join("x.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let before = std::fs::read(&path).unwrap();
 
         let err = write_bytes_atomic_with::<std::fs::File, _>(&path, b"new content", |_tmp| {
@@ -1078,7 +1078,7 @@ mod tests {
     fn write_failure_at_write_phase_leaves_file_untouched() {
         let dir = test_dir("p46_fail_write");
         let path = dir.join("x.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let before = std::fs::read(&path).unwrap();
 
         let err =
@@ -1092,7 +1092,7 @@ mod tests {
     fn write_failure_at_sync_phase_leaves_file_untouched() {
         let dir = test_dir("p46_fail_sync");
         let path = dir.join("x.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let before = std::fs::read(&path).unwrap();
 
         let err =
@@ -1108,7 +1108,7 @@ mod tests {
         // non-failing arms of InjectSink): the rename must happen.
         let dir = test_dir("p46_inject_ok");
         let path = dir.join("x.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
 
         write_bytes_atomic_with(&path, b"replacement", open_real_then_inject(false, false))
             .unwrap();
@@ -1124,7 +1124,7 @@ mod tests {
         // and a subsequent real `update` applies on top of the old state.
         let dir = test_dir("p46_recover");
         let path = dir.join("x.rrd");
-        crate::create(&minimal_spec(&path)).unwrap();
+        crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         update(&path, Timestamp::At(1010), &[UpdateValue::Value(42.0)]).unwrap();
         let before = std::fs::read(&path).unwrap();
 

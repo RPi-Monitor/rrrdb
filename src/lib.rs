@@ -165,9 +165,48 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
 /// at any point never leaves a partial file at `spec.path` nor a leftover
 /// temporary file (the temp file is removed on error).
 ///
+/// Each RRA ring starts at a pseudo-random `cur_row` in `[0, rows)`, mimicking
+/// the oracle's `rand() % row_cnt` (ADR-023). Use [`create_with_cur_row`] for
+/// a deterministic starting row (tests).
+///
 /// ADR-005: if the target already exists and `spec.overwrite` is `false`,
 /// fails with [`Error::FileExists`] and leaves the existing file untouched.
 pub fn create(spec: &CreateSpec) -> Result<(), Error> {
+    // Validate before drawing cur_rows: `draw_cur_rows` does `% rows` and
+    // must never see rows == 0.
+    spec.validate()?;
+    let rows: Vec<u64> = spec.archives.iter().map(|a| a.rows).collect();
+    let cur_rows = draw_cur_rows(&rows);
+    create_inner(spec, &cur_rows)
+}
+
+/// Deterministic variant of [`create`]: the caller provides the starting
+/// `cur_row` of each RRA ring, one entry per archive, each `< rows`.
+/// Intended for tests that need reproducible file bytes (ADR-023).
+///
+/// Fails with [`Error::InvalidSpec`] if `cur_rows.len()` differs from the
+/// number of archives, or if any entry is `>=` its archive's `rows`.
+pub fn create_with_cur_row(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
+    if cur_rows.len() != spec.archives.len() {
+        return Err(Error::InvalidSpec(format!(
+            "cur_rows has {} entries but the spec has {} archives",
+            cur_rows.len(),
+            spec.archives.len()
+        )));
+    }
+    for (i, (&cur_row, archive)) in cur_rows.iter().zip(&spec.archives).enumerate() {
+        if cur_row >= archive.rows {
+            return Err(Error::InvalidSpec(format!(
+                "cur_rows[{i}] = {cur_row} must be < rows ({}) of archive {i}",
+                archive.rows
+            )));
+        }
+    }
+    create_inner(spec, cur_rows)
+}
+
+/// Shared implementation of [`create`] and [`create_with_cur_row`].
+fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
     spec.validate()?;
 
     // A system clock before the Unix epoch is not an error here: fall
@@ -185,12 +224,36 @@ pub fn create(spec: &CreateSpec) -> Result<(), Error> {
         Timestamp::At(t) if t <= 0 => now_secs(),
         Timestamp::At(t) => t,
     };
-    let image = build_image(spec, last_up)?;
+    let image = build_image(spec, last_up, cur_rows)?;
 
     if !spec.overwrite && spec.path.exists() {
         return Err(Error::FileExists(spec.path.display().to_string()));
     }
     write_image_atomic(&spec.path, &image.rrd_file())
+}
+
+/// Draws one pseudo-random starting row per RRA in `[0, rows)`, mimicking
+/// the oracle's `rand() % row_cnt` (rrd_create.c, ADR-023). Std-only
+/// (ADR-008, no external RNG crate): each draw uses a freshly-seeded
+/// `RandomState` combined with pid, clock and a counter.
+fn draw_cur_rows(rows: &[u64]) -> Vec<u64> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    static DRAW: AtomicU64 = AtomicU64::new(0);
+    let pid = u64::from(std::process::id());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    rows.iter()
+        .map(|&rows| {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(pid);
+            h.write_u64(nanos);
+            h.write_u64(DRAW.fetch_add(1, Ordering::Relaxed));
+            h.finish() % rows
+        })
+        .collect()
 }
 
 /// Owned RRD file image built from a `CreateSpec`.
@@ -224,7 +287,8 @@ impl FileImage {
 
 /// Builds the file image for a spec. The layout is checked **before**
 /// allocating the prep vectors, so an overflowing spec fails cheaply.
-fn build_image(spec: &CreateSpec, last_up: i64) -> Result<FileImage, Error> {
+/// `cur_rows` holds one starting ring row per RRA (ADR-023).
+fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<FileImage, Error> {
     let ds_cnt = spec.data_sources.len();
     let rra_cnt = spec.archives.len();
     let rows: Vec<u64> = spec.archives.iter().map(|r| r.rows).collect();
@@ -296,7 +360,7 @@ fn build_image(spec: &CreateSpec, last_up: i64) -> Result<FileImage, Error> {
         },
         pdp_preps,
         cdp_preps,
-        rra_ptrs: vec![RraPtr { cur_row: 0 }; rra_cnt],
+        rra_ptrs: cur_rows.iter().map(|&cr| RraPtr { cur_row: cr }).collect(),
         rows,
     })
 }
@@ -604,7 +668,7 @@ mod tests {
         let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
         spec.data_sources[0].name = "x".repeat(format::DS_NAM_LEN + 1);
-        let err = build_image(&spec, 0).unwrap_err();
+        let err = build_image(&spec, 0, &[0]).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
     }
 
@@ -615,7 +679,7 @@ mod tests {
         let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
         spec.archives[0].rows = u64::MAX;
-        let err = build_image(&spec, 0).unwrap_err();
+        let err = build_image(&spec, 0, &[0]).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)));
     }
 
@@ -629,7 +693,7 @@ mod tests {
         spec.step = 1 << 32;
         spec.archives[0].pdp_per_cdp = 1 << 32;
         spec.archives[0].rows = 1;
-        let img = build_image(&spec, 0).unwrap();
+        let img = build_image(&spec, 0, &[0]).unwrap();
         assert_eq!(img.cdp_preps.len(), 1);
         assert_eq!(img.cdp_preps[0].scratch[format::CDP_UNKN_PDP_CNT], 0.0);
     }
@@ -808,7 +872,7 @@ mod tests {
         // P34: inject a failing writer at every byte boundary of the file and
         // verify the error is propagated (simulated full disk / I/O error).
         let spec = minimal_spec(Path::new("/tmp/rrrdb_p34_inject.rrd"));
-        let image = build_image(&spec, 0).unwrap();
+        let image = build_image(&spec, 0, &[0]).unwrap();
         let rrd = image.rrd_file();
         let total = rrd.layout().unwrap().total_len;
         for limit in [0usize, 1, 9, 100, 500, total - 1] {
@@ -826,7 +890,7 @@ mod tests {
         // Sanity check: write_image_to with an in-memory sink produces the
         // expected number of bytes.
         let spec = minimal_spec(Path::new("/tmp/rrrdb_p34_sink.rrd"));
-        let image = build_image(&spec, 0).unwrap();
+        let image = build_image(&spec, 0, &[0]).unwrap();
         let rrd = image.rrd_file();
         let expected = rrd.layout().unwrap().total_len;
         let mut buf: Vec<u8> = Vec::new();
@@ -885,5 +949,101 @@ mod tests {
         let mut perms = std::fs::metadata(&ro).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
         std::fs::set_permissions(&ro, perms).unwrap();
+    }
+
+    // --- P64 A17: cur_row injection (REQ-1, ADR-023) ---
+
+    /// Reads the `rra_ptr.cur_row` values of a created file via the public
+    /// reader, in RRA order.
+    fn read_cur_rows(path: &Path, rra_cnt: usize, rows: &[u64]) -> Vec<u64> {
+        let state = RrdState::open(path).unwrap();
+        assert_eq!(state.rra_ptrs.len(), rra_cnt);
+        for (i, (&cr, &r)) in state.rra_ptrs.iter().zip(rows).enumerate() {
+            assert!(cr < r, "rra_ptrs[{i}]={cr} >= rows={r}");
+        }
+        state.rra_ptrs
+    }
+
+    #[test]
+    fn create_draws_random_cur_row_in_bounds() {
+        // REQ-1: release `create` must draw a random cur_row per RRA in
+        // [0, rows), like the oracle's `rand() % rows`.
+        let dir = test_dir("rand_cur_row");
+        let path = dir.path().join("rand.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.archives.push(ArchiveSpec {
+            cf: ConsolidationFunction::Maximum,
+            xff: 0.5,
+            pdp_per_cdp: 6,
+            rows: 20,
+        });
+        create(&spec).unwrap();
+        let cur_rows = read_cur_rows(&path, 2, &[10, 20]);
+        // With 10 and 20 rows, the probability of both being 0 by chance is
+        // 1/200 — we assert bounds only (not non-zero) to stay deterministic.
+        assert_eq!(cur_rows.len(), 2);
+    }
+
+    #[test]
+    fn create_with_cur_row_is_deterministic() {
+        // Same spec + same cur_rows → byte-identical files.
+        let dir = test_dir("det_cur_row");
+        let path_a = dir.path().join("a.rrd");
+        let path_b = dir.path().join("b.rrd");
+        let mut spec_a = minimal_spec(&path_a);
+        spec_a.archives.push(ArchiveSpec {
+            cf: ConsolidationFunction::Average,
+            xff: 0.5,
+            pdp_per_cdp: 3,
+            rows: 50,
+        });
+        let mut spec_b = spec_a.clone();
+        spec_b.path = path_b.clone();
+        let cur_rows = [7u64, 42];
+        create_with_cur_row(&spec_a, &cur_rows).unwrap();
+        create_with_cur_row(&spec_b, &cur_rows).unwrap();
+        let bytes_a = std::fs::read(&path_a).unwrap();
+        let bytes_b = std::fs::read(&path_b).unwrap();
+        assert_eq!(bytes_a, bytes_b);
+        assert_eq!(read_cur_rows(&path_a, 2, &[10, 50]), vec![7, 42]);
+    }
+
+    #[test]
+    fn create_with_cur_row_rejects_wrong_length() {
+        let dir = test_dir("cr_len");
+        let path = dir.path().join("x.rrd");
+        let err = create_with_cur_row(&minimal_spec(&path), &[0, 1]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref m) if m.contains("cur_rows has 2 entries")),
+            "got {err:?}"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn create_with_cur_row_rejects_out_of_bounds_row() {
+        let dir = test_dir("cr_oob");
+        let path = dir.path().join("x.rrd");
+        // minimal_spec has 1 RRA with rows=10; cur_row=10 is out of bounds.
+        let err = create_with_cur_row(&minimal_spec(&path), &[10]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref m) if m.contains("must be < rows (10)")),
+            "got {err:?}"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn draw_cur_rows_stays_in_bounds_for_many_rra_counts() {
+        // Property-style: for various row counts, every drawn cur_row < rows.
+        for rows in [1u64, 2, 10, 8640, 1_000_000] {
+            let drawn = draw_cur_rows(&[rows]);
+            assert_eq!(drawn.len(), 1);
+            assert!(drawn[0] < rows, "rows={rows} drawn={}", drawn[0]);
+        }
+        // Multiple RRAs: one draw per entry, each in its own bound.
+        let drawn = draw_cur_rows(&[10, 20, 30]);
+        assert_eq!(drawn.len(), 3);
+        assert!(drawn[0] < 10 && drawn[1] < 20 && drawn[2] < 30);
     }
 }

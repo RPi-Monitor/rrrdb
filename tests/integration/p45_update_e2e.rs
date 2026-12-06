@@ -17,6 +17,12 @@ fn temp_dir(tag: &str) -> TempDir {
     TempDir::new(&format!("p45_it_{tag}"))
 }
 
+/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
+fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
+    let zeros = vec![0u64; spec.archives.len()];
+    rrrdb::create_with_cur_row(spec, &zeros)
+}
+
 fn spec(
     path: &Path,
     start: i64,
@@ -124,7 +130,7 @@ fn e2e_single_update_pdp_cnt_1() {
     let dir = temp_dir("single");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -153,7 +159,7 @@ fn e2e_sequence_of_updates() {
     let dir = temp_dir("seq");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -188,7 +194,7 @@ fn e2e_time_jump_writes_multiple_cdps() {
     let dir = temp_dir("jump");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -215,7 +221,7 @@ fn e2e_ring_wraparound() {
     let dir = temp_dir("wrap");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -250,7 +256,7 @@ fn e2e_pdp_cnt_3_accumulates_across_updates() {
     let path = dir.path().join("x.rrd");
     // base is a multiple of 30 → proc_pdp_cnt % 3 == 0 → CDP windows align.
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -295,7 +301,7 @@ fn e2e_multi_ds_multi_rra() {
         min: None,
         max: None,
     });
-    rrrdb::create(&s).unwrap();
+    create_det(&s).unwrap();
 
     // 2 steps elapsed
     update(
@@ -330,7 +336,7 @@ fn error_timestamp_not_after_last_up_leaves_file_unchanged() {
     let dir = temp_dir("err_ts");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -358,7 +364,7 @@ fn error_wrong_value_count_leaves_file_unchanged() {
     let dir = temp_dir("err_count");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -403,7 +409,7 @@ fn error_no_temp_file_leak_after_rejected_update() {
     let dir = temp_dir("err_notmp");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,
@@ -477,7 +483,7 @@ fn differential_fetch(
             )
         })
         .collect();
-    rrrdb::create(&spec(&ours, base, step, rras)).unwrap();
+    create_det(&spec(&ours, base, step, rras)).unwrap();
 
     // Apply the same updates to both
     for (ts, val) in updates {
@@ -733,7 +739,7 @@ fn differential_heartbeat_exceeded() {
         "DS:v:GAUGE:20:U:U",
         "RRA:AVERAGE:0.5:1:10",
     ]);
-    rrrdb::create(&spec(
+    create_det(&spec(
         &ours,
         base,
         10,
@@ -750,7 +756,7 @@ fn differential_heartbeat_exceeded() {
     );
     s.data_sources[0].heartbeat = 20;
     s.overwrite = true;
-    rrrdb::create(&s).unwrap();
+    create_det(&s).unwrap();
 
     rrdtool(&[
         "update",
@@ -800,7 +806,7 @@ fn differential_rrdtool_info_last_up() {
     let dir = temp_dir("diff_info");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    create_det(&spec(
         &path,
         base,
         10,

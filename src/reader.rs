@@ -846,7 +846,7 @@ mod tests {
             }],
             overwrite: false,
         };
-        crate::create(&spec).unwrap();
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
         let st = RrdState::open(&path).unwrap();
 
         // After last_up: accepted, with correct step alignment.

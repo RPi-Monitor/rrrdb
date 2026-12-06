@@ -20,6 +20,12 @@ fn temp_dir(tag: &str) -> TempDir {
     TempDir::new(&format!("p46_it_{tag}"))
 }
 
+/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
+fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
+    let zeros = vec![0u64; spec.archives.len()];
+    rrrdb::create_with_cur_row(spec, &zeros)
+}
+
 fn spec(path: &Path, start: i64) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
@@ -136,7 +142,7 @@ fn rejected_update_leaves_file_valid_and_next_update_recovers() {
     let dir = temp_dir("recover");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base)).unwrap();
+    create_det(&spec(&path, base)).unwrap();
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
     let before = std::fs::read(&path).unwrap();
 
@@ -180,7 +186,7 @@ fn update_in_readonly_directory_fails_cleanly_then_recovers() {
     let dir = temp_dir("readonly");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base)).unwrap();
+    create_det(&spec(&path, base)).unwrap();
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
     let before = std::fs::read(&path).unwrap();
 
@@ -231,7 +237,7 @@ fn update_with_overlong_temp_name_fails_cleanly() {
     let dir = temp_dir("longname");
     let short = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&short, base)).unwrap();
+    create_det(&spec(&short, base)).unwrap();
     update(
         &short,
         Timestamp::At(base + 10),
@@ -285,7 +291,7 @@ fn stale_temp_file_does_not_break_update() {
     let dir = temp_dir("stale_tmp");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base)).unwrap();
+    create_det(&spec(&path, base)).unwrap();
     let stale = dir.path().join(".x.rrd.rrrdb-tmp-424242-0");
     std::fs::write(&stale, b"garbage from a crashed process").unwrap();
 
@@ -303,7 +309,7 @@ fn no_temp_leak_after_mixed_success_and_failure() {
     let dir = temp_dir("no_leak");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base)).unwrap();
+    create_det(&spec(&path, base)).unwrap();
 
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap();
     let _ = update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(2.0)]).unwrap_err();
@@ -325,7 +331,7 @@ fn file_still_readable_by_rrdtool_after_failed_update() {
     let dir = temp_dir("rrdtool_ok");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base)).unwrap();
+    create_det(&spec(&path, base)).unwrap();
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
 
     // Failed update (timestamp not after last_up).
@@ -373,7 +379,7 @@ fn differential_rejected_update_matches_oracle() {
         "DS:v:GAUGE:600:U:U",
         "RRA:AVERAGE:0.5:1:10",
     ]);
-    rrrdb::create(&spec(&ours, base)).unwrap();
+    create_det(&spec(&ours, base)).unwrap();
 
     rrdtool(&[
         "update",
