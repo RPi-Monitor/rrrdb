@@ -3,8 +3,8 @@
 //! In the RRD model, `U` (unknown) is a first-class value, **never zero**.
 //! This module formalizes the decision table that determines whether a PDP
 //! is unknown, and why. It is the single source of truth for the UNKNOWN
-//! classification; [`crate::pdp::compute_pdp_new`] applies the same rules to
-//! produce the actual `pdp_new` value.
+//! classification: both [`classify_pdp`] and [`crate::pdp::compute_pdp_new`]
+//! delegate to [`decide_pdp`].
 //!
 //! Oracle-verified rules (rrdtool 1.11.0, `update_pdp_prep` in rrd_update.c):
 //! - an `UpdateValue::Unknown` submission always yields an unknown PDP;
@@ -40,58 +40,75 @@ pub enum UnknownReason {
     NoPreviousValue,
 }
 
-/// Classifies whether the PDP for one update is unknown, and why.
+/// The single shared UNKNOWN decision table (P64 A3): decides whether the
+/// PDP for one update is unknown, why, and the resulting `pdp_new` value.
 ///
-/// Returns `Some(reason)` when `pdp_new` will be unknown (NaN), `None` when
-/// it will be a known value. This is the decision table of P43; it mirrors
-/// the branches of [`crate::pdp::compute_pdp_new`] without computing the
-/// value.
+/// Returns `(Some(reason), f64::NAN)` when the PDP is unknown, `(None,
+/// pdp_new)` when it is known. Both [`classify_pdp`] and
+/// [`crate::pdp::compute_pdp_new`] delegate here, so the classification and
+/// the computed value can never diverge.
 ///
 /// The decision order matches the oracle: submitted `U` first, then
 /// heartbeat, then (for known values) the DS-type-specific rate computation
 /// and the min/max bounds check on the rate.
-pub fn classify_pdp(
+pub(crate) fn decide_pdp(
     ds: &DsDefInfo,
     pdp: &PdpPrepState,
     value: UpdateValue,
-    resolved: &ResolvedTime,
-) -> Option<UnknownReason> {
-    let interval = resolved.elapsed as f64;
+    interval: f64,
+) -> (Option<UnknownReason>, f64) {
     let mrhb = ds.heartbeat as f64;
 
     // 1. Submitted U → always unknown.
     let v = match value {
-        UpdateValue::Unknown => return Some(UnknownReason::SubmittedUnknown),
+        UpdateValue::Unknown => return (Some(UnknownReason::SubmittedUnknown), f64::NAN),
         UpdateValue::Value(v) => v,
     };
 
     // 2. Heartbeat exceeded → unknown (the oracle forces last_ds to "U"
     //    before the diff, so DERIVE also yields unknown here).
     if mrhb < interval {
-        return Some(UnknownReason::HeartbeatExceeded);
+        return (Some(UnknownReason::HeartbeatExceeded), f64::NAN);
     }
 
-    // 3. Known value: compute the rate like the oracle.
-    let rate = match ds.ds_type {
-        DsType::Gauge => v,
+    // 3. Known value: compute pdp_new and the rate like the oracle.
+    let (pdp_new, rate) = match ds.ds_type {
+        DsType::Gauge => (v * interval, v),
         DsType::Derive => {
             if pdp.last_ds == "U" {
-                return Some(UnknownReason::NoPreviousValue);
+                return (Some(UnknownReason::NoPreviousValue), f64::NAN);
             }
             // C strtod semantics: an unparseable last_ds parses as 0.0.
             let last_v = strtod_prefix(&pdp.last_ds);
-            (v - last_v) / interval
+            let pdp_new = v - last_v;
+            (pdp_new, pdp_new / interval)
         }
     };
 
-    // 4. Min/max bounds are checked on the rate; NaN rate → unknown.
+    // 4. Min/max bounds are checked on the rate; NaN rate → unknown (a NaN
+    //    rate always comes with a NaN pdp_new here).
     let below_min = ds.min.is_some_and(|min| rate < min);
     let above_max = ds.max.is_some_and(|max| rate > max);
     if rate.is_nan() || below_min || above_max {
-        return Some(UnknownReason::OutOfBounds);
+        return (Some(UnknownReason::OutOfBounds), f64::NAN);
     }
 
-    None
+    (None, pdp_new)
+}
+
+/// Classifies whether the PDP for one update is unknown, and why.
+///
+/// Returns `Some(reason)` when `pdp_new` will be unknown (NaN), `None` when
+/// it will be a known value. Delegates to the shared decision table
+/// [`decide_pdp`], which also produces the `pdp_new` value used by
+/// [`crate::pdp::compute_pdp_new`].
+pub fn classify_pdp(
+    ds: &DsDefInfo,
+    pdp: &PdpPrepState,
+    value: UpdateValue,
+    resolved: &ResolvedTime,
+) -> Option<UnknownReason> {
+    decide_pdp(ds, pdp, value, resolved.elapsed as f64).0
 }
 
 #[cfg(test)]
@@ -462,8 +479,34 @@ mod tests {
         }
     }
 
-    // 9. Cohérence classify_pdp vs compute_pdp_new : classify_pdp retourne
-    //    Some exactement quand compute_pdp_new retourne un pdp_new NaN.
+    // 9. decide_pdp (table partagée) : la moitié pdp_new du tuple.
+
+    #[test]
+    fn decide_pdp_known_gauge_returns_value_times_interval() {
+        let ds = gauge_ds(600, None, None);
+        let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Value(42.0), 10.0);
+        assert_eq!(r, (None, 420.0));
+    }
+
+    #[test]
+    fn decide_pdp_known_derive_returns_raw_diff() {
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        // pdp_new is the raw diff (150), not rate * interval computed back.
+        let r = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0);
+        assert_eq!(r, (None, 150.0));
+    }
+
+    #[test]
+    fn decide_pdp_unknown_returns_nan_with_reason() {
+        let ds = gauge_ds(600, None, None);
+        let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Unknown, 10.0);
+        assert_eq!(r.0, Some(UnknownReason::SubmittedUnknown));
+        assert!(r.1.is_nan());
+    }
+
+    // 10. Cohérence classify_pdp vs compute_pdp_new : classify_pdp retourne
+    //     Some exactement quand compute_pdp_new retourne un pdp_new NaN.
 
     #[test]
     fn classify_matches_compute_pdp_new_nan() {

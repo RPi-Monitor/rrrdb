@@ -18,8 +18,11 @@
 //!   `pdp_temp = PDP_val / (elapsed_pdp_st * step - unknown_sec - pre_unknown)`,
 //!   or NaN when `interval > heartbeat` or `unknown_sec > step / 2`.
 //! - When no boundary is crossed, `simple_update` just accumulates.
+//!
+//! The UNKNOWN decision table itself lives in [`crate::unknown`];
+//! [`compute_pdp_new`] delegates to it.
 
-use crate::api::{DsType, UpdateValue};
+use crate::api::UpdateValue;
 use crate::format::{PDP_UNKN_SEC_CNT, PDP_VAL};
 use crate::reader::{DsDefInfo, PdpPrepState};
 
@@ -92,51 +95,16 @@ pub(crate) fn strtod_prefix(s: &str) -> f64 {
 /// `update_pdp_prep`).
 ///
 /// `interval` is the elapsed time in seconds (`at - last_up`, always > 0).
+/// The UNKNOWN classification and the `pdp_new` value come from the single
+/// shared decision table [`crate::unknown::decide_pdp`] (P64 A3); this
+/// function only adds the `last_ds` string update.
 pub fn compute_pdp_new(
     ds: &DsDefInfo,
     pdp: &PdpPrepState,
     value: UpdateValue,
     interval: f64,
 ) -> PdpNew {
-    let mrhb = ds.heartbeat as f64;
-    // When the heartbeat is exceeded, the oracle forces last_ds to "U"
-    // before computing the diff (so DERIVE yields unknown).
-    let last_ds_eff = if mrhb < interval {
-        "U"
-    } else {
-        pdp.last_ds.as_str()
-    };
-
-    let mut pdp_new = f64::NAN;
-    let mut rate = f64::NAN;
-    if let UpdateValue::Value(v) = value {
-        if mrhb >= interval {
-            match ds.ds_type {
-                DsType::Gauge => {
-                    pdp_new = v * interval;
-                    rate = v;
-                }
-                DsType::Derive => {
-                    if last_ds_eff != "U" {
-                        let last_v = strtod_prefix(last_ds_eff);
-                        pdp_new = v - last_v;
-                        rate = pdp_new / interval;
-                    }
-                }
-            }
-            // Bounds are checked on the rate (oracle: "make sure pdp_temp is
-            // neither too large or too small"); an out-of-bounds rate makes
-            // pdp_new unknown.
-            if !rate.is_nan() {
-                let above_max = ds.max.is_some_and(|max| rate > max);
-                let below_min = ds.min.is_some_and(|min| rate < min);
-                if above_max || below_min {
-                    pdp_new = f64::NAN;
-                }
-            }
-        }
-    }
-
+    let (_, pdp_new) = crate::unknown::decide_pdp(ds, pdp, value, interval);
     let last_ds = match value {
         UpdateValue::Unknown => "U".to_string(),
         UpdateValue::Value(v) => format_last_ds(v),
@@ -234,6 +202,7 @@ pub(crate) fn fresh_scratch() -> [f64; crate::reader::SCRATCH_LEN] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::DsType;
 
     fn gauge_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
