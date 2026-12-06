@@ -30,7 +30,7 @@ use std::process::Command;
 use crate::common::TempDir;
 use rrrdb::{
     update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error,
-    Timestamp, UpdateValue,
+    RrdState, Timestamp, UpdateValue,
 };
 
 /// Base timestamp for all scenarios: a multiple of 10 (aligned on step 10).
@@ -1058,4 +1058,95 @@ fn create_negative_start_matches_oracle_now() {
         .unwrap()
         .as_secs() as i64;
     assert_now_start_parity(&oracle, &ours, before, after, "start=-105");
+}
+
+// ============================================================================
+// 15. P64 A4 (CA-6): last_ds parsing quirks probed on the oracle
+// ============================================================================
+
+/// Overwrites `last_ds` of DS 0 in an RRD file with a raw string (the field is
+/// `last_ds[30]`, NUL-padded — `LAST_DS_LEN` is crate-private, hence the
+/// literal). Used to seed foreign `last_ds` values the oracle CLI itself can
+/// never store (it rejects non-integer update values).
+fn seed_last_ds(path: &Path, value: &str) {
+    const LAST_DS_LEN: usize = 30;
+    let state = RrdState::open(path).unwrap();
+    let off = state.layout.pdp_prep_off;
+    let mut buf = std::fs::read(path).unwrap();
+    let mut field = [0u8; LAST_DS_LEN];
+    let bytes = value.as_bytes();
+    let n = bytes.len().min(LAST_DS_LEN - 1);
+    field[..n].copy_from_slice(&bytes[..n]);
+    buf[off..off + LAST_DS_LEN].copy_from_slice(&field);
+    std::fs::write(path, buf).unwrap();
+}
+
+/// The oracle CLI accepts `-42` as an update value and stores `last_ds =
+/// "-42"`, but its own `last_ds` parser maps a leading `-` to NaN (probed P64
+/// A4): the next DERIVE update must therefore be unknown on both sides.
+#[test]
+fn derive_negative_value_then_update_matches_oracle() {
+    let dir = temp_dir("derive_negative");
+    let ds = ds_spec("rx", DsType::Derive, 600, Some(0.0), None);
+    let (oracle, ours) = create_both(
+        &dir,
+        "neg",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["-42".into()]),
+            (BASE + 20, vec!["200".into()]),
+            (BASE + 30, vec!["150".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "negative last_ds info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "negative last_ds fetch",
+    );
+}
+
+/// Foreign `last_ds` strings the oracle CLI can never write itself: seeded
+/// byte-identically into both files, then consumed by the same update. Probed
+/// oracle behavior (P64 A4): `"inf"`/`"nan"` → NaN (unknown PDP), `"0x1p3"` →
+/// 0 (no hex support), `"1.5"` → 1 (no fraction support).
+#[test]
+fn derive_seeded_foreign_last_ds_matches_oracle() {
+    for seed in ["inf", "nan", "0x1p3", "1.5", "x42"] {
+        let dir = temp_dir(&format!("seed_{seed}"));
+        let ds = ds_spec("rx", DsType::Derive, 600, None, None);
+        let (oracle, ours) = create_both(
+            &dir,
+            "s",
+            BASE,
+            10,
+            &[ds],
+            &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+        );
+        seed_last_ds(&oracle, seed);
+        seed_last_ds(&ours, seed);
+        apply_updates(
+            &oracle,
+            &ours,
+            &[
+                (BASE + 10, vec!["100".into()]),
+                (BASE + 20, vec!["200".into()]),
+                (BASE + 35, vec!["50".into()]),
+            ],
+        );
+        let ctx = format!("seeded last_ds={seed:?}");
+        assert_info_eq(&oracle, &ours, &ctx);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
+    }
 }
