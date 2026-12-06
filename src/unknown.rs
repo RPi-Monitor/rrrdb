@@ -12,8 +12,10 @@
 //!   oracle forces `last_ds` to `"U"` before computing the diff);
 //! - the min/max bounds are checked on the **rate**, not the raw value;
 //! - `DERIVE` with `last_ds == "U"` (no previous known value) yields unknown;
-//! - `DERIVE` parses `last_ds` with C `strtod` semantics: an unparseable
-//!   string parses as `0.0`, it does **not** yield unknown.
+//! - `DERIVE` parses `last_ds` with the oracle's own parser (probed in P64 A4,
+//!   not C `strtod`): the first digit run is read as an unsigned integer, and
+//!   a string without digits (`inf`, `nan`, garbage) or with a leading `-`
+//!   yields NaN, i.e. an unknown PDP.
 
 use crate::api::{DsType, UpdateValue};
 use crate::pdp::strtod_prefix;
@@ -78,7 +80,8 @@ pub(crate) fn decide_pdp(
             if pdp.last_ds == "U" {
                 return (Some(UnknownReason::NoPreviousValue), f64::NAN);
             }
-            // C strtod semantics: an unparseable last_ds parses as 0.0.
+            // Oracle last_ds parser (P64 A4): no digit run or leading '-'
+            // parses as NaN, which makes the rate NaN → unknown below.
             let last_v = strtod_prefix(&pdp.last_ds);
             let pdp_new = v - last_v;
             (pdp_new, pdp_new / interval)
@@ -270,15 +273,39 @@ mod tests {
         assert_eq!(r, Some(UnknownReason::NoPreviousValue));
     }
 
-    // 4. last_ds illisible → strtod le parse comme 0.0 (pas unknown)
+    // 4. last_ds sans chiffre (oracle, P64 A4) → NaN → rate NaN → OutOfBounds
 
     #[test]
-    fn classify_derive_unparseable_last_ds_parses_as_zero() {
+    fn classify_derive_unparseable_last_ds_is_unknown() {
         let ds = derive_ds(600);
         let pdp = pdp_with_last("garbage", 0.0);
-        // rate = (200 - 0) / 10 = 20, pas de bornes → connu
+        // The oracle's last_ds parser yields NaN for "garbage" (probed), so
+        // rate = (200 - NaN) / 10 = NaN → unknown.
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_derive_negative_last_ds_is_unknown() {
+        // The oracle CLI accepts "-42" as an update value and stores it in
+        // last_ds, but its last_ds parser maps a leading '-' to NaN (probed
+        // in P64 A4: update -42 then 200 yields an unknown PDP).
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("-42", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_derive_fractional_last_ds_uses_integer_part() {
+        // The oracle parses "1.5" as 1 (no fraction support), probed in P64 A4.
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("1.5", 0.0);
+        // rate = (200 - 1) / 10 = 19.9, pas de bornes → connu
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
         assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(200.0), 10.0);
+        assert_eq!(pdp_new, 199.0);
     }
 
     // 5. Hors bornes min/max → OutOfBounds

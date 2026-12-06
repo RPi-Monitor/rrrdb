@@ -46,49 +46,34 @@ fn format_last_ds(v: f64) -> String {
     s
 }
 
-/// Parses a float like C `strtod`: skips leading whitespace, then parses an
-/// optional sign, digits, optional fraction and optional exponent. Returns
-/// 0.0 when no valid numeric prefix exists (strtod semantics).
+/// Parses the `last_ds` string exactly like the oracle (RRDtool 1.11.0) does.
+///
+/// Probed empirically (P64 A4, 2026-12-05, ~40 seeded-`last_ds` cases against
+/// `rrdtool update`): the oracle does **not** use C `strtod` here. It scans
+/// for the first ASCII digit, skipping every other byte, except that a `-`
+/// before the first digit yields NaN; the contiguous digit run is then
+/// accumulated as an f64 integer and everything after it is ignored. When no
+/// digit exists at all (`inf`, `nan`, `U`, garbage, empty), it yields NaN.
+/// Observed: `"-42"` → NaN, `"1.5"` → 1, `"0x1p3"` → 0, `".5"` → 5,
+/// `"x42"` → 42, `"inf"` → NaN.
 pub(crate) fn strtod_prefix(s: &str) -> f64 {
     let b = s.as_bytes();
     let mut i = 0;
-    while i < b.len() && (b[i] as char).is_whitespace() {
+    while i < b.len() && !b[i].is_ascii_digit() {
+        if b[i] == b'-' {
+            return f64::NAN;
+        }
         i += 1;
     }
-    let start = i;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
+    if i == b.len() {
+        return f64::NAN;
     }
-    let mut digits = 0;
+    let mut acc = 0.0f64;
     while i < b.len() && b[i].is_ascii_digit() {
+        acc = acc * 10.0 + f64::from(b[i] - b'0');
         i += 1;
-        digits += 1;
     }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-            digits += 1;
-        }
-    }
-    if digits == 0 {
-        return 0.0;
-    }
-    let mut end = i;
-    if end < b.len() && (b[end] == b'e' || b[end] == b'E') {
-        let mut j = end + 1;
-        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-            j += 1;
-        }
-        let exp_start = j;
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
-        }
-        if j > exp_start {
-            end = j;
-        }
-    }
-    s[start..end].parse::<f64>().unwrap_or(0.0)
+    acc
 }
 
 /// Computes `pdp_new` and the new `last_ds` for one DS (rrdtool 1.11.0
@@ -244,28 +229,42 @@ mod tests {
     // --- strtod_prefix ---
 
     #[test]
-    fn strtod_prefix_parses_plain_and_exponent_forms() {
+    fn strtod_prefix_matches_oracle_last_ds_parser() {
+        // Leading digit run parsed as an unsigned f64 integer (oracle-probed).
         assert_eq!(strtod_prefix("42"), 42.0);
-        assert_eq!(strtod_prefix("-1.5"), -1.5);
-        assert_eq!(strtod_prefix("1e3"), 1000.0);
-        assert_eq!(strtod_prefix("  2.5e-2"), 0.025);
+        assert_eq!(strtod_prefix("007"), 7.0);
         assert_eq!(strtod_prefix("12abc"), 12.0);
-        assert_eq!(strtod_prefix("abc"), 0.0);
-        assert_eq!(strtod_prefix("U"), 0.0);
-        assert_eq!(strtod_prefix(""), 0.0);
-        assert_eq!(strtod_prefix(".5"), 0.5);
-        assert_eq!(strtod_prefix("1e"), 1.0); // no exponent digits → prefix is "1"
-                                              // Uppercase exponent marker must be recognized too (kills the
-                                              // `b[end] == b'E'` → `!=` mutant).
-        assert_eq!(strtod_prefix("1.5E3"), 1500.0);
-        assert_eq!(strtod_prefix("2E-1"), 0.2);
-        // Sign and exponent-sign combinations (branch coverage).
         assert_eq!(strtod_prefix("+5"), 5.0);
-        assert_eq!(strtod_prefix("1e+3"), 1000.0);
-        assert_eq!(strtod_prefix("1E+2"), 100.0);
-        assert_eq!(strtod_prefix("-2.5E-1"), -0.25);
-        assert_eq!(strtod_prefix("   "), 0.0); // whitespace only
-        assert_eq!(strtod_prefix("1e+"), 1.0); // sign, no exponent digits
+        assert_eq!(strtod_prefix(" 42"), 42.0);
+        assert_eq!(strtod_prefix("9007199254740992"), 9007199254740992.0);
+        assert_eq!(
+            strtod_prefix("18446744073709551616"),
+            18446744073709551616.0
+        );
+        // The first digit run wins; other characters are skipped before it.
+        assert_eq!(strtod_prefix("x42"), 42.0);
+        assert_eq!(strtod_prefix(".5"), 5.0);
+        assert_eq!(strtod_prefix("inf5"), 5.0);
+        assert_eq!(strtod_prefix("nan(123)"), 123.0);
+        // '.', 'e', 'x' terminate the digit run: no fraction, exponent or hex.
+        assert_eq!(strtod_prefix("1.5"), 1.0);
+        assert_eq!(strtod_prefix("0.5"), 0.0);
+        assert_eq!(strtod_prefix("1e3"), 1.0);
+        assert_eq!(strtod_prefix("0x1p3"), 0.0);
+        assert_eq!(strtod_prefix("4x2"), 4.0);
+        assert_eq!(strtod_prefix("3-4"), 3.0);
+        // '-' before the first digit, or no digit at all → NaN (oracle quirk:
+        // "inf", "nan", "U", garbage and the empty string all yield NaN).
+        assert!(strtod_prefix("-1.5").is_nan());
+        assert!(strtod_prefix("-3").is_nan());
+        assert!(strtod_prefix("x-3").is_nan());
+        assert!(strtod_prefix("inf").is_nan());
+        assert!(strtod_prefix("infinity").is_nan());
+        assert!(strtod_prefix("nan").is_nan());
+        assert!(strtod_prefix("U").is_nan());
+        assert!(strtod_prefix("abc").is_nan());
+        assert!(strtod_prefix("").is_nan());
+        assert!(strtod_prefix("   ").is_nan());
     }
 
     // --- compute_pdp_new ---
