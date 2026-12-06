@@ -19,7 +19,7 @@ fn temp_dir(tag: &str) -> TempDir {
 fn minimal_spec(path: &Path) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
-        start: Timestamp::At(0),
+        start: Timestamp::At(10),
         step: 10,
         data_sources: vec![DataSourceSpec {
             name: "value".into(),
@@ -87,7 +87,7 @@ fn open_validates_a_file_created_by_create() {
     assert_eq!(st.ds_cnt, 1);
     assert_eq!(st.rra_cnt, 1);
     assert_eq!(st.pdp_step, 10);
-    assert_eq!(st.last_up, 0);
+    assert_eq!(st.last_up, 10);
     assert_eq!(st.last_up_usec, 0);
     assert_eq!(st.ds_defs.len(), 1);
     assert_eq!(st.ds_defs[0].name, "value");

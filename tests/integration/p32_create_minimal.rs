@@ -24,7 +24,7 @@ fn temp_dir(tag: &str) -> TempDir {
 fn minimal_spec(path: &Path) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
-        start: Timestamp::At(0),
+        start: Timestamp::At(10),
         step: 10,
         data_sources: vec![DataSourceSpec {
             name: "value".into(),
@@ -84,7 +84,7 @@ fn create_minimal_matches_rrdtool_info_and_dump() {
         "rra[0].cur_row = 0",
         "rra[0].cdp_prep[0].value = NaN",
         "step = 10",
-        "last_update = 0",
+        "last_update = 10",
     ] {
         assert!(
             info.contains(expected),
@@ -102,7 +102,7 @@ fn create_minimal_matches_rrdtool_info_and_dump() {
     for expected in [
         "<version>0003</version>",
         "<step>10</step>",
-        "<lastupdate>0</lastupdate>",
+        "<lastupdate>10</lastupdate>",
         "<name> value </name>",
         "<type> GAUGE </type>",
         "<minimal_heartbeat>600</minimal_heartbeat>",

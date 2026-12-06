@@ -75,11 +75,13 @@ here; each one is an explicit, documented decision (see
 3. **`Timestamp::Now` uses whole seconds** (`last_up_usec = 0`); the oracle
    CLI also truncates to seconds. Sub-second updates are not part of the
    supported perimeter.
-4. **`last_up` with `--start 0`**: the oracle CLI replaces a zero `--start`
-   with the current time (`last_up` = now even with `--start 0`, ADR-014
-   item 6); the crate accepts `start = 0` and writes `last_up = 0`
-   (`last_up = spec.start`, `src/lib.rs`). Accepted difference, documented
-   in ADR-014 item 6.
+
+Non-positive `start` is **not** an accepted difference anymore: since P64
+(action D1 impl., REQ-2, decided 2026-12-05), any non-positive `start`
+(`Timestamp::At(t)` with `t <= 0`) behaves as `Timestamp::Now` in `create`,
+exactly like the oracle CLI (`--start 0` and `--start -105` both yield
+`last_update = now`). Verified by `create_start_zero_matches_oracle_now` and
+`create_negative_start_matches_oracle_now` in `tests/integration/p50_differential.rs`.
 
 ## Engine semantics verified by the differential suite
 

@@ -18,7 +18,7 @@ fn temp_dir(tag: &str) -> TempDir {
 fn minimal_spec(path: &Path) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
-        start: Timestamp::At(0),
+        start: Timestamp::At(10),
         step: 10,
         data_sources: vec![DataSourceSpec {
             name: "value".into(),

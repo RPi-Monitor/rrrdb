@@ -921,3 +921,140 @@ fn create_on_existing_file_parity() {
     rrrdb::create(&s).unwrap();
     assert_info_eq(&opath, &mpath, "create on existing file (overwrite)");
 }
+
+// ============================================================================
+// D1 (P64, REQ-2): non-positive start behaves as `Now`, like the oracle CLI
+// ============================================================================
+
+/// Extracts the `last_update` integer from `rrdtool info` output.
+fn last_update_of(path: &Path) -> i64 {
+    let info = rrdtool(&["info", path.to_str().unwrap()]);
+    let line = info
+        .lines()
+        .find(|l| l.starts_with("last_update = "))
+        .expect("last_update line");
+    line.trim_start_matches("last_update = ")
+        .parse()
+        .expect("integer last_update")
+}
+
+/// Normalizes `rrdtool info` like [`normalize_info`] but also strips the
+/// `last_update` and `unknown_sec` lines (used when both files legitimately
+/// hold "now", which may differ by a second between the two create calls —
+/// the values converge after the first update).
+fn normalize_info_no_lastup(s: &str) -> String {
+    let mut out = String::new();
+    for line in s.lines() {
+        let t = line.trim_end();
+        if t.starts_with("filename =") || t.starts_with("last_update =") {
+            continue;
+        }
+        if t.contains(".cur_row =") || t.contains(".unknown_sec =") {
+            continue;
+        }
+        out.push_str(&normalize_locale(t));
+        out.push('\n');
+    }
+    out
+}
+
+/// Asserts that both files have `last_update` in `[before, after]` and that
+/// their normalized info (minus `last_update`) and fetch results match.
+fn assert_now_start_parity(oracle: &Path, ours: &Path, before: i64, after: i64, ctx: &str) {
+    let o_lu = last_update_of(oracle);
+    let m_lu = last_update_of(ours);
+    assert!(
+        before <= o_lu && o_lu <= after,
+        "{ctx}: oracle last_update={o_lu} not in [{before}, {after}]"
+    );
+    assert!(
+        before <= m_lu && m_lu <= after,
+        "{ctx}: crate last_update={m_lu} not in [{before}, {after}]"
+    );
+    let oi = normalize_info_no_lastup(&rrdtool(&["info", oracle.to_str().unwrap()]));
+    let mi = normalize_info_no_lastup(&rrdtool(&["info", ours.to_str().unwrap()]));
+    assert_eq!(
+        oi, mi,
+        "info mismatch ({ctx}):\n--- oracle ---\n{oi}\n--- ours ---\n{mi}"
+    );
+    // Apply one update past both last_up values and compare fetch.
+    let upd_ts = after + 100;
+    rrdtool(&["update", oracle.to_str().unwrap(), &format!("{upd_ts}:42")]);
+    update(ours, Timestamp::At(upd_ts), &[UpdateValue::Value(42.0)]).unwrap();
+    assert_info_eq(oracle, ours, &format!("{ctx} after update"));
+    assert_fetch_eq(oracle, ours, "AVERAGE", upd_ts - 200, upd_ts + 10, 10, ctx);
+}
+
+/// `Timestamp::At(0)` behaves as `Now` in the crate (D1, REQ-2): the resulting
+/// file must match an oracle file created with `--start now` (the CLI's
+/// "now" — note the CLI parses a bare `0` as AT-style midnight, so the
+/// equivalent oracle expression of the crate's non-positive start is `now`).
+#[test]
+fn create_start_zero_matches_oracle_now() {
+    let dir = temp_dir("start_zero");
+    let oracle = dir.path().join("o.rrd");
+    let ours = dir.path().join("m.rrd");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    rrdtool(&[
+        "create",
+        oracle.to_str().unwrap(),
+        "--step",
+        "10",
+        "--start",
+        "now",
+        "DS:v:GAUGE:600:U:U",
+        "RRA:AVERAGE:0.5:1:10",
+    ]);
+    rrrdb::create(&spec(
+        &ours,
+        0,
+        10,
+        vec![gauge("v", 600)],
+        vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
+    ))
+    .unwrap();
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert_now_start_parity(&oracle, &ours, before, after, "start=0");
+}
+
+/// `Timestamp::At(-105)` behaves as `Now` in the crate (D1, REQ-2), matching
+/// the oracle created with `--start now`.
+#[test]
+fn create_negative_start_matches_oracle_now() {
+    let dir = temp_dir("start_neg");
+    let oracle = dir.path().join("o.rrd");
+    let ours = dir.path().join("m.rrd");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    rrdtool(&[
+        "create",
+        oracle.to_str().unwrap(),
+        "--step",
+        "10",
+        "--start",
+        "now",
+        "DS:v:GAUGE:600:U:U",
+        "RRA:AVERAGE:0.5:1:10",
+    ]);
+    rrrdb::create(&spec(
+        &ours,
+        -105,
+        10,
+        vec![gauge("v", 600)],
+        vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
+    ))
+    .unwrap();
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert_now_start_parity(&oracle, &ours, before, after, "start=-105");
+}

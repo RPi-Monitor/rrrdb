@@ -41,7 +41,7 @@ fn temp_dir(tag: &str) -> TempDir {
 fn rpi_monitor_spec(path: &Path) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
-        start: Timestamp::At(0),
+        start: Timestamp::At(10),
         step: 10,
         data_sources: vec![DataSourceSpec {
             name: "value".into(),
@@ -68,7 +68,7 @@ fn rpi_monitor_spec(path: &Path) -> CreateSpec {
 fn single_rra_spec(path: &Path, pdp_per_cdp: u64, rows: u64) -> CreateSpec {
     CreateSpec {
         path: path.to_path_buf(),
-        start: Timestamp::At(0),
+        start: Timestamp::At(10),
         step: 10,
         data_sources: vec![DataSourceSpec {
             name: "value".into(),
@@ -151,7 +151,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_info() {
         "ds[value].value = NaN",
         "ds[value].unknown_sec = 0",
         "step = 10",
-        "last_update = 0",
+        "last_update = 10",
     ] {
         assert!(
             info.contains(expected),
@@ -189,7 +189,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_dump() {
     for expected in [
         "<version>0003</version>",
         "<step>10</step>",
-        "<lastupdate>0</lastupdate>",
+        "<lastupdate>10</lastupdate>",
         "<name> value </name>",
         "<type> GAUGE </type>",
         "<minimal_heartbeat>600</minimal_heartbeat>",

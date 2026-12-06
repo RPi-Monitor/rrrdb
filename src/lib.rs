@@ -170,12 +170,19 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
 pub fn create(spec: &CreateSpec) -> Result<(), Error> {
     spec.validate()?;
 
-    let last_up = match spec.start {
-        // A system clock before the Unix epoch is not an error here: fall
-        // back to 0 (the write path re-checks the native time_t range).
-        Timestamp::Now => SystemTime::now()
+    // A system clock before the Unix epoch is not an error here: fall
+    // back to 0 (the write path re-checks the native time_t range).
+    let now_secs = || {
+        SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    };
+    let last_up = match spec.start {
+        Timestamp::Now => now_secs(),
+        // D1 (P64, REQ-2): any non-positive start behaves as `Now`,
+        // exactly like the oracle CLI (`rrdtool create --start 0` /
+        // `--start -105` both yield `last_update = now`).
+        Timestamp::At(t) if t <= 0 => now_secs(),
         Timestamp::At(t) => t,
     };
     let image = build_image(spec, last_up)?;
@@ -462,7 +469,7 @@ mod tests {
     fn minimal_spec(path: &Path) -> CreateSpec {
         CreateSpec {
             path: path.to_path_buf(),
-            start: Timestamp::At(0),
+            start: Timestamp::At(1),
             step: 10,
             data_sources: vec![DataSourceSpec {
                 name: "value".into(),
@@ -507,7 +514,7 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
         assert_eq!(&bytes[4..9], b"0003\0");
-        assert_eq!(read_last_up(&path, 10), 0);
+        assert_eq!(read_last_up(&path, 10), 1);
         // The directory holds exactly the target file: no temp file left.
         let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(entries.len(), 1);
@@ -673,6 +680,55 @@ mod tests {
             .as_secs() as i64;
         let mut spec = minimal_spec(&path);
         spec.start = Timestamp::Now;
+        create(&spec).unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let last_up = read_last_up(&path, 10);
+        assert!(
+            before <= last_up && last_up <= after,
+            "last_up={last_up} not in [{before}, {after}]"
+        );
+    }
+
+    /// D1 (P64, REQ-2): `Timestamp::At(0)` must behave like `Timestamp::Now`,
+    /// exactly like the oracle CLI (`rrdtool create --start 0`).
+    #[test]
+    fn create_with_zero_start_sets_last_update_near_now() {
+        let dir = test_dir("zero");
+        let path = dir.path().join("x.rrd");
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut spec = minimal_spec(&path);
+        spec.start = Timestamp::At(0);
+        create(&spec).unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let last_up = read_last_up(&path, 10);
+        assert!(
+            before <= last_up && last_up <= after,
+            "last_up={last_up} not in [{before}, {after}]"
+        );
+    }
+
+    /// D1 (P64, REQ-2): a negative `Timestamp::At(t)` must behave like
+    /// `Timestamp::Now`, exactly like the oracle CLI
+    /// (`rrdtool create --start -105`).
+    #[test]
+    fn create_with_negative_start_sets_last_update_near_now() {
+        let dir = test_dir("negative");
+        let path = dir.path().join("x.rrd");
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut spec = minimal_spec(&path);
+        spec.start = Timestamp::At(-105);
         create(&spec).unwrap();
         let after = SystemTime::now()
             .duration_since(UNIX_EPOCH)

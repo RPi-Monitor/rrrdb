@@ -182,21 +182,21 @@ fn rrd_state_resolve_time_against_real_file() {
 fn rrd_state_resolve_time_step_offset_within_step() {
     let dir = temp_dir("offset");
     let path = dir.path().join("x.rrd");
-    rrrdb::create(&spec_with_start(&path, 0, 300)).unwrap();
+    rrrdb::create(&spec_with_start(&path, 1_000_000_000, 300)).unwrap();
     let st = RrdState::open(&path).unwrap();
 
     // 137 s after start, step = 300 → 0 steps, offset 137.
-    let r = st.resolve_time(Timestamp::At(137)).unwrap();
+    let r = st.resolve_time(Timestamp::At(1_000_000_137)).unwrap();
     assert_eq!(r.steps_elapsed, 0);
     assert_eq!(r.step_offset, 137);
 
     // 300 s after start → exactly 1 step, offset 0.
-    let r = st.resolve_time(Timestamp::At(300)).unwrap();
+    let r = st.resolve_time(Timestamp::At(1_000_000_300)).unwrap();
     assert_eq!(r.steps_elapsed, 1);
     assert_eq!(r.step_offset, 0);
 
     // 301 s → 1 step, offset 1.
-    let r = st.resolve_time(Timestamp::At(301)).unwrap();
+    let r = st.resolve_time(Timestamp::At(1_000_000_301)).unwrap();
     assert_eq!(r.steps_elapsed, 1);
     assert_eq!(r.step_offset, 1);
 }
