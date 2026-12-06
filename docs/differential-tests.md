@@ -100,3 +100,13 @@ and the CDP/ring write semantics (`rra_step_cnt` capped at `row_cnt`,
 `cur_row` advanced before the write, first row = `CDP_primary_val`, rest =
 `CDP_secondary_val`, `pdp_cnt == 1` handled via `reset_cdp` /
 `update_aberrant_cdps`).
+
+The `last_ds` parser was probed directly (P64 A4, ~40 seeded-`last_ds`
+cases): the oracle does **not** use C `strtod` there. It reads the first
+contiguous digit run as an unsigned integer (`x42` → 42, `.5` → 5,
+`1.5` → 1, `0x1p3` → 0) and maps a leading `-` or any digit-less string
+(`inf`, `nan`, `U`, garbage) to NaN — so an oracle-stored `last_ds = "-42"`
+makes the next DERIVE update unknown. Verified by
+`derive_negative_value_then_update_matches_oracle` and
+`derive_seeded_foreign_last_ds_matches_oracle` in
+`tests/integration/p50_differential.rs`.
