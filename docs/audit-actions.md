@@ -89,7 +89,7 @@ re-triage survivors, and update the affected ADRs in one commit series.
 |---|---|---|---|
 | Done | A1 | Shared atomic-write helper for `create` + `update`; fsync temp before rename in both; extend ADR-018 | CA-1 |
 | Done | A2 | `#[doc(hidden)]` on `write_skeleton`/`SkeletonSpec`/`skeleton_len` | CA-2 |
-|  | A3 | Single UNKNOWN classification shared by `classify_pdp` and `compute_pdp_new` | CA-5 |
+| Done | A3 | Single UNKNOWN classification shared by `classify_pdp` and `compute_pdp_new` | CA-5 |
 |  | A4 | Oracle probe for non-finite `last_ds`; extend `strtod_prefix` (`inf`/`infinity`/`nan`, hex) if confirmed; add differential test | CA-6 |
 |  | A5 | Repoint the four ADR-009 comments to ADR-013 | CA-9 |
 |  | A6 | Policy for impossible-state guards: document as invariants, convert to `debug_assert!` where it protects a real invariant (e.g. `pdp_step > 0`, `validate()` precondition — see also A15); keep behavior identical | CA-11 |
