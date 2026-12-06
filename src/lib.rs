@@ -54,6 +54,12 @@ use format::{
 };
 
 /// Parameters of the P02 skeleton: 1 `GAUGE` DS, 1 `AVERAGE` RRA.
+///
+/// Legacy P02 prototype API: kept `pub` for the integration and internal
+/// tests, but hidden from the public documentation — it is stringly typed
+/// and not part of the typed public contract (ADR-008). Use [`CreateSpec`]
+/// with [`create`] instead.
+#[doc(hidden)]
 pub struct SkeletonSpec {
     /// Base step in seconds (`pdp_step`).
     pub step: u64,
@@ -75,6 +81,7 @@ pub struct SkeletonSpec {
     pub row_cnt: u64,
 }
 
+#[doc(hidden)]
 impl Default for SkeletonSpec {
     fn default() -> Self {
         Self {
@@ -103,6 +110,11 @@ fn invalid_input(e: format::FormatError) -> io::Error {
 /// ADR-005: never truncates an existing file — fails with
 /// [`io::ErrorKind::AlreadyExists`] instead; replacement is an explicit
 /// decision of the caller (the `overwrite` option of [`crate::CreateSpec`]).
+///
+/// Legacy P02 prototype API: hidden from the public documentation (stringly
+/// typed, not part of the ADR-008 contract); kept `pub` for tests. Use
+/// [`create`] with a [`CreateSpec`] instead.
+#[doc(hidden)]
 pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
     // Build and validate all structures before touching the filesystem, so
     // an invalid spec never leaves a partial file behind.
@@ -154,6 +166,10 @@ pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
 
 /// Expected total size of the skeleton file for the compilation target,
 /// including C alignment padding. Returns `None` if the size overflows.
+///
+/// Legacy P02 prototype API: hidden from the public documentation; kept `pub`
+/// for tests.
+#[doc(hidden)]
 pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
     format::compute_layout(1, 1, &[row_cnt]).map(|l| l.total_len)
 }
