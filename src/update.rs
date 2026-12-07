@@ -180,9 +180,16 @@ pub(crate) fn plan_update(
                 let open_pdp_new: Vec<f64> = pdp_new
                     .iter()
                     .map(|pn| {
-                        if pn.is_nan() || interval <= 0.0 {
+                        if pn.is_nan() {
                             f64::NAN
                         } else {
+                            // Invariant (ADR-026, audit action A6): interval
+                            // = resolved.elapsed as f64 with elapsed > 0
+                            // enforced by resolve_update_time, so interval
+                            // <= 0.0 is impossible here (the old runtime check
+                            // was already documented as an equivalent mutant,
+                            // ADR-021 n°6).
+                            debug_assert!(interval > 0.0);
                             pn * sec_open_pdp as f64 / interval
                         }
                     })

@@ -228,8 +228,11 @@ pub fn create_with_cur_row(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Er
 fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
     spec.validate()?;
 
-    // A system clock before the Unix epoch is not an error here: fall
-    // back to 0 (the write path re-checks the native time_t range).
+    // Invariant policy (ADR-026, audit action A6): a pre-epoch system clock
+    // is not impossible (misconfigured host), so the fallback to 0 stays as
+    // ordinary defensive code; the write path re-checks the native time_t
+    // range. The `i64::try_from` failure arm needs as_secs > i64::MAX
+    // (~292 billion years), so the i64::MAX fallback never fires in practice.
     let now_secs = || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -261,6 +264,9 @@ fn draw_cur_rows(rows: &[u64]) -> Vec<u64> {
 
     static DRAW: AtomicU64 = AtomicU64::new(0);
     let pid = u64::from(std::process::id());
+    // Invariant policy (ADR-026, audit action A6): same pre-epoch-clock
+    // fallback as create_inner's now_secs; the u64::MAX arm needs ~584 years
+    // of uptime, so it never fires in practice.
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));

@@ -127,11 +127,20 @@ pub fn process_pdp_st(
         scratch[PDP_VAL] += pdp_new / interval * pre_int;
     }
 
+    // Invariant (ADR-026, audit action A6): a u_cnt scratch slot is decoded
+    // by read_unival_cnt as `unsigned long as f64` (always >= 0, whatever
+    // the file bits) and only assigned non-negative values, so the former
+    // `.max(0.0)` clamp was redundant: Rust's `f64 as u64` cast is saturating
+    // (negatives/NaN -> 0) and yields the same value for every f64.
     let unkn = if scratch[PDP_UNKN_SEC_CNT].is_nan() {
         0
     } else {
-        scratch[PDP_UNKN_SEC_CNT].max(0.0) as u64
+        scratch[PDP_UNKN_SEC_CNT] as u64
     };
+    // Invariant (ADR-026, audit action A6): with step <= i64::MAX (validated
+    // in CreateSpec, audit action A8) and elapsed_pdp_st <= elapsed + step,
+    // the product cannot reach u64::MAX, so saturating_mul never saturates;
+    // kept (no branch, no mutant) as a cheap belt-and-braces.
     let diff_pdp_st = elapsed_pdp_st.saturating_mul(pdp_step);
     let pdp_temp = if interval > mrhb || (pdp_step as f64 / 2.0) < unkn as f64 {
         f64::NAN
@@ -161,11 +170,15 @@ pub fn simple_update(
 ) -> PdpPrepState {
     let mut scratch = pdp.scratch;
     if pdp_new.is_nan() {
-        let add = interval.floor().max(0.0) as u64;
+        // Invariant (ADR-026, audit action A6): interval > 0 (enforced by
+        // resolve_update_time) and the u_cnt slot is >= 0 (see
+        // process_pdp_st); the `f64 as u64` saturating cast makes the former
+        // `.max(0.0)` clamps redundant.
+        let add = interval.floor() as u64;
         let cur = if scratch[PDP_UNKN_SEC_CNT].is_nan() {
             0
         } else {
-            scratch[PDP_UNKN_SEC_CNT].max(0.0) as u64
+            scratch[PDP_UNKN_SEC_CNT] as u64
         };
         scratch[PDP_UNKN_SEC_CNT] = cur.saturating_add(add) as f64;
     } else if scratch[PDP_VAL].is_nan() {

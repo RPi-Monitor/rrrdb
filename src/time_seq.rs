@@ -71,9 +71,11 @@ pub fn resolve_update_time(
 ) -> Result<ResolvedTime, Error> {
     let at = match ts {
         Timestamp::Now => {
-            // A system clock before the Unix epoch (never happens in
-            // practice) falls back to 0; `as i64` is exact for any realistic
-            // timestamp (year < 292 billion).
+            // Invariant policy (ADR-026, audit action A6): a system clock
+            // before the Unix epoch is not impossible (misconfigured host),
+            // so the fallback to 0 stays as ordinary defensive code, not a
+            // debug_assert. `as i64` is exact for any realistic timestamp
+            // (year < 292 billion).
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
@@ -103,9 +105,12 @@ pub fn resolve_update_time(
     // preserves the value exactly.
     let elapsed = elapsed_i64 as u64;
 
-    // pdp_step > 0 is guaranteed by RrdState validation (P40); a zero step
-    // here would be a programming error, but we guard anyway to avoid a
-    // division by zero panic.
+    // Invariant (ADR-026, audit action A6): pdp_step > 0 is guaranteed by
+    // RrdState validation (the reader rejects a zero step), so in production
+    // this branch is unreachable. resolve_update_time is pub, though, so the
+    // check stays as structured input validation for direct callers (and
+    // avoids a division-by-zero panic); it is deliberately not converted to
+    // debug_assert!.
     if pdp_step == 0 {
         return Err(Error::InvalidTimestamp(
             "base step (pdp_step) is zero".into(),

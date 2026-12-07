@@ -781,7 +781,10 @@ impl PdpPrep {
         let mut scratch = [0.0; PAR_COUNT];
         scratch[PDP_UNKN_SEC_CNT] = unknown_sec as f64;
         scratch[PDP_VAL] = NAN_UNKNOWN;
-        // "U" always fits in last_ds[30]; fall back to an empty field otherwise.
+        // Invariant (ADR-026, audit action A6): the constant "U" always fits
+        // in last_ds[30], so the fallback branch is unreachable. It stays
+        // because unwrap/expect are forbidden in production code (RULES.md
+        // §1); the empty field is a safe placeholder, not an error path.
         let last_ds =
             FixedStr::new("U").unwrap_or_else(|_| FixedStr::from_bytes([0u8; LAST_DS_LEN]));
         Self { last_ds, scratch }
