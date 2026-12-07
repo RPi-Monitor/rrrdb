@@ -269,6 +269,15 @@ impl CreateSpec {
                 self.step
             )));
         }
+        // The update math uses pdp_step as a signed long (`pdp_step as i64`
+        // in time_seq::resolve_update_time would silently wrap above
+        // i64::MAX), so bound step to the oracle's signed-long range (CA-13).
+        if self.step > i64::MAX as u64 {
+            return Err(Error::InvalidSpec(format!(
+                "step ({}) exceeds i64::MAX (pdp_step is used as a signed long)",
+                self.step
+            )));
+        }
         if let Timestamp::At(t) = self.start {
             if !crate::fits_time_t(t, crate::TIME_T_SIZE) {
                 return Err(Error::InvalidSpec(format!(
@@ -508,6 +517,23 @@ mod tests {
         spec.data_sources = vec![ds("value")];
         spec.archives.clear();
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
+    }
+
+    // 64-bit only: on 32-bit targets the native-ulong check already rejects
+    // anything above u32::MAX, which is far below i64::MAX (CA-13).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn step_above_i64_max_is_rejected() {
+        let mut spec = create_spec();
+        spec.step = i64::MAX as u64 + 1;
+        let err = spec.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref msg) if msg.contains("i64::MAX")),
+            "got {err:?}"
+        );
+        // Boundary: exactly i64::MAX stays accepted.
+        spec.step = i64::MAX as u64;
+        assert!(spec.validate().is_ok());
     }
 
     #[test]

@@ -123,6 +123,7 @@ pub fn resolve_update_time(
     // Absolute step boundaries (rrdtool 1.11.0 calculate_elapsed_steps).
     // Rust's `%` on i64 is truncated like C's, so the formulas match the
     // oracle for negative timestamps too.
+    // Exact cast: CreateSpec::validate guarantees step <= i64::MAX as u64 (CA-13).
     let step_i = pdp_step as i64;
     let proc_pdp_st = last_up - last_up % step_i;
     let occu_pdp_st = at - at % step_i;
