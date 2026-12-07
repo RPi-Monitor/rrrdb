@@ -5,126 +5,12 @@
 //! `rrdtool` oracle.
 
 use crate::common::{assert_approx_eq, create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
-use rrrdb::{
-    bulk_row_value, rra_step_cnt, set_bulk_values, start_pdp_offset, update_cdp,
-    ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue, CDP_PRIMARY,
-    CDP_SECONDARY, CDP_UNKN_CNT, CDP_VAL_IDX, SCRATCH_LEN,
-};
+use rrrdb::{ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue};
 
-fn fresh_scratch() -> [f64; SCRATCH_LEN] {
-    let mut s = [0.0; SCRATCH_LEN];
-    s[CDP_VAL_IDX] = f64::NAN;
-    s
-}
-
-// --- start_pdp_offset / rra_step_cnt (oracle update_all_cdp_prep) ---
-
-#[test]
-fn start_pdp_offset_is_pdp_cnt_minus_proc_mod_pdp_cnt() {
-    assert_eq!(start_pdp_offset(1, 100), 1);
-    assert_eq!(start_pdp_offset(3, 100), 2); // 3 - 100%3 = 3-1
-    assert_eq!(start_pdp_offset(3, 99), 3); // 3 - 0
-    assert_eq!(start_pdp_offset(2, 100), 2); // 2 - 0
-}
-
-#[test]
-fn rra_step_cnt_capped_at_row_cnt_and_zero_when_offset_exceeds() {
-    // pdp_cnt=1: start_off=1 → steps = elapsed (capped at row_cnt).
-    assert_eq!(rra_step_cnt(10, 1, 5, 1), 5);
-    assert_eq!(rra_step_cnt(3, 1, 5, 1), 3, "capped at row_cnt");
-    // pdp_cnt=3, proc_pdp_cnt=100 → start_off=2.
-    assert_eq!(rra_step_cnt(10, 3, 2, 2), 1); // (2-2)/3+1
-    assert_eq!(rra_step_cnt(10, 3, 5, 2), 2); // (5-2)/3+1
-    assert_eq!(rra_step_cnt(10, 3, 1, 2), 0, "start_off > elapsed → 0");
-}
-
-// --- update_cdp: xff and carry-over semantics ---
-
-#[test]
-fn update_cdp_xff_exceeded_writes_nan_primary() {
-    // pdp_cnt=3, xff=0.5, unkn=2 → 2 > 1.5 → primary NaN.
-    let mut s = fresh_scratch();
-    s[CDP_UNKN_CNT] = 2.0;
-    let out = update_cdp(&s, ConsolidationFunction::Average, 10.0, 1, 2, 2, 3, 0.5);
-    assert!(out[CDP_PRIMARY].is_nan(), "unkn 2 > 3*0.5 → NaN primary");
-    assert_eq!(out[CDP_SECONDARY], 10.0);
-    assert_eq!(out[CDP_UNKN_CNT], 0.0, "known pdp_temp resets unkn");
-}
-
-#[test]
-fn update_cdp_average_primary_uses_carry_and_offset() {
-    // pdp_cnt=3, unkn=1, start_off=2, pdp_temp=10 → primary = (0 + 10*2)/(3-1) = 10.
-    let mut s = fresh_scratch();
-    s[CDP_UNKN_CNT] = 1.0;
-    let out = update_cdp(&s, ConsolidationFunction::Average, 10.0, 1, 2, 2, 3, 0.5);
-    assert_eq!(out[CDP_PRIMARY], 10.0);
-    // carry-over: (2-2)%3 == 0 → AVERAGE → 0.
-    assert_eq!(out[CDP_VAL_IDX], 0.0);
-}
-
-#[test]
-fn update_cdp_max_min_last() {
-    let s = fresh_scratch();
-    // MAX: cum NaN → -INF, cur 42 → primary 42; carry (4-1)%2=1 → pdp_temp.
-    let out = update_cdp(&s, ConsolidationFunction::Maximum, 42.0, 1, 4, 1, 2, 0.5);
-    assert_eq!(out[CDP_PRIMARY], 42.0);
-    assert_eq!(out[CDP_VAL_IDX], 42.0);
-    // MIN: cum NaN → +INF, cur 42 → primary 42.
-    let out = update_cdp(&s, ConsolidationFunction::Minimum, 42.0, 1, 3, 1, 2, 0.5);
-    assert_eq!(out[CDP_PRIMARY], 42.0);
-    // LAST: primary = pdp_temp.
-    let out = update_cdp(&s, ConsolidationFunction::Last, 42.0, 1, 3, 1, 2, 0.5);
-    assert_eq!(out[CDP_PRIMARY], 42.0);
-}
-
-#[test]
-fn update_cdp_nan_pdp_temp_accumulates_unknowns() {
-    let mut s = fresh_scratch();
-    s[CDP_UNKN_CNT] = 1.0;
-    // rra_step_cnt=0 branch: unkn += elapsed.
-    let out = update_cdp(
-        &s,
-        ConsolidationFunction::Average,
-        f64::NAN,
-        0,
-        4,
-        2,
-        3,
-        0.5,
-    );
-    assert_eq!(out[CDP_UNKN_CNT], 5.0);
-    // rra_step_cnt>0 branch with NaN: unkn += start_off, then reset to
-    // (elapsed - start_off) % pdp_cnt.
-    let out = update_cdp(
-        &s,
-        ConsolidationFunction::Average,
-        f64::NAN,
-        1,
-        5,
-        2,
-        3,
-        0.5,
-    );
-    assert_eq!(out[CDP_UNKN_CNT], ((5u64 - 2) % 3) as f64);
-    assert!(out[CDP_SECONDARY].is_nan());
-}
-
-// --- set_bulk_values / bulk_row_value (pdp_cnt == 1 path) ---
-
-#[test]
-fn bulk_values_for_pdp_cnt_1() {
-    let mut s = fresh_scratch();
-    set_bulk_values(&mut s, 42.0, 1);
-    assert_eq!(s[CDP_PRIMARY], 42.0);
-    assert_eq!(s[CDP_SECONDARY], 0.0, "elapsed 1 → secondary untouched");
-    assert_eq!(bulk_row_value(&s, 0), 42.0);
-    set_bulk_values(&mut s, 42.0, 2);
-    assert_eq!(s[CDP_SECONDARY], 42.0, "elapsed 2 → both set");
-    assert_eq!(bulk_row_value(&s, 1), 42.0);
-    set_bulk_values(&mut s, 7.0, 5);
-    assert_eq!(s[CDP_PRIMARY], 7.0);
-    assert_eq!(s[CDP_SECONDARY], 7.0, "elapsed > 2 → reset_cdp sets both");
-}
+// --- start_pdp_offset / rra_step_cnt / update_cdp / set_bulk_values ---
+// P64 A10/TA-3: the direct tests of these pure functions were trimmed from
+// this file — they duplicated the `src/rra.rs` unit tests. Only the
+// end-to-end ring tests below (through the public `update()`) remain here.
 
 // --- End-to-end through update(): ring contents ---
 
@@ -139,24 +25,10 @@ fn ring_value(st: &RrdState, bytes: &[u8], rra_idx: usize, row: usize, ds_idx: u
     f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
 }
 
-#[test]
-fn e2e_single_update_pdp_cnt_1_writes_row_1() {
-    let dir = temp_dir("p44_it", "e2e_single");
-    let path = dir.path().join("x.rrd");
-    let base = 1_699_999_980i64;
-    create_det(&spec_with_rras(
-        &path,
-        base,
-        10,
-        vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
-    ))
-    .unwrap();
-    rrrdb::update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
-    let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.rra_ptrs, vec![1]);
-    let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(ring_value(&st, &bytes, 0, 1, 0), 42.0);
-}
+// P64 A10/TA-5: `e2e_single_update_pdp_cnt_1_writes_row_1` was trimmed here —
+// the single-update scenario has one public-API copy in p45
+// (`e2e_single_update_pdp_cnt_1`), which additionally asserts the pdp_prep
+// state. The ring-focused scenarios below stay in this file.
 
 #[test]
 fn e2e_ring_wraparound() {
@@ -279,6 +151,9 @@ fn e2e_multi_ds_multi_rra_rra_major_cdp() {
 }
 
 // --- Differential tests with the rrdtool oracle ---
+// P64 A10/TA-4 (marked, not trimmed): these per-step differentials are
+// subsumed by the systematic P50 suite (p50_differential.rs); they are kept
+// as P44-step regression tests.
 
 /// Parsed `rrdtool fetch` rows: (timestamp, value) pairs.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]

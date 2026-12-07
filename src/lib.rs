@@ -483,20 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn skeleton_file_has_expected_size() {
-        let dir = test_tmp_base();
-        let path = dir.join("rrrdb_p02_test_size.rrd");
-        let _ = std::fs::remove_file(&path);
-        let spec = SkeletonSpec::default();
-        write_skeleton(&path, &spec).unwrap();
-
-        let meta = std::fs::metadata(&path).unwrap();
-        assert_eq!(meta.len() as usize, skeleton_len(spec.row_cnt).unwrap());
-
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
     fn skeleton_file_size_matches_skeleton_len_for_several_row_counts() {
         // Guards the layout logic of write_skeleton vs compute_layout:
         // any divergence shows up here.

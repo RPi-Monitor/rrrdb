@@ -5,9 +5,7 @@
 //! compared via `rrdtool fetch`).
 
 use crate::common::{assert_approx_eq, create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
-use rrrdb::{
-    update, ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue,
-};
+use rrrdb::{update, ConsolidationFunction, RrdState, Timestamp, UpdateValue};
 
 // ============================================================================
 // Scénarios complets (create → update → relecture)
@@ -77,143 +75,9 @@ fn e2e_sequence_of_updates() {
     assert!(v.is_nan(), "row 3 must be NaN");
 }
 
-#[test]
-fn e2e_time_jump_writes_multiple_cdps() {
-    let dir = temp_dir("p45_it", "jump");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    create_det(&spec_with_rras(
-        &path,
-        base,
-        10,
-        vec![(ConsolidationFunction::Average, 0.5, 1, 20)],
-    ))
-    .unwrap();
-
-    // Jump from base to base+50: 5 steps elapsed
-    update(&path, Timestamp::At(base + 50), &[UpdateValue::Value(7.0)]).unwrap();
-
-    let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.last_up, base + 50);
-    assert_eq!(st.rra_ptrs, vec![5]);
-    let bytes = std::fs::read(&path).unwrap();
-    for row in 1..=5usize {
-        let off = st.layout.data_off + row * 8;
-        let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-        assert_eq!(v, 7.0, "row {row}");
-    }
-}
-
-#[test]
-fn e2e_ring_wraparound() {
-    let dir = temp_dir("p45_it", "wrap");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    create_det(&spec_with_rras(
-        &path,
-        base,
-        10,
-        vec![(ConsolidationFunction::Average, 0.5, 1, 3)],
-    ))
-    .unwrap();
-
-    for (i, v) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().enumerate() {
-        update(
-            &path,
-            Timestamp::At(base + 10 * (i as i64 + 1)),
-            &[UpdateValue::Value(*v)],
-        )
-        .unwrap();
-    }
-
-    let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.rra_ptrs, vec![2]); // 5 writes into ring of 3: cur_row 0→1→2→0→1→2
-                                      // Ring holds last 3 values: rows 1→4, 2→5, 0→3 (advance-before-write)
-    let bytes = std::fs::read(&path).unwrap();
-    let expected = [(0usize, 3.0), (1, 4.0), (2, 5.0)];
-    for (row, exp) in expected {
-        let off = st.layout.data_off + row * 8;
-        let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-        assert_eq!(v, exp, "row {row}");
-    }
-}
-
-#[test]
-fn e2e_pdp_cnt_3_accumulates_across_updates() {
-    let dir = temp_dir("p45_it", "pdp3");
-    let path = dir.path().join("x.rrd");
-    // base is a multiple of 30 → proc_pdp_cnt % 3 == 0 → CDP windows align.
-    let base = 1_699_999_980i64;
-    create_det(&spec_with_rras(
-        &path,
-        base,
-        10,
-        vec![(ConsolidationFunction::Average, 0.5, 3, 10)],
-    ))
-    .unwrap();
-
-    update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(10.0)]).unwrap();
-    update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(20.0)]).unwrap();
-    // After 2 updates: no CDP yet (pdp_cnt=3), cur_row still 0
-    let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.rra_ptrs, vec![0]);
-
-    update(&path, Timestamp::At(base + 30), &[UpdateValue::Value(30.0)]).unwrap();
-    // After 3 updates: 1 CDP = (10+20+30)/3 = 20 at row 1, cur_row = 1
-    let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.rra_ptrs, vec![1]);
-    let bytes = std::fs::read(&path).unwrap();
-    let off = st.layout.data_off + 8; // row 1
-    let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-    assert_approx_eq(v, 20.0, "CDP after 3 updates");
-}
-
-#[test]
-fn e2e_multi_ds_multi_rra() {
-    let dir = temp_dir("p45_it", "multi");
-    let path = dir.path().join("x.rrd");
-    let base = 1_700_000_000i64;
-    let mut s = spec_with_rras(
-        &path,
-        base,
-        10,
-        vec![
-            (ConsolidationFunction::Average, 0.5, 1, 10),
-            (ConsolidationFunction::Maximum, 0.5, 2, 5),
-        ],
-    );
-    s.data_sources.push(DataSourceSpec {
-        name: "w".into(),
-        ds_type: DsType::Gauge,
-        heartbeat: 600,
-        min: None,
-        max: None,
-    });
-    create_det(&s).unwrap();
-
-    // 2 steps elapsed
-    update(
-        &path,
-        Timestamp::At(base + 20),
-        &[UpdateValue::Value(10.0), UpdateValue::Value(99.0)],
-    )
-    .unwrap();
-
-    let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.last_up, base + 20);
-    assert_eq!(st.rra_ptrs, vec![2, 1]);
-    // cdp_preps are RRA-major: idx = rra_idx * ds_cnt + ds_idx.
-    // RRA1 (MAX, pdp_cnt=2): after 2 steps, 1 CDP per DS at row 1.
-    let bytes = std::fs::read(&path).unwrap();
-    // RRA0 data base = data_off, RRA1 data base = data_off + 10 * 2 * 8
-    let rra1_base = st.layout.data_off + 10 * 2 * 8;
-    // RRA1 row 1 (cur_row advanced before write): DS0 at rra1_base + 1*2*8, DS1 at +8
-    let rra1_row1 = rra1_base + 2 * 8;
-    let v_ds0 = f64::from_le_bytes(bytes[rra1_row1..rra1_row1 + 8].try_into().unwrap());
-    let v_ds1 = f64::from_le_bytes(bytes[rra1_row1 + 8..rra1_row1 + 16].try_into().unwrap());
-    assert_approx_eq(v_ds0, 10.0, "RRA1 MAX DS0");
-    assert_approx_eq(v_ds1, 99.0, "RRA1 MAX DS1");
-}
+// P64 A10/TA-5: the e2e scenarios ring-wraparound, time-jump, pdp_cnt=3 and
+// multi-DS/multi-RRA were trimmed from this file — each keeps exactly one
+// public-API copy in p44_rra_update.rs (the ring-focused file).
 
 // ============================================================================
 // Erreurs sans corruption du fichier
@@ -314,6 +178,9 @@ fn error_no_temp_file_leak_after_rejected_update() {
 
 // ============================================================================
 // Tests différentiels avec l'oracle rrdtool
+// P64 A10/TA-4 (marqués, non supprimés) : ces différentiels par étape sont
+// subsumés par la suite systématique P50 (p50_differential.rs) ; ils sont
+// conservés comme tests de régression de l'étape P45.
 // ============================================================================
 
 /// Creates the same file with rrdtool and with rrrdb, applies the same

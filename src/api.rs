@@ -585,16 +585,12 @@ mod tests {
 
     #[test]
     fn archive_data_size_must_not_overflow() {
-        // rows * ds_cnt * 8 overflows u64 with a single DS
+        // rows * ds_cnt * 8 overflows u64 with a single DS.
+        // The accepted boundary just below MAX_FILE_SIZE is covered by
+        // `create_spec_accepts_total_size_just_below_max_file_size` (P64 A10/TA-6).
         let mut spec = create_spec();
         spec.archives[0].rows = u64::MAX;
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
-        // Largest row count accepted under MAX_FILE_SIZE (P34): total file
-        // size (header + data) must stay <= MAX_FILE_SIZE.
-        let header = crate::format::compute_layout(1, 1, &[0]).unwrap().total_len as u64;
-        let max_rows = (MAX_FILE_SIZE - header) / 8;
-        spec.archives[0].rows = max_rows;
-        assert!(spec.validate().is_ok());
     }
 
     // Only reachable on 64-bit targets: on 32-bit, rows is bounded by the

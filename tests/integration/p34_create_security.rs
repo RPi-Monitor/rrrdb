@@ -2,6 +2,13 @@
 //! explicit replacement policy (ADR-005), atomic temp+rename strategy, and
 //! reproducible I/O errors. Every failure path must leave no partial file at
 //! the target path and no leftover temporary file in the directory.
+//!
+//! P64 A10/TA-2 (marked, not trimmed): the `create` error paths themselves
+//! (missing dir, existing file, overwrite, invalid spec, overflow,
+//! MAX_FILE_SIZE, rename failure, read-only dir) are unit-tested with real
+//! directories in `src/lib.rs`. These integration copies stay because
+//! `assert_no_temp_leak` additionally checks the temp-*name* pattern in the
+//! directory, which the unit tests do not.
 
 use std::path::Path;
 

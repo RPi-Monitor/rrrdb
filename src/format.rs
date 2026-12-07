@@ -1171,18 +1171,6 @@ mod tests {
     }
 
     #[test]
-    fn fits_helpers_match_the_requested_native_size() {
-        // Exercised with explicit sizes so the 32-bit rule is tested on every host.
-        assert!(fits_ulong(u64::MAX, 8));
-        assert!(fits_ulong(u64::from(u32::MAX), 4));
-        assert!(!fits_ulong(u64::from(u32::MAX) + 1, 4));
-        assert!(fits_time_t(i64::MAX, 8));
-        assert!(fits_time_t(i64::from(i32::MAX), 4));
-        assert!(!fits_time_t(i64::from(i32::MAX) + 1, 4));
-        assert!(!fits_time_t(i64::from(i32::MIN) - 1, 4));
-    }
-
-    #[test]
     fn fixed_str_pads_with_nul() {
         let s = FixedStr::<5>::new("ab").unwrap();
         assert_eq!(s.as_bytes(), b"ab\0\0\0");

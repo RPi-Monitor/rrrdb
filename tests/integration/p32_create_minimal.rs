@@ -111,21 +111,17 @@ fn create_with_now_start_sets_last_update_near_now() {
     );
 }
 
-/// A target inside a missing directory must fail with `Error::Io` and leave
-/// nothing behind (no partial file, no temp file).
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-#[test]
-fn create_in_missing_directory_fails_with_io_and_leaves_nothing() {
-    let dir = temp_dir("p32_it", "missing");
-    let path = dir.path().join("no_such_subdir").join("x.rrd");
-    let err = create_det(&minimal_spec(&path)).unwrap_err();
-    assert!(matches!(err, Error::Io(_)), "got {err:?}");
-    assert!(!path.exists());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-}
+// P64 A10/TA-2: the pure `create` error paths (missing directory → `Error::Io`,
+// invalid spec → `Error::InvalidSpec`) are unit-tested with real directories
+// in `src/lib.rs`; their integration copies were trimmed from this file as
+// duplicates.
 
-/// ADR-005: an existing file without `overwrite` fails with `FileExists` and
-/// is left untouched; with `overwrite` it is replaced by a valid RRD file.
+/// ADR-005 public-contract test: an existing file without `overwrite` fails
+/// with `FileExists` and is left untouched; with `overwrite` it is replaced
+/// by a valid RRD file (verified here through the rrdtool oracle).
+/// P64 A10/TA-2: the `FileExists` error path itself is unit-tested in
+/// `src/lib.rs`; this copy stays because it pins the public API surface and
+/// the oracle readability of the replaced file.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_existing_file_requires_overwrite() {
@@ -148,17 +144,4 @@ fn create_existing_file_requires_overwrite() {
     );
     // No temp file left next to the target.
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-}
-
-/// An invalid spec must be rejected before any filesystem access.
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-#[test]
-fn create_rejects_invalid_spec_without_touching_the_filesystem() {
-    let dir = temp_dir("p32_it", "invalid");
-    let path = dir.path().join("x.rrd");
-    let mut spec = minimal_spec(&path);
-    spec.step = 0;
-    let err = create_det(&spec).unwrap_err();
-    assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
