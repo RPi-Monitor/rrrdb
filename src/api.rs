@@ -583,7 +583,7 @@ mod tests {
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
-    // 32-bit-only path (ADR-009): covered by the armhf docker tests (P62).
+    // 32-bit-only path (ADR-013): covered by the armhf docker tests (P62).
     #[cfg(target_pointer_width = "32")]
     #[test]
     fn rows_above_the_native_ulong_range_are_rejected_on_32_bit() {
@@ -609,7 +609,7 @@ mod tests {
         );
     }
 
-    // 32-bit-only paths (ADR-009): step/start/pdp_per_cdp above the native
+    // 32-bit-only paths (ADR-013): step/start/pdp_per_cdp above the native
     // range are rejected; covered by the i686/armhf coverage runs (P62).
     #[cfg(target_pointer_width = "32")]
     #[test]

@@ -955,7 +955,7 @@ fn align_up_u64(v: u64, align: u64) -> Option<u64> {
 pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<FileLayout> {
     // All arithmetic in u64 with checked operations; conversion to usize at
     // the end (on 32-bit targets the `try_from` failure path is the guard
-    // against offsets that do not fit in a 32-bit usize, ADR-007/ADR-009).
+    // against offsets that do not fit in a 32-bit usize, ADR-007/ADR-013).
     let mut pos = 0u64;
     pos = pos.checked_add((RRD_MAGIC.len() + RRD_VERSION.len()) as u64)?;
     pos = align_up_u64(pos, DOUBLE_ALIGN as u64)?.checked_add(DOUBLE_SIZE as u64)?;
@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(&buf[1 + pad..], &max.to_le_bytes()[..ULONG_SIZE]);
     }
 
-    // 32-bit-only paths (ADR-009/ADR-012): exercised on armhf by the
+    // 32-bit-only paths (ADR-013/ADR-012): exercised on armhf by the
     // multi-arch docker tests (P62), not runnable on a 64-bit host.
     #[cfg(target_pointer_width = "32")]
     #[test]

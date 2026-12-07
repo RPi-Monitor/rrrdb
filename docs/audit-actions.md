@@ -91,7 +91,7 @@ re-triage survivors, and update the affected ADRs in one commit series.
 | Done | A2 | `#[doc(hidden)]` on `write_skeleton`/`SkeletonSpec`/`skeleton_len` | CA-2 |
 | Done | A3 | Single UNKNOWN classification shared by `classify_pdp` and `compute_pdp_new` | CA-5 |
 | Done | A4 | Oracle probe for non-finite `last_ds`; extend `strtod_prefix` (`inf`/`infinity`/`nan`, hex) if confirmed; add differential test. **Probe outcome (ADR-025):** the C-`strtod` hypothesis is refuted — the oracle reads the first digit run as an unsigned integer and maps leading `-` or digit-less strings (`inf`/`nan`) to NaN; `strtod_prefix` now mirrors the probed parser, differential tests added | CA-6 |
-|  | A5 | Repoint the four ADR-009 comments to ADR-013 | CA-9 |
+| Done | A5 | Repoint the four ADR-009 comments to ADR-013 | CA-9 |
 |  | A6 | Policy for impossible-state guards: document as invariants, convert to `debug_assert!` where it protects a real invariant (e.g. `pdp_step > 0`, `validate()` precondition — see also A15); keep behavior identical | CA-11 |
 |  | A8 | Reject `step > i64::MAX as u64` in `CreateSpec::validate` | CA-13 |
 |  | A15 | `debug_assert!` on the `validate()`-before-`build_image` precondition | MU-4 |
