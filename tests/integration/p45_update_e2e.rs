@@ -4,122 +4,10 @@
 //! the `rrdtool` oracle (same create + update sequence on both sides,
 //! compared via `rrdtool fetch`).
 
-use std::path::Path;
-use std::process::Command;
-
-use crate::common::TempDir;
+use crate::common::{assert_approx_eq, create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
 use rrrdb::{
-    update, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, RrdState, Timestamp,
-    UpdateValue,
+    update, ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue,
 };
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p45_it_{tag}"))
-}
-
-/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
-fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
-    let zeros = vec![0u64; spec.archives.len()];
-    rrrdb::create_with_cur_row(spec, &zeros)
-}
-
-fn spec(
-    path: &Path,
-    start: i64,
-    step: u64,
-    rras: Vec<(ConsolidationFunction, f64, u64, u64)>,
-) -> CreateSpec {
-    CreateSpec {
-        path: path.to_path_buf(),
-        start: Timestamp::At(start),
-        step,
-        data_sources: vec![DataSourceSpec {
-            name: "v".into(),
-            ds_type: DsType::Gauge,
-            heartbeat: 600,
-            min: None,
-            max: None,
-        }],
-        archives: rras
-            .into_iter()
-            .map(|(cf, xff, pdp_per_cdp, rows)| rrrdb::ArchiveSpec {
-                cf,
-                xff,
-                pdp_per_cdp,
-                rows,
-            })
-            .collect(),
-        overwrite: false,
-    }
-}
-
-/// Runs `rrdtool` and returns stdout, panics on failure.
-fn rrdtool(args: &[&str]) -> String {
-    let out = Command::new("rrdtool")
-        .args(args)
-        .output()
-        .expect("failed to run rrdtool");
-    assert!(
-        out.status.success(),
-        "rrdtool {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Normalizes `rrdtool fetch` output for locale-independent comparison.
-fn normalize_fetch(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b','
-            && i > 0
-            && i + 1 < bytes.len()
-            && bytes[i - 1].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-        {
-            out.push('.');
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
-
-/// Parses `rrdtool fetch` output into (timestamp, value) pairs.
-fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
-    let s = normalize_fetch(s);
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(':') {
-            continue;
-        }
-        if let Some((ts, val)) = line.split_once(':') {
-            let ts: i64 = ts.trim().parse().unwrap_or(-1);
-            if ts < 0 {
-                continue;
-            }
-            let val_str = val.trim();
-            let v = if val_str.contains("NaN") || val_str.contains("nan") {
-                f64::NAN
-            } else {
-                val_str.parse::<f64>().unwrap_or(f64::NAN)
-            };
-            out.push((ts, v));
-        }
-    }
-    out
-}
-
-/// Compares two f64 values with NaN equality and small epsilon for floats.
-fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
-    if a.is_nan() && b.is_nan() {
-        return;
-    }
-    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
-}
 
 // ============================================================================
 // Scénarios complets (create → update → relecture)
@@ -127,10 +15,10 @@ fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
 
 #[test]
 fn e2e_single_update_pdp_cnt_1() {
-    let dir = temp_dir("single");
+    let dir = temp_dir("p45_it", "single");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -156,10 +44,10 @@ fn e2e_single_update_pdp_cnt_1() {
 
 #[test]
 fn e2e_sequence_of_updates() {
-    let dir = temp_dir("seq");
+    let dir = temp_dir("p45_it", "seq");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -191,10 +79,10 @@ fn e2e_sequence_of_updates() {
 
 #[test]
 fn e2e_time_jump_writes_multiple_cdps() {
-    let dir = temp_dir("jump");
+    let dir = temp_dir("p45_it", "jump");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -218,10 +106,10 @@ fn e2e_time_jump_writes_multiple_cdps() {
 
 #[test]
 fn e2e_ring_wraparound() {
-    let dir = temp_dir("wrap");
+    let dir = temp_dir("p45_it", "wrap");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -252,11 +140,11 @@ fn e2e_ring_wraparound() {
 
 #[test]
 fn e2e_pdp_cnt_3_accumulates_across_updates() {
-    let dir = temp_dir("pdp3");
+    let dir = temp_dir("p45_it", "pdp3");
     let path = dir.path().join("x.rrd");
     // base is a multiple of 30 → proc_pdp_cnt % 3 == 0 → CDP windows align.
     let base = 1_699_999_980i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -282,10 +170,10 @@ fn e2e_pdp_cnt_3_accumulates_across_updates() {
 
 #[test]
 fn e2e_multi_ds_multi_rra() {
-    let dir = temp_dir("multi");
+    let dir = temp_dir("p45_it", "multi");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    let mut s = spec(
+    let mut s = spec_with_rras(
         &path,
         base,
         10,
@@ -333,10 +221,10 @@ fn e2e_multi_ds_multi_rra() {
 
 #[test]
 fn error_timestamp_not_after_last_up_leaves_file_unchanged() {
-    let dir = temp_dir("err_ts");
+    let dir = temp_dir("p45_it", "err_ts");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -361,10 +249,10 @@ fn error_timestamp_not_after_last_up_leaves_file_unchanged() {
 
 #[test]
 fn error_wrong_value_count_leaves_file_unchanged() {
-    let dir = temp_dir("err_count");
+    let dir = temp_dir("p45_it", "err_count");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -389,7 +277,7 @@ fn error_wrong_value_count_leaves_file_unchanged() {
 
 #[test]
 fn error_missing_file_is_io_error() {
-    let dir = temp_dir("err_missing");
+    let dir = temp_dir("p45_it", "err_missing");
     let path = dir.path().join("nope.rrd");
     let err = update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
     assert!(matches!(err, rrrdb::Error::Io(_)));
@@ -397,7 +285,7 @@ fn error_missing_file_is_io_error() {
 
 #[test]
 fn error_corrupt_file_is_corrupt_error() {
-    let dir = temp_dir("err_corrupt");
+    let dir = temp_dir("p45_it", "err_corrupt");
     let path = dir.path().join("bad.rrd");
     std::fs::write(&path, b"garbage").unwrap();
     let err = update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
@@ -406,10 +294,10 @@ fn error_corrupt_file_is_corrupt_error() {
 
 #[test]
 fn error_no_temp_file_leak_after_rejected_update() {
-    let dir = temp_dir("err_notmp");
+    let dir = temp_dir("p45_it", "err_notmp");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,
@@ -441,7 +329,7 @@ fn differential_fetch(
     cf: &str,
     resolution: u64,
 ) -> (FetchRows, FetchRows) {
-    let dir = temp_dir(tag);
+    let dir = temp_dir("p45_it", tag);
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");
 
@@ -483,7 +371,7 @@ fn differential_fetch(
             )
         })
         .collect();
-    create_det(&spec(&ours, base, step, rras)).unwrap();
+    create_det(&spec_with_rras(&ours, base, step, rras)).unwrap();
 
     // Apply the same updates to both
     for (ts, val) in updates {
@@ -723,7 +611,7 @@ fn differential_multi_rra() {
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_heartbeat_exceeded() {
-    let dir = temp_dir("diff_hb");
+    let dir = temp_dir("p45_it", "diff_hb");
     let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");
@@ -739,7 +627,7 @@ fn differential_heartbeat_exceeded() {
         "DS:v:GAUGE:20:U:U",
         "RRA:AVERAGE:0.5:1:10",
     ]);
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &ours,
         base,
         10,
@@ -748,7 +636,7 @@ fn differential_heartbeat_exceeded() {
     .unwrap();
     // Note: our spec uses heartbeat 600; we need heartbeat 20 for this test.
     // Recreate with heartbeat 20:
-    let mut s = spec(
+    let mut s = spec_with_rras(
         &ours,
         base,
         10,
@@ -803,10 +691,10 @@ fn differential_heartbeat_exceeded() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_rrdtool_info_last_up() {
     // Verify that rrdtool info sees the correct last_up after our updates.
-    let dir = temp_dir("diff_info");
+    let dir = temp_dir("p45_it", "diff_info");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    create_det(&spec(
+    create_det(&spec_with_rras(
         &path,
         base,
         10,

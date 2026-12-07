@@ -25,151 +25,17 @@
 //! - `Timestamp::Now` uses whole seconds (usec = 0).
 
 use std::path::Path;
-use std::process::Command;
 
-use crate::common::TempDir;
+use crate::common::{
+    assert_approx_eq, ds_spec, gauge, normalize_info, normalize_locale, parse_fetch_multi, rrdtool,
+    rrdtool_status, temp_dir, TempDir, BASE, RPI_MONITOR_RRAS,
+};
 use rrrdb::{
     update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error,
     RrdState, Timestamp, UpdateValue,
 };
 
-/// Base timestamp for all scenarios: a multiple of 10 (aligned on step 10).
-const BASE: i64 = 1_699_999_980;
-
-/// The five RRA families of the RPi-Monitor profiles (INVENTAIRE_P00.md §3):
-/// (pdp_per_cdp, rows), all AVERAGE with xff = 0.5.
-const RPI_MONITOR_RRAS: [(u64, u64); 5] =
-    [(1, 8640), (6, 2880), (60, 2016), (180, 1488), (360, 8784)];
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p50_{tag}"))
-}
-
-// --- rrdtool helpers ---
-
-/// Runs `rrdtool`, returns stdout; panics on failure.
-fn rrdtool(args: &[&str]) -> String {
-    let out = Command::new("rrdtool")
-        .args(args)
-        .output()
-        .expect("failed to run rrdtool");
-    assert!(
-        out.status.success(),
-        "rrdtool {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Runs `rrdtool`, returns (success, stderr) without panicking.
-fn rrdtool_status(args: &[&str]) -> (bool, String) {
-    let out = Command::new("rrdtool")
-        .args(args)
-        .output()
-        .expect("failed to run rrdtool");
-    (
-        out.status.success(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-/// Replaces decimal commas (FR locale) with dots, digit-to-digit only.
-fn normalize_locale(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b','
-            && i > 0
-            && i + 1 < bytes.len()
-            && bytes[i - 1].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-        {
-            out.push('.');
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
-
-/// Normalizes `rrdtool info` output for comparison: strips the `filename`
-/// line and every `rra[N].cur_row` line (random in the oracle, ADR-014),
-/// and normalizes the decimal separator.
-fn normalize_info(s: &str) -> String {
-    let mut out = String::new();
-    for line in s.lines() {
-        let t = line.trim_end();
-        if t.starts_with("filename =") {
-            continue;
-        }
-        if t.contains(".cur_row =") {
-            continue;
-        }
-        out.push_str(&normalize_locale(t));
-        out.push('\n');
-    }
-    out
-}
-
-/// Parses `rrdtool fetch` output into (timestamp, values[]) rows.
-/// Handles one or more DS columns; NaN parses as NaN.
-fn parse_fetch(s: &str) -> Vec<(i64, Vec<f64>)> {
-    let s = normalize_locale(s);
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(':') {
-            continue;
-        }
-        let Some((ts, vals)) = line.split_once(':') else {
-            continue;
-        };
-        let Ok(ts) = ts.trim().parse::<i64>() else {
-            continue;
-        };
-        let mut row = Vec::new();
-        for tok in vals.split_whitespace() {
-            let v = if tok.contains("NaN") || tok.contains("nan") {
-                f64::NAN
-            } else {
-                tok.parse::<f64>().unwrap_or(f64::NAN)
-            };
-            row.push(v);
-        }
-        out.push((ts, row));
-    }
-    out
-}
-
-fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
-    if a.is_nan() && b.is_nan() {
-        return;
-    }
-    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
-}
-
 // --- spec builders ---
-
-fn ds_spec(
-    name: &str,
-    ds_type: DsType,
-    heartbeat: u64,
-    min: Option<f64>,
-    max: Option<f64>,
-) -> DataSourceSpec {
-    DataSourceSpec {
-        name: name.into(),
-        ds_type,
-        heartbeat,
-        min,
-        max,
-    }
-}
-
-fn gauge(name: &str, heartbeat: u64) -> DataSourceSpec {
-    ds_spec(name, DsType::Gauge, heartbeat, None, None)
-}
 
 fn spec(
     path: &Path,
@@ -309,8 +175,8 @@ fn assert_fetch_eq(
             &resolution.to_string(),
         ])
     };
-    let orows = parse_fetch(&args(oracle));
-    let mrows = parse_fetch(&args(ours));
+    let orows = parse_fetch_multi(&args(oracle));
+    let mrows = parse_fetch_multi(&args(ours));
     assert_eq!(
         orows.len(),
         mrows.len(),
@@ -336,13 +202,13 @@ fn assert_fetch_eq(
 #[test]
 fn create_each_rra_family_matches_oracle_info() {
     for (i, &(pdp_cnt, rows)) in RPI_MONITOR_RRAS.iter().enumerate() {
-        let dir = temp_dir(&format!("create_family_{i}"));
+        let dir = temp_dir("p50", &format!("create_family_{i}"));
         let (oracle, ours) = create_both(
             &dir,
             "f",
             BASE,
             10,
-            &[gauge("value", 600)],
+            &[gauge("value", 600, None, None)],
             &[(ConsolidationFunction::Average, 0.5, pdp_cnt, rows)],
         );
         assert_info_eq(
@@ -355,19 +221,26 @@ fn create_each_rra_family_matches_oracle_info() {
 
 #[test]
 fn create_full_rpi_monitor_profile_matches_oracle_info() {
-    let dir = temp_dir("create_full");
+    let dir = temp_dir("p50", "create_full");
     let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = RPI_MONITOR_RRAS
         .iter()
         .map(|&(p, r)| (ConsolidationFunction::Average, 0.5, p, r))
         .collect();
-    let (oracle, ours) = create_both(&dir, "full", BASE, 10, &[gauge("value", 600)], &rras);
+    let (oracle, ours) = create_both(
+        &dir,
+        "full",
+        BASE,
+        10,
+        &[gauge("value", 600, None, None)],
+        &rras,
+    );
     assert_info_eq(&oracle, &ours, "full RPi-Monitor profile");
 }
 
 #[test]
 fn create_derive_with_min_matches_oracle_info() {
     // DERIVE with min=0 (network-style profile, INVENTAIRE_P00.md §3).
-    let dir = temp_dir("create_derive");
+    let dir = temp_dir("p50", "create_derive");
     let ds = ds_spec("rx", DsType::Derive, 600, Some(0.0), None);
     let (oracle, ours) = create_both(
         &dir,
@@ -386,13 +259,13 @@ fn create_derive_with_min_matches_oracle_info() {
 
 #[test]
 fn first_updates_match_oracle() {
-    let dir = temp_dir("first_updates");
+    let dir = temp_dir("p50", "first_updates");
     let (oracle, ours) = create_both(
         &dir,
         "fu",
         BASE,
         10,
-        &[gauge("v", 600)],
+        &[gauge("v", 600, None, None)],
         &[(ConsolidationFunction::Average, 0.5, 1, 100)],
     );
     apply_updates(
@@ -419,7 +292,7 @@ fn first_updates_match_oracle() {
 
 #[test]
 fn first_update_derive_matches_oracle() {
-    let dir = temp_dir("first_derive");
+    let dir = temp_dir("p50", "first_derive");
     let (oracle, ours) = create_both(
         &dir,
         "fd",
@@ -455,9 +328,9 @@ fn first_update_derive_matches_oracle() {
 
 #[test]
 fn multi_ds_matches_oracle() {
-    let dir = temp_dir("multi_ds");
+    let dir = temp_dir("p50", "multi_ds");
     let dss = vec![
-        gauge("v", 600),
+        gauge("v", 600, None, None),
         ds_spec("c", DsType::Derive, 600, Some(0.0), None),
     ];
     let (oracle, ours) = create_both(
@@ -510,13 +383,13 @@ fn multi_ds_matches_oracle() {
 
 #[test]
 fn unknown_values_match_oracle() {
-    let dir = temp_dir("unknown");
+    let dir = temp_dir("p50", "unknown");
     let (oracle, ours) = create_both(
         &dir,
         "u",
         BASE,
         10,
-        &[gauge("v", 600)],
+        &[gauge("v", 600, None, None)],
         &[(ConsolidationFunction::Average, 0.5, 2, 20)],
     );
     apply_updates(
@@ -549,7 +422,7 @@ fn unknown_values_match_oracle() {
 
 #[test]
 fn heartbeat_min_max_and_boundaries_match_oracle() {
-    let dir = temp_dir("hb_mm");
+    let dir = temp_dir("p50", "hb_mm");
     let ds = ds_spec("v", DsType::Gauge, 30, Some(10.0), Some(100.0));
     let (oracle, ours) = create_both(
         &dir,
@@ -591,13 +464,13 @@ fn non_aligned_base_matches_oracle() {
     // base NOT a multiple of step: exercises the JKammler split of the
     // leftmost open PDP (rrdtool 1.11.0 process_arg).
     let base = 1_699_999_985i64;
-    let dir = temp_dir("nonaligned");
+    let dir = temp_dir("p50", "nonaligned");
     let (oracle, ours) = create_both(
         &dir,
         "na",
         base,
         10,
-        &[gauge("v", 600)],
+        &[gauge("v", 600, None, None)],
         &[
             (ConsolidationFunction::Average, 0.5, 1, 30),
             (ConsolidationFunction::Average, 0.5, 3, 10),
@@ -641,14 +514,14 @@ fn non_aligned_base_matches_oracle() {
 
 #[test]
 fn multi_rra_ring_rotation_and_time_jump_match_oracle() {
-    let dir = temp_dir("rotation");
+    let dir = temp_dir("p50", "rotation");
     // Small rings to force wrap-around quickly; several pdp_cnt values.
     let rras = vec![
         (ConsolidationFunction::Average, 0.5, 1u64, 5u64),
         (ConsolidationFunction::Average, 0.5, 3, 4),
         (ConsolidationFunction::Maximum, 0.5, 6, 3),
     ];
-    let (oracle, ours) = create_both(&dir, "rot", BASE, 10, &[gauge("v", 600)], &rras);
+    let (oracle, ours) = create_both(&dir, "rot", BASE, 10, &[gauge("v", 600, None, None)], &rras);
     // 12 updates at step boundaries (wraps all rings), then a time jump.
     let mut updates: Vec<(i64, Vec<String>)> = (1..=12i64)
         .map(|i| (BASE + 10 * i, vec![(i * 10).to_string()]))
@@ -688,12 +561,19 @@ fn multi_rra_ring_rotation_and_time_jump_match_oracle() {
 
 #[test]
 fn full_profile_updates_match_oracle() {
-    let dir = temp_dir("full_updates");
+    let dir = temp_dir("p50", "full_updates");
     let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = RPI_MONITOR_RRAS
         .iter()
         .map(|&(p, r)| (ConsolidationFunction::Average, 0.5, p, r))
         .collect();
-    let (oracle, ours) = create_both(&dir, "full", BASE, 10, &[gauge("value", 600)], &rras);
+    let (oracle, ours) = create_both(
+        &dir,
+        "full",
+        BASE,
+        10,
+        &[gauge("value", 600, None, None)],
+        &rras,
+    );
     // A realistic sequence: regular 10 s updates with varying values,
     // including a gap and an unknown.
     let mut updates: Vec<(i64, Vec<String>)> = Vec::new();
@@ -728,13 +608,13 @@ fn full_profile_updates_match_oracle() {
 
 #[test]
 fn invalid_updates_rejected_by_both() {
-    let dir = temp_dir("invalid_updates");
+    let dir = temp_dir("p50", "invalid_updates");
     let (oracle, ours) = create_both(
         &dir,
         "inv",
         BASE,
         10,
-        &[gauge("v", 600)],
+        &[gauge("v", 600, None, None)],
         &[(ConsolidationFunction::Average, 0.5, 1, 10)],
     );
     apply_updates(&oracle, &ours, &[(BASE + 10, vec!["42".into()])]);
@@ -807,7 +687,7 @@ fn invalid_updates_rejected_by_both() {
 
 #[test]
 fn invalid_create_rejected_by_both() {
-    let dir = temp_dir("invalid_create");
+    let dir = temp_dir("p50", "invalid_create");
     let cases: Vec<Vec<String>> = vec![
         vec![
             "DS:bad name:GAUGE:600:U:U".into(),
@@ -841,7 +721,7 @@ fn invalid_create_rejected_by_both() {
             &mpath,
             BASE,
             10,
-            vec![gauge("v", 600)],
+            vec![gauge("v", 600, None, None)],
             vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
         );
         // Emulate the invalid case through the closest crate API misuse.
@@ -850,7 +730,7 @@ fn invalid_create_rejected_by_both() {
             1 => spec.data_sources[0].heartbeat = 0,
             2 => spec.archives[0].xff = 1.0,
             3 => spec.archives[0].rows = 0,
-            _ => spec.data_sources.push(gauge("v", 600)),
+            _ => spec.data_sources.push(gauge("v", 600, None, None)),
         }
         let err = rrrdb::create(&spec).unwrap_err();
         assert!(
@@ -874,7 +754,7 @@ fn invalid_create_rejected_by_both() {
         &dir.path().join("s0m.rrd"),
         BASE,
         0,
-        vec![gauge("v", 600)],
+        vec![gauge("v", 600, None, None)],
         vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
     ))
     .unwrap_err();
@@ -885,7 +765,7 @@ fn invalid_create_rejected_by_both() {
 fn create_on_existing_file_parity() {
     // Accepted difference (ADR-005): the oracle silently overwrites an
     // existing file; the crate returns FileExists unless overwrite=true.
-    let dir = temp_dir("existing");
+    let dir = temp_dir("p50", "existing");
     let opath = dir.path().join("o.rrd");
     let mpath = dir.path().join("m.rrd");
     let rras = vec![(ConsolidationFunction::Average, 0.5, 1u64, 10u64)];
@@ -899,7 +779,14 @@ fn create_on_existing_file_parity() {
         "DS:v:GAUGE:600:U:U",
         "RRA:AVERAGE:0.5:1:10",
     ]);
-    rrrdb::create(&spec(&mpath, BASE, 10, vec![gauge("v", 600)], rras.clone())).unwrap();
+    rrrdb::create(&spec(
+        &mpath,
+        BASE,
+        10,
+        vec![gauge("v", 600, None, None)],
+        rras.clone(),
+    ))
+    .unwrap();
     // Oracle: second create succeeds (overwrites).
     let (o_ok, _) = rrdtool_status(&[
         "create",
@@ -913,11 +800,17 @@ fn create_on_existing_file_parity() {
     ]);
     assert!(o_ok, "oracle create on existing file succeeds (overwrites)");
     // Crate: FileExists without overwrite.
-    let err =
-        rrrdb::create(&spec(&mpath, BASE, 10, vec![gauge("v", 600)], rras.clone())).unwrap_err();
+    let err = rrrdb::create(&spec(
+        &mpath,
+        BASE,
+        10,
+        vec![gauge("v", 600, None, None)],
+        rras.clone(),
+    ))
+    .unwrap_err();
     assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
     // With overwrite=true the crate succeeds, like the oracle.
-    let mut s = spec(&mpath, BASE, 10, vec![gauge("v", 600)], rras);
+    let mut s = spec(&mpath, BASE, 10, vec![gauge("v", 600, None, None)], rras);
     s.overwrite = true;
     rrrdb::create(&s).unwrap();
     assert_info_eq(&opath, &mpath, "create on existing file (overwrite)");
@@ -992,7 +885,7 @@ fn assert_now_start_parity(oracle: &Path, ours: &Path, before: i64, after: i64, 
 /// equivalent oracle expression of the crate's non-positive start is `now`).
 #[test]
 fn create_start_zero_matches_oracle_now() {
-    let dir = temp_dir("start_zero");
+    let dir = temp_dir("p50", "start_zero");
     let oracle = dir.path().join("o.rrd");
     let ours = dir.path().join("m.rrd");
     let before = std::time::SystemTime::now()
@@ -1013,7 +906,7 @@ fn create_start_zero_matches_oracle_now() {
         &ours,
         0,
         10,
-        vec![gauge("v", 600)],
+        vec![gauge("v", 600, None, None)],
         vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
     ))
     .unwrap();
@@ -1028,7 +921,7 @@ fn create_start_zero_matches_oracle_now() {
 /// the oracle created with `--start now`.
 #[test]
 fn create_negative_start_matches_oracle_now() {
-    let dir = temp_dir("start_neg");
+    let dir = temp_dir("p50", "start_neg");
     let oracle = dir.path().join("o.rrd");
     let ours = dir.path().join("m.rrd");
     let before = std::time::SystemTime::now()
@@ -1049,7 +942,7 @@ fn create_negative_start_matches_oracle_now() {
         &ours,
         -105,
         10,
-        vec![gauge("v", 600)],
+        vec![gauge("v", 600, None, None)],
         vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
     ))
     .unwrap();
@@ -1086,7 +979,7 @@ fn seed_last_ds(path: &Path, value: &str) {
 /// A4): the next DERIVE update must therefore be unknown on both sides.
 #[test]
 fn derive_negative_value_then_update_matches_oracle() {
-    let dir = temp_dir("derive_negative");
+    let dir = temp_dir("p50", "derive_negative");
     let ds = ds_spec("rx", DsType::Derive, 600, Some(0.0), None);
     let (oracle, ours) = create_both(
         &dir,
@@ -1124,7 +1017,7 @@ fn derive_negative_value_then_update_matches_oracle() {
 #[test]
 fn derive_seeded_foreign_last_ds_matches_oracle() {
     for seed in ["inf", "nan", "0x1p3", "1.5", "x42"] {
-        let dir = temp_dir(&format!("seed_{seed}"));
+        let dir = temp_dir("p50", &format!("seed_{seed}"));
         let ds = ds_spec("rx", DsType::Derive, 600, None, None);
         let (oracle, ours) = create_both(
             &dir,

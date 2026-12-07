@@ -4,30 +4,14 @@
 // The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
 // arm64, armhf); see p02_format_skeleton.rs for the rationale.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::path::PathBuf;
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::process::Command;
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn temp_rrd(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
-}
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn rrdtool(args: &[&str], path: &std::path::Path) -> std::process::Output {
-    Command::new("rrdtool")
-        .args(args)
-        .arg(path)
-        .output()
-        .expect("rrdtool must be installed for tests (oracle)")
-}
+use crate::common::{rrdtool_output, temp_rrd_path};
 
 /// The metadata written by `write_skeleton` must match what the rrdtool
 /// oracle reads back (`info` and `dump`).
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn skeleton_metadata_matches_rrdtool_info_and_dump() {
-    let path = temp_rrd("rrrdb_p31_info.rrd");
+    let path = temp_rrd_path("rrrdb_p31_info.rrd");
     let _ = std::fs::remove_file(&path);
     let spec = rrrdb::SkeletonSpec::default();
     rrrdb::write_skeleton(&path, &spec).unwrap();
@@ -35,7 +19,7 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
     let total = rrrdb::skeleton_len(spec.row_cnt).unwrap();
     let header_size = total - spec.row_cnt as usize * 8; // data section = rows * 8
 
-    let out = rrdtool(&["info"], &path);
+    let out = rrdtool_output(&["info"], &path);
     assert!(
         out.status.success(),
         "rrdtool info failed: {}",
@@ -70,7 +54,7 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
         );
     }
 
-    let out = rrdtool(&["dump"], &path);
+    let out = rrdtool_output(&["dump"], &path);
     assert!(
         out.status.success(),
         "rrdtool dump failed: {}",
@@ -108,7 +92,7 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn truncated_file_is_rejected_by_rrdtool() {
-    let path = temp_rrd("rrrdb_p31_truncated.rrd");
+    let path = temp_rrd_path("rrrdb_p31_truncated.rrd");
     let _ = std::fs::remove_file(&path);
     let spec = rrrdb::SkeletonSpec::default();
     rrrdb::write_skeleton(&path, &spec).unwrap();
@@ -118,7 +102,7 @@ fn truncated_file_is_rejected_by_rrdtool() {
 
     // Truncate in the middle of the data section.
     std::fs::write(&path, &bytes[..full_len / 2]).unwrap();
-    let out = rrdtool(&["info"], &path);
+    let out = rrdtool_output(&["info"], &path);
     assert!(
         !out.status.success(),
         "rrdtool info must reject a truncated file"

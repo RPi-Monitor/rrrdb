@@ -11,36 +11,11 @@
 // arm64, armhf); see p02_format_skeleton.rs for the rationale.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use std::path::Path;
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::process::Command;
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use crate::common::TempDir;
+use crate::common::{create_det, rrdtool_output, temp_dir, RPI_MONITOR_RRAS};
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use rrrdb::{ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp};
-
-/// The five RRA families of the RPi-Monitor profiles (INVENTAIRE_P00.md §3):
-/// `(pdp_per_cdp, rows)` for each `AVERAGE` archive, `xff = 0.5`.
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-const RPI_MONITOR_RRAS: [(u64, u64); 5] = [
-    (1, 8640),   // 1 day, step granularity
-    (6, 2880),   // 2 days, 1 min
-    (60, 2016),  // 2 weeks, 10 min
-    (180, 1488), // 1 month, 30 min
-    (360, 8784), // 1 year, 1 h
-];
-
-/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
-    let zeros = vec![0u64; spec.archives.len()];
-    rrrdb::create_with_cur_row(spec, &zeros)
-}
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p33_it_{tag}"))
-}
 
 /// Builds the full RPi-Monitor profile spec: one GAUGE DS (`value`,
 /// heartbeat 600, min/max U) and the five AVERAGE RRAs of INVENTAIRE_P00.md §3.
@@ -104,20 +79,11 @@ fn derive_spec(path: &Path) -> CreateSpec {
     spec
 }
 
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn rrdtool(args: &[&str], path: &Path) -> std::process::Output {
-    Command::new("rrdtool")
-        .args(args)
-        .arg(path)
-        .output()
-        .expect("rrdtool must be installed for tests (oracle)")
-}
-
 /// Runs `rrdtool info` and returns stdout as a String with ',' replaced by '.'
 /// (locale-independent float parsing).
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn rrdtool_info(path: &Path) -> String {
-    let out = rrdtool(&["info"], path);
+    let out = rrdtool_output(&["info"], path);
     assert!(
         out.status.success(),
         "rrdtool info failed: {}",
@@ -129,7 +95,7 @@ fn rrdtool_info(path: &Path) -> String {
 /// Runs `rrdtool dump` and returns stdout as a String.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn rrdtool_dump(path: &Path) -> String {
-    let out = rrdtool(&["dump"], path);
+    let out = rrdtool_output(&["dump"], path);
     assert!(
         out.status.success(),
         "rrdtool dump failed: {}",
@@ -143,7 +109,7 @@ fn rrdtool_dump(path: &Path) -> String {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_rpi_monitor_profile_matches_rrdtool_info() {
-    let dir = temp_dir("profile_info");
+    let dir = temp_dir("p33_it", "profile_info");
     let path = dir.path().join("profile.rrd");
     create_det(&rpi_monitor_spec(&path)).unwrap();
 
@@ -188,7 +154,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_info() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_rpi_monitor_profile_matches_rrdtool_dump() {
-    let dir = temp_dir("profile_dump");
+    let dir = temp_dir("p33_it", "profile_dump");
     let path = dir.path().join("profile.rrd");
     create_det(&rpi_monitor_spec(&path)).unwrap();
 
@@ -250,7 +216,7 @@ fn create_rpi_monitor_profile_matches_rrdtool_dump() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_rpi_monitor_profile_file_size_matches_layout() {
-    let dir = temp_dir("profile_size");
+    let dir = temp_dir("p33_it", "profile_size");
     let path = dir.path().join("profile.rrd");
     create_det(&rpi_monitor_spec(&path)).unwrap();
 
@@ -271,7 +237,7 @@ fn create_rpi_monitor_profile_file_size_matches_layout() {
 #[test]
 fn create_each_rra_family_matches_rrdtool_info() {
     for &(pdp_per_cdp, rows) in &RPI_MONITOR_RRAS {
-        let dir = temp_dir(&format!("rra_{pdp_per_cdp}_{rows}"));
+        let dir = temp_dir("p33_it", &format!("rra_{pdp_per_cdp}_{rows}"));
         let path = dir.path().join("single.rrd");
         create_det(&single_rra_spec(&path, pdp_per_cdp, rows)).unwrap();
 
@@ -303,7 +269,7 @@ fn create_each_rra_family_matches_rrdtool_info() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_derive_profile_matches_rrdtool_info() {
-    let dir = temp_dir("derive");
+    let dir = temp_dir("p33_it", "derive");
     let path = dir.path().join("network.rrd");
     create_det(&derive_spec(&path)).unwrap();
 
@@ -328,7 +294,7 @@ fn create_derive_profile_matches_rrdtool_info() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_rpi_monitor_profile_leaves_no_temp_file() {
-    let dir = temp_dir("no_temp");
+    let dir = temp_dir("p33_it", "no_temp");
     let path = dir.path().join("profile.rrd");
     create_det(&rpi_monitor_spec(&path)).unwrap();
 

@@ -4,121 +4,13 @@
 //! propagate correctly, and that the decision table matches the oracle
 //! `rrdtool` on representative scenarios.
 
-use std::path::Path;
-use std::process::Command;
-
-use crate::common::TempDir;
-use rrrdb::{
-    classify_pdp, compute_pdp_new, is_unknown, ArchiveSpec, ConsolidationFunction, CreateSpec,
-    DataSourceSpec, DsType, RrdState, Timestamp, UnknownReason, UpdateValue,
+use crate::common::{
+    assert_approx_eq, derive, gauge, normalize_locale, parse_fetch, rrdtool, spec_single_ds,
+    temp_dir,
 };
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p43_it_{tag}"))
-}
-
-fn spec(path: &Path, start: i64, step: u64, ds: DataSourceSpec) -> CreateSpec {
-    CreateSpec {
-        path: path.to_path_buf(),
-        start: Timestamp::At(start),
-        step,
-        data_sources: vec![ds],
-        archives: vec![ArchiveSpec {
-            cf: ConsolidationFunction::Average,
-            xff: 0.5,
-            pdp_per_cdp: 1,
-            rows: 100,
-        }],
-        overwrite: false,
-    }
-}
-
-fn gauge(name: &str, heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DataSourceSpec {
-    DataSourceSpec {
-        name: name.into(),
-        ds_type: DsType::Gauge,
-        heartbeat,
-        min,
-        max,
-    }
-}
-
-fn derive(name: &str, heartbeat: u64) -> DataSourceSpec {
-    DataSourceSpec {
-        name: name.into(),
-        ds_type: DsType::Derive,
-        heartbeat,
-        min: None,
-        max: None,
-    }
-}
-
-/// Runs `rrdtool` and returns stdout, panics on failure.
-fn rrdtool(args: &[&str]) -> String {
-    let out = Command::new("rrdtool")
-        .args(args)
-        .output()
-        .expect("failed to run rrdtool");
-    assert!(
-        out.status.success(),
-        "rrdtool {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Normalizes `rrdtool fetch` output for locale-independent comparison.
-fn normalize_fetch(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b','
-            && i > 0
-            && i + 1 < bytes.len()
-            && bytes[i - 1].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-        {
-            out.push('.');
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
-
-/// Parses `rrdtool fetch` output into (timestamp, value) pairs.
-fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
-    let s = normalize_fetch(s);
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(':') {
-            continue;
-        }
-        if let Some((ts, val)) = line.split_once(':') {
-            let ts: i64 = ts.trim().parse().unwrap_or(-1);
-            if ts < 0 {
-                continue;
-            }
-            let val_str = val.trim();
-            let v = if val_str.contains("NaN") || val_str.contains("nan") {
-                f64::NAN
-            } else {
-                val_str.parse::<f64>().unwrap_or(f64::NAN)
-            };
-            out.push((ts, v));
-        }
-    }
-    out
-}
-
-fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
-    if a.is_nan() && b.is_nan() {
-        return;
-    }
-    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
-}
+use rrrdb::{
+    classify_pdp, compute_pdp_new, is_unknown, RrdState, Timestamp, UnknownReason, UpdateValue,
+};
 
 // --- is_unknown: U is never zero ---
 
@@ -132,10 +24,16 @@ fn unknown_is_nan_not_zero() {
 
 #[test]
 fn classify_matches_compute_pdp_new_on_fresh_file() {
-    let dir = temp_dir("classify_fresh");
+    let dir = temp_dir("p43_it", "classify_fresh");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     let st = RrdState::open(&path).unwrap();
     let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
 
@@ -156,10 +54,10 @@ fn classify_matches_compute_pdp_new_on_fresh_file() {
 
 #[test]
 fn classify_derive_first_update_no_previous() {
-    let dir = temp_dir("classify_derive");
+    let dir = temp_dir("p43_it", "classify_derive");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
+    rrrdb::create(&spec_single_ds(&path, base, 10, derive("c", 600))).unwrap();
     let st = RrdState::open(&path).unwrap();
     let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
     let c = classify_pdp(
@@ -173,10 +71,10 @@ fn classify_derive_first_update_no_previous() {
 
 #[test]
 fn classify_heartbeat_exceeded() {
-    let dir = temp_dir("classify_hb");
+    let dir = temp_dir("p43_it", "classify_hb");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(&path, base, 10, gauge("v", 20, None, None))).unwrap();
     let st = RrdState::open(&path).unwrap();
     // elapsed 40 > heartbeat 20.
     let res = st.resolve_time(Timestamp::At(base + 40)).unwrap();
@@ -200,10 +98,10 @@ fn classify_heartbeat_exceeded() {
 
 #[test]
 fn classify_out_of_bounds_on_rate() {
-    let dir = temp_dir("classify_bounds");
+    let dir = temp_dir("p43_it", "classify_bounds");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(
+    rrrdb::create(&spec_single_ds(
         &path,
         base,
         10,
@@ -245,10 +143,16 @@ fn classify_out_of_bounds_on_rate() {
 
 #[test]
 fn unknown_propagation_gauge_sequence() {
-    let dir = temp_dir("prop_gauge");
+    let dir = temp_dir("p43_it", "prop_gauge");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
 
     rrrdb::update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
     let st = RrdState::open(&path).unwrap();
@@ -268,10 +172,10 @@ fn unknown_propagation_gauge_sequence() {
 
 #[test]
 fn unknown_propagation_derive_chain_breaks_on_u() {
-    let dir = temp_dir("prop_derive");
+    let dir = temp_dir("p43_it", "prop_derive");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
+    rrrdb::create(&spec_single_ds(&path, base, 10, derive("c", 600))).unwrap();
 
     // 100: no previous → NaN PDP, but last_ds = "100".
     rrrdb::update(
@@ -312,10 +216,10 @@ fn unknown_propagation_derive_chain_breaks_on_u() {
 
 #[test]
 fn heartbeat_exceeded_updates_last_ds_but_unknown_pdp() {
-    let dir = temp_dir("hb_e2e");
+    let dir = temp_dir("p43_it", "hb_e2e");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(&path, base, 10, gauge("v", 20, None, None))).unwrap();
     rrrdb::update(&path, Timestamp::At(base + 40), &[UpdateValue::Value(84.0)]).unwrap();
     let st = RrdState::open(&path).unwrap();
     assert_eq!(
@@ -330,7 +234,7 @@ fn heartbeat_exceeded_updates_last_ds_but_unknown_pdp() {
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_unknown_sequence_gauge() {
-    let dir = temp_dir("diff_u_gauge");
+    let dir = temp_dir("p43_it", "diff_u_gauge");
     let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");
@@ -345,7 +249,13 @@ fn differential_unknown_sequence_gauge() {
         "DS:v:GAUGE:600:U:U",
         "RRA:AVERAGE:0.5:1:100",
     ]);
-    rrrdb::create(&spec(&ours, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &ours,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     for (ts, val) in [
         (base + 10, "42"),
         (base + 20, "U"),
@@ -402,7 +312,7 @@ fn differential_unknown_sequence_gauge() {
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_derive_unknown_chain() {
-    let dir = temp_dir("diff_derive_u");
+    let dir = temp_dir("p43_it", "diff_derive_u");
     let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");
@@ -417,7 +327,7 @@ fn differential_derive_unknown_chain() {
         "DS:c:DERIVE:600:U:U",
         "RRA:AVERAGE:0.5:1:100",
     ]);
-    rrrdb::create(&spec(&ours, base, 10, derive("c", 600))).unwrap();
+    rrrdb::create(&spec_single_ds(&ours, base, 10, derive("c", 600))).unwrap();
     // DERIVE: 100, U, 400 → the U breaks the chain, 400 yields NaN.
     for (ts, val) in [
         (base + 10, "100"),
@@ -482,7 +392,7 @@ fn differential_derive_unknown_chain() {
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_unknown_only_update_is_nan_not_zero() {
-    let dir = temp_dir("diff_fetch_nan");
+    let dir = temp_dir("p43_it", "diff_fetch_nan");
     let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");
@@ -497,7 +407,13 @@ fn differential_unknown_only_update_is_nan_not_zero() {
         "DS:v:GAUGE:600:U:U",
         "RRA:AVERAGE:0.5:1:100",
     ]);
-    rrrdb::create(&spec(&ours, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &ours,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     rrdtool(&[
         "update",
         oracle.to_str().unwrap(),
@@ -515,7 +431,7 @@ fn differential_unknown_only_update_is_nan_not_zero() {
             "--end",
             &(base + 20).to_string(),
         ]);
-        let fetch = normalize_fetch(&fetch);
+        let fetch = normalize_locale(&fetch);
         assert!(
             fetch.contains("NaN") || fetch.contains("nan"),
             "fetch must show NaN for an unknown update ({path:?}): {fetch}"

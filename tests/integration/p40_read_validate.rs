@@ -6,43 +6,11 @@
 
 use std::path::Path;
 
-use crate::common::TempDir;
+use crate::common::{create_det, minimal_spec, temp_dir};
 use rrrdb::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, RrdState,
     Timestamp,
 };
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p40_it_{tag}"))
-}
-
-/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
-fn create_det(spec: &CreateSpec) -> Result<(), Error> {
-    let zeros = vec![0u64; spec.archives.len()];
-    rrrdb::create_with_cur_row(spec, &zeros)
-}
-
-fn minimal_spec(path: &Path) -> CreateSpec {
-    CreateSpec {
-        path: path.to_path_buf(),
-        start: Timestamp::At(10),
-        step: 10,
-        data_sources: vec![DataSourceSpec {
-            name: "value".into(),
-            ds_type: DsType::Gauge,
-            heartbeat: 600,
-            min: None,
-            max: None,
-        }],
-        archives: vec![ArchiveSpec {
-            cf: ConsolidationFunction::Average,
-            xff: 0.5,
-            pdp_per_cdp: 1,
-            rows: 10,
-        }],
-        overwrite: false,
-    }
-}
 
 fn multi_spec(path: &Path) -> CreateSpec {
     CreateSpec {
@@ -85,7 +53,7 @@ fn multi_spec(path: &Path) -> CreateSpec {
 
 #[test]
 fn open_validates_a_file_created_by_create() {
-    let dir = temp_dir("valid");
+    let dir = temp_dir("p40_it", "valid");
     let path = dir.path().join("min.rrd");
     create_det(&minimal_spec(&path)).unwrap();
 
@@ -121,7 +89,7 @@ fn open_validates_a_file_created_by_create() {
 
 #[test]
 fn open_validates_a_multi_ds_rra_file() {
-    let dir = temp_dir("multi");
+    let dir = temp_dir("p40_it", "multi");
     let path = dir.path().join("multi.rrd");
     create_det(&multi_spec(&path)).unwrap();
 
@@ -149,7 +117,7 @@ fn open_validates_a_multi_ds_rra_file() {
 
 #[test]
 fn open_rejects_a_file_with_a_bad_magic() {
-    let dir = temp_dir("badmagic");
+    let dir = temp_dir("p40_it", "badmagic");
     let path = dir.path().join("bad.rrd");
     std::fs::write(&path, b"NOT_AN_RRD_FILE_AT_ALL........").unwrap();
     let err = RrdState::open(&path).unwrap_err();
@@ -158,7 +126,7 @@ fn open_rejects_a_file_with_a_bad_magic() {
 
 #[test]
 fn open_rejects_a_file_with_a_bad_version() {
-    let dir = temp_dir("badversion");
+    let dir = temp_dir("p40_it", "badversion");
     let path = dir.path().join("min.rrd");
     create_det(&minimal_spec(&path)).unwrap();
     // Overwrite the version field (bytes 4..9) with "0004\0".
@@ -171,7 +139,7 @@ fn open_rejects_a_file_with_a_bad_version() {
 
 #[test]
 fn from_bytes_rejects_every_truncation_and_any_extra_byte() {
-    let dir = temp_dir("trunc");
+    let dir = temp_dir("p40_it", "trunc");
     let path = dir.path().join("min.rrd");
     create_det(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
@@ -198,7 +166,7 @@ fn from_bytes_rejects_every_truncation_and_any_extra_byte() {
 
 #[test]
 fn open_rejects_a_truncated_file_on_disk() {
-    let dir = temp_dir("truncdisk");
+    let dir = temp_dir("p40_it", "truncdisk");
     let path = dir.path().join("min.rrd");
     create_det(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
@@ -210,7 +178,7 @@ fn open_rejects_a_truncated_file_on_disk() {
 
 #[test]
 fn open_missing_file_is_an_io_error() {
-    let dir = temp_dir("missing");
+    let dir = temp_dir("p40_it", "missing");
     let path = dir.path().join("no_such_file.rrd");
     let err = RrdState::open(&path).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");

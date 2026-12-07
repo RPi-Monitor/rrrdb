@@ -5,37 +5,8 @@
 
 use std::path::Path;
 
-use crate::common::TempDir;
-use rrrdb::{
-    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, Timestamp,
-    MAX_FILE_SIZE,
-};
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p34_it_{tag}"))
-}
-
-fn minimal_spec(path: &Path) -> CreateSpec {
-    CreateSpec {
-        path: path.to_path_buf(),
-        start: Timestamp::At(10),
-        step: 10,
-        data_sources: vec![DataSourceSpec {
-            name: "value".into(),
-            ds_type: DsType::Gauge,
-            heartbeat: 600,
-            min: None,
-            max: None,
-        }],
-        archives: vec![ArchiveSpec {
-            cf: ConsolidationFunction::Average,
-            xff: 0.5,
-            pdp_per_cdp: 1,
-            rows: 10,
-        }],
-        overwrite: false,
-    }
-}
+use crate::common::{minimal_spec, temp_dir};
+use rrrdb::{Error, MAX_FILE_SIZE};
 
 /// Asserts that `dir` contains exactly `expected` entries and none of them
 /// is a leftover rrrdb temporary file.
@@ -60,7 +31,7 @@ fn assert_no_temp_leak(dir: &Path, expected: usize) {
 
 #[test]
 fn create_rejects_spec_exceeding_max_file_size_without_touching_fs() {
-    let dir = temp_dir("maxsize");
+    let dir = temp_dir("p34_it", "maxsize");
     let path = dir.path().join("huge.rrd");
     let mut spec = minimal_spec(&path);
     spec.archives[0].rows = MAX_FILE_SIZE / 8 + 1;
@@ -75,7 +46,7 @@ fn create_rejects_spec_exceeding_max_file_size_without_touching_fs() {
 
 #[test]
 fn create_rejects_overflowing_layout_without_touching_fs() {
-    let dir = temp_dir("overflow");
+    let dir = temp_dir("p34_it", "overflow");
     let path = dir.path().join("x.rrd");
     let mut spec = minimal_spec(&path);
     spec.archives[0].rows = u64::MAX;
@@ -87,7 +58,7 @@ fn create_rejects_overflowing_layout_without_touching_fs() {
 
 #[test]
 fn create_in_missing_directory_is_io_error_without_temp_leak() {
-    let dir = temp_dir("missing");
+    let dir = temp_dir("p34_it", "missing");
     let path = dir.path().join("no_such_subdir").join("x.rrd");
     let err = rrrdb::create(&minimal_spec(&path)).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");
@@ -99,7 +70,7 @@ fn create_in_missing_directory_is_io_error_without_temp_leak() {
 fn create_with_file_as_parent_is_io_error_without_temp_leak() {
     // The parent "directory" is a regular file: temp creation fails with
     // NotADirectory. Deterministic, no permission games.
-    let dir = temp_dir("notdir");
+    let dir = temp_dir("p34_it", "notdir");
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"not a directory").unwrap();
     let path = blocker.join("x.rrd");
@@ -115,7 +86,7 @@ fn create_with_file_as_parent_is_io_error_without_temp_leak() {
 fn create_in_readonly_directory_is_io_error_without_temp_leak() {
     // Read-only directory (chmod 0o555). Skipped when running as root:
     // detected by trying to write a probe file.
-    let dir = temp_dir("readonly");
+    let dir = temp_dir("p34_it", "readonly");
     let ro = dir.path().join("ro");
     std::fs::create_dir(&ro).unwrap();
     let mut perms = std::fs::metadata(&ro).unwrap().permissions();
@@ -145,7 +116,7 @@ fn create_in_readonly_directory_is_io_error_without_temp_leak() {
 #[test]
 fn create_refuses_existing_file_without_overwrite_and_leaves_it_untouched() {
     // ADR-005: FileExists, existing content preserved, no temp leak.
-    let dir = temp_dir("exists");
+    let dir = temp_dir("p34_it", "exists");
     let path = dir.path().join("x.rrd");
     std::fs::write(&path, b"sentinel-content").unwrap();
     let err = rrrdb::create(&minimal_spec(&path)).unwrap_err();
@@ -156,7 +127,7 @@ fn create_refuses_existing_file_without_overwrite_and_leaves_it_untouched() {
 
 #[test]
 fn create_with_overwrite_replaces_existing_file_without_temp_leak() {
-    let dir = temp_dir("overwrite");
+    let dir = temp_dir("p34_it", "overwrite");
     let path = dir.path().join("x.rrd");
     std::fs::write(&path, b"old").unwrap();
     let mut spec = minimal_spec(&path);
@@ -171,7 +142,7 @@ fn create_with_overwrite_replaces_existing_file_without_temp_leak() {
 fn create_failure_during_rename_leaves_no_temp_file() {
     // Target is an existing directory with overwrite=true: the rename fails
     // (target is a non-empty directory), the temp file must be cleaned up.
-    let dir = temp_dir("rename_fail");
+    let dir = temp_dir("p34_it", "rename_fail");
     let target = dir.path().join("occupied");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("keep"), b"x").unwrap(); // make it non-empty
@@ -187,7 +158,7 @@ fn create_failure_during_rename_leaves_no_temp_file() {
 #[test]
 fn create_with_invalid_spec_leaves_no_file_and_no_temp() {
     // An invalid spec (step = 0) must fail before any filesystem access.
-    let dir = temp_dir("invalid");
+    let dir = temp_dir("p34_it", "invalid");
     let path = dir.path().join("x.rrd");
     let mut spec = minimal_spec(&path);
     spec.step = 0;
@@ -200,7 +171,7 @@ fn create_with_invalid_spec_leaves_no_file_and_no_temp() {
 #[test]
 fn create_success_leaves_exactly_one_file_and_no_temp() {
     // Happy path: exactly the target file, no temp leak.
-    let dir = temp_dir("ok");
+    let dir = temp_dir("p34_it", "ok");
     let path = dir.path().join("ok.rrd");
     rrrdb::create(&minimal_spec(&path)).unwrap();
     let bytes = std::fs::read(&path).unwrap();

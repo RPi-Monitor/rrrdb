@@ -4,71 +4,20 @@
 // The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
 // arm64, armhf); see p02_format_skeleton.rs for the rationale.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::path::Path;
+use crate::common::{create_det, minimal_spec, rrdtool_output, temp_dir};
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::process::Command;
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use crate::common::TempDir;
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use rrrdb::{
-    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, Timestamp,
-};
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p32_it_{tag}"))
-}
-
-/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn create_det(spec: &CreateSpec) -> Result<(), Error> {
-    let zeros = vec![0u64; spec.archives.len()];
-    rrrdb::create_with_cur_row(spec, &zeros)
-}
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn minimal_spec(path: &Path) -> CreateSpec {
-    CreateSpec {
-        path: path.to_path_buf(),
-        start: Timestamp::At(10),
-        step: 10,
-        data_sources: vec![DataSourceSpec {
-            name: "value".into(),
-            ds_type: DsType::Gauge,
-            heartbeat: 600,
-            min: None,
-            max: None,
-        }],
-        archives: vec![ArchiveSpec {
-            cf: ConsolidationFunction::Average,
-            xff: 0.5,
-            pdp_per_cdp: 1,
-            rows: 10,
-        }],
-        overwrite: false,
-    }
-}
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn rrdtool(args: &[&str], path: &Path) -> std::process::Output {
-    Command::new("rrdtool")
-        .args(args)
-        .arg(path)
-        .output()
-        .expect("rrdtool must be installed for tests (oracle)")
-}
+use rrrdb::{Error, Timestamp};
 
 /// A file created by `create` must be recognized by the rrdtool oracle with
 /// exactly the requested metadata (`info` and `dump`).
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_minimal_matches_rrdtool_info_and_dump() {
-    let dir = temp_dir("oracle");
+    let dir = temp_dir("p32_it", "oracle");
     let path = dir.path().join("min.rrd");
     create_det(&minimal_spec(&path)).unwrap();
 
-    let out = rrdtool(&["info"], &path);
+    let out = rrdtool_output(&["info"], &path);
     assert!(
         out.status.success(),
         "rrdtool info failed: {}",
@@ -99,7 +48,7 @@ fn create_minimal_matches_rrdtool_info_and_dump() {
         );
     }
 
-    let out = rrdtool(&["dump"], &path);
+    let out = rrdtool_output(&["dump"], &path);
     assert!(
         out.status.success(),
         "rrdtool dump failed: {}",
@@ -131,7 +80,7 @@ fn create_minimal_matches_rrdtool_info_and_dump() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_with_now_start_sets_last_update_near_now() {
-    let dir = temp_dir("now");
+    let dir = temp_dir("p32_it", "now");
     let path = dir.path().join("now.rrd");
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -145,7 +94,7 @@ fn create_with_now_start_sets_last_update_near_now() {
         .unwrap()
         .as_secs() as i64;
 
-    let out = rrdtool(&["info"], &path);
+    let out = rrdtool_output(&["info"], &path);
     assert!(out.status.success());
     let info = String::from_utf8_lossy(&out.stdout);
     let line = info
@@ -167,7 +116,7 @@ fn create_with_now_start_sets_last_update_near_now() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_in_missing_directory_fails_with_io_and_leaves_nothing() {
-    let dir = temp_dir("missing");
+    let dir = temp_dir("p32_it", "missing");
     let path = dir.path().join("no_such_subdir").join("x.rrd");
     let err = create_det(&minimal_spec(&path)).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");
@@ -180,7 +129,7 @@ fn create_in_missing_directory_fails_with_io_and_leaves_nothing() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_existing_file_requires_overwrite() {
-    let dir = temp_dir("exists");
+    let dir = temp_dir("p32_it", "exists");
     let path = dir.path().join("x.rrd");
     std::fs::write(&path, b"sentinel").unwrap();
 
@@ -191,7 +140,7 @@ fn create_existing_file_requires_overwrite() {
     let mut spec = minimal_spec(&path);
     spec.overwrite = true;
     create_det(&spec).unwrap();
-    let out = rrdtool(&["info"], &path);
+    let out = rrdtool_output(&["info"], &path);
     assert!(
         out.status.success(),
         "replaced file must be a valid RRD file: {}",
@@ -205,7 +154,7 @@ fn create_existing_file_requires_overwrite() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn create_rejects_invalid_spec_without_touching_the_filesystem() {
-    let dir = temp_dir("invalid");
+    let dir = temp_dir("p32_it", "invalid");
     let path = dir.path().join("x.rrd");
     let mut spec = minimal_spec(&path);
     spec.step = 0;

@@ -10,21 +10,11 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::common::TempDir;
+use crate::common::{assert_approx_eq, create_det, parse_fetch, rrdtool, temp_dir};
 use rrrdb::{
     update, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, RrdState, Timestamp,
     UpdateValue,
 };
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p46_it_{tag}"))
-}
-
-/// Deterministic `create`: all `cur_row` start at 0 (ADR-023).
-fn create_det(spec: &CreateSpec) -> Result<(), rrrdb::Error> {
-    let zeros = vec![0u64; spec.archives.len()];
-    rrrdb::create_with_cur_row(spec, &zeros)
-}
 
 fn spec(path: &Path, start: i64) -> CreateSpec {
     CreateSpec {
@@ -73,73 +63,13 @@ fn rrdtool_raw(args: &[&str]) -> (bool, String, String) {
     )
 }
 
-/// Runs `rrdtool` and returns stdout, panics on failure.
-fn rrdtool(args: &[&str]) -> String {
-    let (ok, stdout, stderr) = rrdtool_raw(args);
-    assert!(ok, "rrdtool {args:?} failed: {stderr}");
-    stdout
-}
-
-/// Normalizes `rrdtool fetch` output for locale-independent comparison.
-fn normalize_fetch(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b','
-            && i > 0
-            && i + 1 < bytes.len()
-            && bytes[i - 1].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-        {
-            out.push('.');
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
-
-/// Parses `rrdtool fetch` output into (timestamp, value) pairs.
-fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
-    let s = normalize_fetch(s);
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(':') {
-            continue;
-        }
-        if let Some((ts, val)) = line.split_once(':') {
-            let ts: i64 = ts.trim().parse().unwrap_or(-1);
-            if ts < 0 {
-                continue;
-            }
-            let val_str = val.trim();
-            let v = if val_str.contains("NaN") || val_str.contains("nan") {
-                f64::NAN
-            } else {
-                val_str.parse::<f64>().unwrap_or(f64::NAN)
-            };
-            out.push((ts, v));
-        }
-    }
-    out
-}
-
-/// Compares two f64 values with NaN equality and small epsilon for floats.
-fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
-    if a.is_nan() && b.is_nan() {
-        return;
-    }
-    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
-}
-
 // ============================================================================
 // Reprise après une mise à jour rejetée (API publique)
 // ============================================================================
 
 #[test]
 fn rejected_update_leaves_file_valid_and_next_update_recovers() {
-    let dir = temp_dir("recover");
+    let dir = temp_dir("p46_it", "recover");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec(&path, base)).unwrap();
@@ -183,7 +113,7 @@ fn rejected_update_leaves_file_valid_and_next_update_recovers() {
 fn update_in_readonly_directory_fails_cleanly_then_recovers() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = temp_dir("readonly");
+    let dir = temp_dir("p46_it", "readonly");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec(&path, base)).unwrap();
@@ -234,7 +164,7 @@ fn update_with_overlong_temp_name_fails_cleanly() {
     // (still <= NAME_MAX, so the file itself is creatable/readable) the
     // temp name exceeds NAME_MAX (255), so creating the temp file fails
     // with ENAMETOOLONG even when running as root (docker CI images).
-    let dir = temp_dir("longname");
+    let dir = temp_dir("p46_it", "longname");
     let short = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec(&short, base)).unwrap();
@@ -288,7 +218,7 @@ fn update_with_overlong_temp_name_fails_cleanly() {
 fn stale_temp_file_does_not_break_update() {
     // A leftover temp file from a hard-killed process must not interfere:
     // update uses unique temp names and never renames a foreign temp.
-    let dir = temp_dir("stale_tmp");
+    let dir = temp_dir("p46_it", "stale_tmp");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec(&path, base)).unwrap();
@@ -306,7 +236,7 @@ fn stale_temp_file_does_not_break_update() {
 
 #[test]
 fn no_temp_leak_after_mixed_success_and_failure() {
-    let dir = temp_dir("no_leak");
+    let dir = temp_dir("p46_it", "no_leak");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec(&path, base)).unwrap();
@@ -328,7 +258,7 @@ fn no_temp_leak_after_mixed_success_and_failure() {
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn file_still_readable_by_rrdtool_after_failed_update() {
-    let dir = temp_dir("rrdtool_ok");
+    let dir = temp_dir("p46_it", "rrdtool_ok");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec(&path, base)).unwrap();
@@ -363,7 +293,7 @@ fn file_still_readable_by_rrdtool_after_failed_update() {
 fn differential_rejected_update_matches_oracle() {
     // Same sequence on both sides, including a rejected update at an old
     // timestamp: the oracle rejects it too, and both files stay comparable.
-    let dir = temp_dir("diff_reject");
+    let dir = temp_dir("p46_it", "diff_reject");
     let base = 1_699_999_980i64;
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");

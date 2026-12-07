@@ -24,23 +24,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::TempDir;
+use crate::common::{
+    assert_approx_eq, ds_spec, parse_fetch_multi, rrdtool, temp_dir, BASE, RPI_MONITOR_RRAS,
+};
 use rrrdb::{
     update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp,
     UpdateValue, ULONG_SIZE,
 };
-
-/// Base timestamp for all scenarios: a multiple of 10 (aligned on step 10).
-const BASE: i64 = 1_699_999_980;
-
-/// The five RRA families of the RPi-Monitor profiles (INVENTAIRE_P00.md §3):
-/// (pdp_per_cdp, rows), all AVERAGE with xff = 0.5.
-const RPI_MONITOR_RRAS: [(u64, u64); 5] =
-    [(1, 8640), (6, 2880), (60, 2016), (180, 1488), (360, 8784)];
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p51_{tag}"))
-}
 
 fn harness_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/harness/read-rrd.js")
@@ -96,95 +86,7 @@ fn read_with_javascriptrrd(file: &Path) -> JsRead {
     JsRead { map }
 }
 
-// --- rrdtool oracle helpers ---
-
-fn rrdtool(args: &[&str]) -> String {
-    let out = Command::new("rrdtool")
-        .args(args)
-        .output()
-        .expect("failed to run rrdtool");
-    assert!(
-        out.status.success(),
-        "rrdtool {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Replaces decimal commas (FR locale) with dots, digit-to-digit only.
-fn normalize_locale(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b','
-            && i > 0
-            && i + 1 < bytes.len()
-            && bytes[i - 1].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-        {
-            out.push('.');
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
-
-/// Parses `rrdtool fetch` output into (timestamp, values[]) rows.
-fn parse_fetch(s: &str) -> Vec<(i64, Vec<f64>)> {
-    let s = normalize_locale(s);
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(':') {
-            continue;
-        }
-        let Some((ts, vals)) = line.split_once(':') else {
-            continue;
-        };
-        let Ok(ts) = ts.trim().parse::<i64>() else {
-            continue;
-        };
-        let mut row = Vec::new();
-        for tok in vals.split_whitespace() {
-            let v = if tok.contains("NaN") || tok.contains("nan") {
-                f64::NAN
-            } else {
-                tok.parse::<f64>().unwrap_or(f64::NAN)
-            };
-            row.push(v);
-        }
-        out.push((ts, row));
-    }
-    out
-}
-
-fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
-    if a.is_nan() && b.is_nan() {
-        return;
-    }
-    let tol = 1e-9 * a.abs().max(b.abs()).max(1.0);
-    assert!((a - b).abs() <= tol, "{ctx}: javascriptrrd={a} rrdtool={b}");
-}
-
 // --- spec builders ---
-
-fn ds_spec(
-    name: &str,
-    ds_type: DsType,
-    heartbeat: u64,
-    min: Option<f64>,
-    max: Option<f64>,
-) -> DataSourceSpec {
-    DataSourceSpec {
-        name: name.into(),
-        ds_type,
-        heartbeat,
-        min,
-        max,
-    }
-}
 
 fn spec(
     path: &Path,
@@ -329,7 +231,7 @@ fn check_file(
             "--resolution",
             &rra_step.to_string(),
         ]);
-        let fetch_rows = parse_fetch(&fetch);
+        let fetch_rows = parse_fetch_multi(&fetch);
         let by_ts: HashMap<i64, &Vec<f64>> = fetch_rows.iter().map(|(t, v)| (*t, v)).collect();
 
         // Ring row r (0 = oldest) has timestamp t_newest - (rows-1-r)*step.
@@ -361,7 +263,7 @@ fn check_file(
 /// a mix of known and unknown updates.
 #[test]
 fn p51_rpi_monitor_profile_gauge() {
-    let dir = temp_dir("rpi_profile");
+    let dir = temp_dir("p51", "rpi_profile");
     let file = dir.path().join("load.rrd");
     let dss = vec![ds_spec("load", DsType::Gauge, 600, None, None)];
     rrrdb::create(&spec(&file, 10, dss.clone(), &RPI_MONITOR_RRAS)).unwrap();
@@ -385,7 +287,7 @@ fn p51_rpi_monitor_profile_gauge() {
 /// mixed known/unknown values.
 #[test]
 fn p51_derive_multi_ds() {
-    let dir = temp_dir("multi_ds");
+    let dir = temp_dir("p51", "multi_ds");
     let file = dir.path().join("net.rrd");
     let dss = vec![
         ds_spec("rx", DsType::Derive, 600, Some(0.0), None),
@@ -420,7 +322,7 @@ fn p51_derive_multi_ds() {
 /// rotation (25 updates over rings of 10 and 6 rows).
 #[test]
 fn p51_unknown_and_ring_rotation() {
-    let dir = temp_dir("rotation");
+    let dir = temp_dir("p51", "rotation");
     let file = dir.path().join("m.rrd");
     let dss = vec![ds_spec("m", DsType::Gauge, 30, None, None)];
     let rras = [(1u64, 10u64), (3, 6)];

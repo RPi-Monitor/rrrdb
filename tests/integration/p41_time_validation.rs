@@ -6,15 +6,11 @@
 
 use std::path::Path;
 
-use crate::common::TempDir;
+use crate::common::temp_dir;
 use rrrdb::{
     resolve_update_time, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
     Error, RrdState, Timestamp,
 };
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p41_it_{tag}"))
-}
 
 fn spec_with_start(path: &Path, start: i64, step: u64) -> CreateSpec {
     CreateSpec {
@@ -151,7 +147,7 @@ fn resolve_now_uses_system_clock() {
 
 #[test]
 fn rrd_state_resolve_time_against_real_file() {
-    let dir = temp_dir("state");
+    let dir = temp_dir("p41_it", "state");
     let path = dir.path().join("x.rrd");
     rrrdb::create(&spec_with_start(&path, 1_700_000_000, 60)).unwrap();
     let st = RrdState::open(&path).unwrap();
@@ -180,7 +176,7 @@ fn rrd_state_resolve_time_against_real_file() {
 
 #[test]
 fn rrd_state_resolve_time_step_offset_within_step() {
-    let dir = temp_dir("offset");
+    let dir = temp_dir("p41_it", "offset");
     let path = dir.path().join("x.rrd");
     rrrdb::create(&spec_with_start(&path, 1_000_000_000, 300)).unwrap();
     let st = RrdState::open(&path).unwrap();
@@ -203,7 +199,7 @@ fn rrd_state_resolve_time_step_offset_within_step() {
 
 #[test]
 fn rrd_state_resolve_time_rejects_future_last_up_for_now() {
-    let dir = temp_dir("future");
+    let dir = temp_dir("p41_it", "future");
     let path = dir.path().join("x.rrd");
     // last_up in the future (year 2038 minus 100 s): Now will be <= last_up.
     // i32::MAX - 100 fits in a time_t on both 32-bit and 64-bit targets.

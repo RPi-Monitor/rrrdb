@@ -7,14 +7,10 @@
 // arm64, armhf). Other 32-bit ABIs (e.g. i386, double alignment 4) produce a
 // layout no supported reader expects, so the oracle check is skipped there.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use std::path::PathBuf;
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use std::process::Command;
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn temp_rrd(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
-}
+use crate::common::temp_rrd_path;
 
 // The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
 // arm64, armhf). Other 32-bit ABIs (e.g. i386, double alignment 4) produce a
@@ -22,7 +18,7 @@ fn temp_rrd(name: &str) -> PathBuf {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn skeleton_is_recognized_by_rrdtool_info() {
-    let path = temp_rrd("rrrdb_p02_integration.rrd");
+    let path = temp_rrd_path("rrrdb_p02_integration.rrd");
     // write_skeleton never overwrites (ADR-005): clean up any leftover first.
     let _ = std::fs::remove_file(&path);
     let spec = rrrdb::SkeletonSpec::default();

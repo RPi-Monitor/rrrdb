@@ -11,131 +11,28 @@
 //! - PDP steps are aligned to absolute epoch multiples of `step`, so a
 //!   non-aligned `last_up` splits the update (pre_int/post_int).
 
-use std::path::Path;
-use std::process::Command;
-
-use crate::common::TempDir;
-use rrrdb::{
-    compute_pdp_new, process_pdp_st, simple_update, ArchiveSpec, ConsolidationFunction, CreateSpec,
-    DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue,
+use crate::common::{
+    assert_approx_eq, derive, gauge, parse_fetch, rrdtool, spec_single_ds, temp_dir,
 };
-
-fn temp_dir(tag: &str) -> TempDir {
-    TempDir::new(&format!("p42_it_{tag}"))
-}
-
-fn spec(path: &Path, start: i64, step: u64, ds: DataSourceSpec) -> CreateSpec {
-    CreateSpec {
-        path: path.to_path_buf(),
-        start: Timestamp::At(start),
-        step,
-        data_sources: vec![ds],
-        archives: vec![ArchiveSpec {
-            cf: ConsolidationFunction::Average,
-            xff: 0.5,
-            pdp_per_cdp: 1,
-            rows: 100,
-        }],
-        overwrite: false,
-    }
-}
-
-fn gauge(name: &str, heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DataSourceSpec {
-    DataSourceSpec {
-        name: name.into(),
-        ds_type: DsType::Gauge,
-        heartbeat,
-        min,
-        max,
-    }
-}
-
-fn derive(name: &str, heartbeat: u64) -> DataSourceSpec {
-    DataSourceSpec {
-        name: name.into(),
-        ds_type: DsType::Derive,
-        heartbeat,
-        min: None,
-        max: None,
-    }
-}
-
-/// Runs `rrdtool` and returns stdout, panics on failure.
-fn rrdtool(args: &[&str]) -> String {
-    let out = Command::new("rrdtool")
-        .args(args)
-        .output()
-        .expect("failed to run rrdtool");
-    assert!(
-        out.status.success(),
-        "rrdtool {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Normalizes `rrdtool fetch` output for locale-independent comparison:
-/// replaces decimal commas (FR locale) with dots (C locale).
-fn normalize_fetch(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b','
-            && i > 0
-            && i + 1 < bytes.len()
-            && bytes[i - 1].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-        {
-            out.push('.');
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
-
-/// Parses `rrdtool fetch` output into (timestamp, value) pairs.
-fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
-    let s = normalize_fetch(s);
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(':') {
-            continue;
-        }
-        if let Some((ts, val)) = line.split_once(':') {
-            let ts: i64 = ts.trim().parse().unwrap_or(-1);
-            if ts < 0 {
-                continue;
-            }
-            let val_str = val.trim();
-            let v = if val_str.contains("NaN") || val_str.contains("nan") {
-                f64::NAN
-            } else {
-                val_str.parse::<f64>().unwrap_or(f64::NAN)
-            };
-            out.push((ts, v));
-        }
-    }
-    out
-}
-
-fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
-    if a.is_nan() && b.is_nan() {
-        return;
-    }
-    assert!((a - b).abs() < 1e-9 || a == b, "{ctx}: {a} != {b}");
-}
+use rrrdb::{
+    compute_pdp_new, process_pdp_st, simple_update, DataSourceSpec, DsType, RrdState, Timestamp,
+    UpdateValue,
+};
 
 // --- compute_pdp_new: direct unit-level checks through the public API ---
 
 #[test]
 fn pdp_new_gauge_is_rate_times_interval() {
-    let dir = temp_dir("new_gauge");
+    let dir = temp_dir("p42_it", "new_gauge");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     let st = RrdState::open(&path).unwrap();
     // interval = 25 → pdp_new = 42 * 25 = 1050, last_ds = "42".
     let pn = compute_pdp_new(
@@ -150,10 +47,10 @@ fn pdp_new_gauge_is_rate_times_interval() {
 
 #[test]
 fn pdp_new_derive_is_raw_diff() {
-    let dir = temp_dir("new_derive");
+    let dir = temp_dir("p42_it", "new_derive");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, derive("c", 600))).unwrap();
+    rrrdb::create(&spec_single_ds(&path, base, 10, derive("c", 600))).unwrap();
     let st = RrdState::open(&path).unwrap();
     // First update: last_ds == "U" → NaN.
     let pn = compute_pdp_new(
@@ -175,10 +72,10 @@ fn pdp_new_derive_is_raw_diff() {
 
 #[test]
 fn pdp_new_heartbeat_exceeded_is_nan_but_last_ds_updated() {
-    let dir = temp_dir("new_hb");
+    let dir = temp_dir("p42_it", "new_hb");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 20, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(&path, base, 10, gauge("v", 20, None, None))).unwrap();
     let st = RrdState::open(&path).unwrap();
     let pn = compute_pdp_new(
         &st.ds_defs[0],
@@ -192,10 +89,10 @@ fn pdp_new_heartbeat_exceeded_is_nan_but_last_ds_updated() {
 
 #[test]
 fn pdp_new_bounds_checked_on_rate() {
-    let dir = temp_dir("new_bounds");
+    let dir = temp_dir("p42_it", "new_bounds");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
-    rrrdb::create(&spec(
+    rrrdb::create(&spec_single_ds(
         &path,
         base,
         10,
@@ -212,9 +109,9 @@ fn pdp_new_bounds_checked_on_rate() {
     );
     assert!(pn.pdp_new.is_nan());
     // DERIVE with min=0: rate = (250-100)/10 = 15 ≥ 0 → known.
-    let dir2 = temp_dir("new_bounds_derive");
+    let dir2 = temp_dir("p42_it", "new_bounds_derive");
     let path2 = dir2.path().join("y.rrd");
-    rrrdb::create(&spec(
+    rrrdb::create(&spec_single_ds(
         &path2,
         base,
         10,
@@ -243,10 +140,16 @@ fn pdp_new_bounds_checked_on_rate() {
 
 #[test]
 fn process_pdp_st_aligned_update() {
-    let dir = temp_dir("proc_aligned");
+    let dir = temp_dir("p42_it", "proc_aligned");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64; // multiple of 10 → aligned
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     let st = RrdState::open(&path).unwrap();
     let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
     assert_eq!(res.elapsed_pdp_st, 1);
@@ -277,10 +180,16 @@ fn process_pdp_st_aligned_update() {
 
 #[test]
 fn process_pdp_st_non_aligned_update_splits_pre_post() {
-    let dir = temp_dir("proc_nonaligned");
+    let dir = temp_dir("p42_it", "proc_nonaligned");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_985i64; // NOT a multiple of 10
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     let st = RrdState::open(&path).unwrap();
     // Update at base+23 = 1700000008: occu_pdp_st = 1700000000,
     // proc_pdp_st = 1699999980 → elapsed_pdp_st = 2, pre_int = 15, post_int = 8.
@@ -316,10 +225,16 @@ fn process_pdp_st_non_aligned_update_splits_pre_post() {
 
 #[test]
 fn simple_update_accumulates_within_step() {
-    let dir = temp_dir("simple");
+    let dir = temp_dir("p42_it", "simple");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     let st = RrdState::open(&path).unwrap();
     let res = st.resolve_time(Timestamp::At(base + 5)).unwrap();
     assert_eq!(res.elapsed_pdp_st, 0);
@@ -343,10 +258,16 @@ fn simple_update_accumulates_within_step() {
 
 #[test]
 fn e2e_pdp_prep_after_aligned_update() {
-    let dir = temp_dir("e2e_aligned");
+    let dir = temp_dir("p42_it", "e2e_aligned");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_980i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     rrrdb::update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(42.0)]).unwrap();
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 10);
@@ -358,10 +279,16 @@ fn e2e_pdp_prep_after_aligned_update() {
 
 #[test]
 fn e2e_pdp_prep_after_non_aligned_update() {
-    let dir = temp_dir("e2e_nonaligned");
+    let dir = temp_dir("p42_it", "e2e_nonaligned");
     let path = dir.path().join("x.rrd");
     let base = 1_699_999_985i64;
-    rrrdb::create(&spec(&path, base, 10, gauge("v", 600, None, None))).unwrap();
+    rrrdb::create(&spec_single_ds(
+        &path,
+        base,
+        10,
+        gauge("v", 600, None, None),
+    ))
+    .unwrap();
     // at base+23: elapsed 23, 2 steps crossed, pre_int 15, post_int 8.
     // The JKammler split processes the leftmost open PDP (5 s) separately,
     // then the remaining 18 s: PDP_val = (966-210)/18*8 = 336.
@@ -394,7 +321,7 @@ fn differential_fetch(
     cf: &str,
     resolution: u64,
 ) -> (FetchRows, FetchRows) {
-    let dir = temp_dir(tag);
+    let dir = temp_dir("p42_it", tag);
     let oracle = dir.path().join("oracle.rrd");
     let ours = dir.path().join("ours.rrd");
     let base_s = base.to_string();
@@ -409,7 +336,7 @@ fn differential_fetch(
         ds_spec,
         rra_spec,
     ]);
-    rrrdb::create(&spec(&ours, base, step, ds)).unwrap();
+    rrrdb::create(&spec_single_ds(&ours, base, step, ds)).unwrap();
     for (ts, val) in updates {
         rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
         let uv = if *val == "U" {
