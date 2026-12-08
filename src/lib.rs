@@ -314,6 +314,14 @@ impl FileImage {
 /// allocating the prep vectors, so an overflowing spec fails cheaply.
 /// `cur_rows` holds one starting ring row per RRA (ADR-023).
 fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<FileImage, Error> {
+    // P64 A15 (MU-4): the unchecked arithmetic below (`ds_cnt * rra_cnt`,
+    // `last_up % spec.step`) relies on the precondition that
+    // `CreateSpec::validate()` ran first — `create_inner` guarantees it.
+    // Assert the invariants validate() provides so a future direct caller
+    // cannot bypass them silently (no behavior change in release).
+    debug_assert!(spec.step > 0);
+    debug_assert!(!spec.data_sources.is_empty());
+    debug_assert!(!spec.archives.is_empty());
     let ds_cnt = spec.data_sources.len();
     let rra_cnt = spec.archives.len();
     let rows: Vec<u64> = spec.archives.iter().map(|r| r.rows).collect();
