@@ -148,3 +148,10 @@ re-triage survivors, and update the affected ADRs in one commit series.
   crate is not delivered yet (ADR-022); the `tests/integration/` imports of internal
   re-exports must be updated in the same batch. File-format and reader compatibility
   (ADR-001/002) are unaffected.
+- **Done 2026-12-08 (post-vague 2):** regeneration complete — `./scripts/generate-reports.sh`
+  exit 0 ; coverage combinée 100 % lignes (1700/1700) et 100 % branches (228/228) de
+  production (un seul trou trouvé, `src/rra.rs:96` branche MIN `cur < cum`, couvert par le
+  nouveau test `update_cdp_min_takes_pdp_temp_when_lower_than_cdp_val`) ; mutation
+  594 mutants, 532 tués + 2 timeouts, 48 non viables, 12 survivants tous équivalents
+  re-référencés (ADR-029), score 534/534 = 100 % ; décisions de la vague 2 consignées
+  (ADR-027 A16, ADR-028 D1, ADR-029 triage). A14 (campagne i686 en CI) reste à faire avec P81.
