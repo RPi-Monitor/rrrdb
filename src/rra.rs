@@ -22,10 +22,9 @@ use crate::api::ConsolidationFunction;
 use crate::format::{CDP_PRIMARY_VAL, CDP_SECONDARY_VAL, CDP_UNKN_PDP_CNT, CDP_VAL};
 use crate::reader::SCRATCH_LEN;
 
-/// Index of the accumulated CDP value in `cdp_prep.scratch`.
-pub const CDP_VAL_IDX: usize = CDP_VAL;
-/// Index of the unknown-PDP counter in `cdp_prep.scratch` (a `u_cnt`).
-pub const CDP_UNKN_CNT: usize = CDP_UNKN_PDP_CNT;
+// P64 A16/CA-3: `CDP_VAL_IDX`/`CDP_UNKN_CNT` were only re-exports for
+// integration tests; the internal code uses the `format::` constants
+// directly. `CDP_PRIMARY`/`CDP_SECONDARY` stay (used in this module).
 /// Index of the bulk-update primary value in `cdp_prep.scratch`.
 pub const CDP_PRIMARY: usize = CDP_PRIMARY_VAL;
 /// Index of the bulk-update secondary (fill-in) value in `cdp_prep.scratch`.

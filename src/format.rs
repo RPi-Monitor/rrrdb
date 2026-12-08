@@ -920,7 +920,7 @@ impl RraPtr {
 
 /// Absolute offsets of every section of an RRD file, plus its total size.
 ///
-/// Computed by [`compute_layout`] with the same C alignment rules as the
+/// Computed internally with the same C alignment rules as the
 /// writers; exposed publicly so readers can locate any section (e.g. the
 /// data ring buffers at [`FileLayout::data_off`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

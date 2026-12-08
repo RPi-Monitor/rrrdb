@@ -18,28 +18,25 @@ pub mod api;
 mod atomic;
 pub mod error;
 mod format;
-pub mod pdp;
-pub mod reader;
-pub mod rra;
-pub mod time_seq;
-pub mod unknown;
-pub mod update;
+mod pdp;
+mod reader;
+mod rra;
+mod time_seq;
+mod unknown;
+mod update;
 
+// P64 A16/CA-3: the public surface is reduced to the typed contract (ADR-008)
+// plus the file-reading API (P40). Engine modules are private; only the types
+// they expose through the contract's public signatures are re-exported.
 pub use api::{
     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
     DS_NAME_MAX_LEN, MAX_FILE_SIZE,
 };
 pub use error::Error;
-pub(crate) use format::{fits_time_t, fits_ulong, TIME_T_SIZE};
-pub use format::{FileLayout, FLOAT_COOKIE, RRD_MAGIC, RRD_VERSION, ULONG_SIZE};
-pub use pdp::{compute_pdp_new, process_pdp_st, simple_update, PdpNew};
+pub use format::FileLayout;
+pub(crate) use format::{fits_time_t, fits_ulong, TIME_T_SIZE, ULONG_SIZE};
 pub use reader::{CdpPrepState, DsDefInfo, PdpPrepState, RraDefInfo, RrdState, SCRATCH_LEN};
-pub use rra::{
-    bulk_row_value, rra_step_cnt, set_bulk_values, start_pdp_offset, update_cdp, CDP_PRIMARY,
-    CDP_SECONDARY, CDP_UNKN_CNT, CDP_VAL_IDX,
-};
-pub use time_seq::{resolve_update_time, ResolvedTime};
-pub use unknown::{classify_pdp, is_unknown, UnknownReason};
+pub use time_seq::ResolvedTime;
 pub use update::update;
 
 use std::fs::OpenOptions;
@@ -177,8 +174,8 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
 /// Creates a new RRD file (version `0003`) from a specification (P32).
 ///
 /// The spec is validated first; the file image is then built entirely in
-/// memory and written **atomically** through the shared helper
-/// ([`mod@atomic`]): a temporary file is created in the target directory,
+/// memory and written **atomically** through a shared internal helper:
+/// a temporary file is created in the target directory,
 /// fully written, fsync'd, then renamed over the target (ADR-024 extends
 /// ADR-018 to `create`). A failure at any point never leaves a partial
 /// file at `spec.path` nor a leftover temporary file (the temp file is
@@ -326,7 +323,10 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
     let rra_cnt = spec.archives.len();
     let rows: Vec<u64> = spec.archives.iter().map(|r| r.rows).collect();
     if format::compute_layout(ds_cnt as u64, rra_cnt as u64, &rows).is_none() {
-        return Err(Error::InvalidSpec(
+        // P64 A16/CA-4: internal invariant — CreateSpec::validate() already
+        // rejected overflowing layouts; reaching this means validate() was
+        // bypassed (only direct test calls do that).
+        return Err(Error::InternalInvariant(
             "file layout overflows the target address space".into(),
         ));
     }
@@ -341,7 +341,9 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
             ds.min.unwrap_or(NAN_UNKNOWN),
             ds.max.unwrap_or(NAN_UNKNOWN),
         )
-        .map_err(|e| Error::InvalidSpec(e.to_string()))?;
+        // P64 A16/CA-4: internal invariant — validate() already checked the
+        // DS name length/charset; reaching this means validate() was bypassed.
+        .map_err(|e| Error::InternalInvariant(e.to_string()))?;
         ds_defs.push(def);
     }
     let mut rra_defs = Vec::with_capacity(rra_cnt);
@@ -485,7 +487,7 @@ mod tests {
         // float_cookie aligned on DOUBLE_ALIGN after magic+version
         let cookie_off = format::align_up(9usize, format::DOUBLE_ALIGN);
         let cookie = f64::from_le_bytes(bytes[cookie_off..cookie_off + 8].try_into().unwrap());
-        assert_eq!(cookie, FLOAT_COOKIE);
+        assert_eq!(cookie, format::FLOAT_COOKIE);
 
         std::fs::remove_file(&path).unwrap();
     }
@@ -725,7 +727,8 @@ mod tests {
         let mut spec = minimal_spec(&path);
         spec.data_sources[0].name = "x".repeat(format::DS_NAM_LEN + 1);
         let err = build_image(&spec, 0, &[0]).unwrap_err();
-        assert!(matches!(err, Error::InvalidSpec(_)));
+        // P64 A16/CA-4: build_image bypassing validate() is an internal invariant.
+        assert!(matches!(err, Error::InternalInvariant(_)));
     }
 
     #[test]
@@ -736,7 +739,8 @@ mod tests {
         let mut spec = minimal_spec(&path);
         spec.archives[0].rows = u64::MAX;
         let err = build_image(&spec, 0, &[0]).unwrap_err();
-        assert!(matches!(err, Error::InvalidSpec(_)));
+        // P64 A16/CA-4: internal invariant, not caller input.
+        assert!(matches!(err, Error::InternalInvariant(_)));
     }
 
     #[test]

@@ -20,11 +20,15 @@
 use crate::api::{DsType, UpdateValue};
 use crate::pdp::strtod_prefix;
 use crate::reader::{DsDefInfo, PdpPrepState};
+#[cfg(test)]
 use crate::time_seq::ResolvedTime;
 
 /// Returns `true` when `v` represents an unknown value (NaN) in the RRD
 /// model. `U` is stored as NaN in the file; it is never zero.
-pub fn is_unknown(v: f64) -> bool {
+// P64 A16/CA-3: only used by this module's tests now that the engine modules
+// are private.
+#[cfg(test)]
+fn is_unknown(v: f64) -> bool {
     v.is_nan()
 }
 
@@ -105,7 +109,10 @@ pub(crate) fn decide_pdp(
 /// it will be a known value. Delegates to the shared decision table
 /// [`decide_pdp`], which also produces the `pdp_new` value used by
 /// [`crate::pdp::compute_pdp_new`].
-pub fn classify_pdp(
+// P64 A16/CA-3: only used by this module's tests now that the engine modules
+// are private.
+#[cfg(test)]
+fn classify_pdp(
     ds: &DsDefInfo,
     pdp: &PdpPrepState,
     value: UpdateValue,

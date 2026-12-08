@@ -24,7 +24,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// # Extension contract (P22)
 ///
 /// The remaining documented RRDtool DS types are **not implemented in V1** and
-/// are rejected by [`FromStr`] with [`Error::UnsupportedDsType`] (never treated
+/// are rejected by [`std::str::FromStr`] with [`Error::UnsupportedDsType`] (never treated
 /// as `GAUGE`). Their documented PDP semantics (rrdcreate documentation):
 ///
 /// | Type | PDP semantics |
