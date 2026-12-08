@@ -6,10 +6,17 @@ use std::fmt;
 ///
 /// Validation errors and I/O errors are separate variants so that callers can
 /// distinguish a bad specification from a filesystem problem (ADR-005).
+/// Caller-input validation (`InvalidSpec`) is kept separate from internal
+/// invariant violations (`InternalInvariant`, P64 A16/CA-4): the latter
+/// signal a bug in the crate, not bad caller input.
 #[derive(Debug)]
 pub enum Error {
     /// A specification failed validation (details in the message).
     InvalidSpec(String),
+    /// An internal invariant was violated — indicates a crate bug, not bad
+    /// caller input (P64 A16/CA-4). Only reachable if a `validate()`
+    /// precondition was bypassed.
+    InternalInvariant(String),
     /// Two data sources share the same name.
     DuplicateDataSource(String),
     /// A data source type is not supported in V1 (ADR-003).
@@ -29,6 +36,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::InvalidSpec(msg) => write!(f, "invalid specification: {msg}"),
+            Error::InternalInvariant(msg) => write!(f, "internal invariant violated: {msg}"),
             Error::DuplicateDataSource(name) => write!(f, "duplicate data source name: {name}"),
             Error::UnsupportedDsType(t) => write!(f, "unsupported data source type in V1: {t}"),
             Error::FileExists(path) => write!(f, "file already exists: {path}"),
@@ -66,6 +74,10 @@ mod tests {
             "invalid specification: bad"
         );
         assert_eq!(
+            Error::InternalInvariant("boom".into()).to_string(),
+            "internal invariant violated: boom"
+        );
+        assert_eq!(
             Error::DuplicateDataSource("ds".into()).to_string(),
             "duplicate data source name: ds"
         );
@@ -100,5 +112,6 @@ mod tests {
         assert!(matches!(err, Error::Io(_)));
         assert!(err.source().is_some());
         assert!(Error::InvalidSpec("x".into()).source().is_none());
+        assert!(Error::InternalInvariant("x".into()).source().is_none());
     }
 }
