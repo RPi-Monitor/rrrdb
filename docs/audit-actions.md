@@ -103,8 +103,9 @@ re-triage survivors, and update the affected ADRs in one commit series.
 
 ### CI (with P81)
 
-- A14: i686 `cargo mutants` campaign under QEMU to kill the two target-specific
-  equivalents directly (MU-2).
+| Done | Action | Content | Findings |
+|---|---|---|---|
+| Done | A14 | i686 `cargo mutants` campaign kills the two target-specific `read_time_t` equivalents (`src/format.rs:433`) directly on a 32-bit target — done 2026-12-08 (ADR-030): scoped gate run via the new `scripts/run-mutants-i686.sh` (177 mutants in `src/format.rs`, 153 caught **including both `format.rs:433` mutants**, 23 unviable, 1 missed = documented equivalent `format.rs:674`, triage gate green) plus a full `--full` evidence run (594 mutants, 8 min: 512 caught, 48 unviable, 2 timeouts, 32 missed = 11 shared documented equivalents + 21 killed on x86_64 only by the oracle-gated integration tests that are cfg'd out on 32-bit hosts — not equivalences, covered by the reference x86_64 campaign ADR-029); results recorded in `docs/mutation-i686.md`. Only the CI job wiring remains, with P81: it will run `./scripts/run-mutants-i686.sh` (natively on x86_64 runners, under QEMU elsewhere) | MU-2 |
 
 ### No action (recorded, justified)
 
@@ -154,4 +155,7 @@ re-triage survivors, and update the affected ADRs in one commit series.
   nouveau test `update_cdp_min_takes_pdp_temp_when_lower_than_cdp_val`) ; mutation
   594 mutants, 532 tués + 2 timeouts, 48 non viables, 12 survivants tous équivalents
   re-référencés (ADR-029), score 534/534 = 100 % ; décisions de la vague 2 consignées
-  (ADR-027 A16, ADR-028 D1, ADR-029 triage). A14 (campagne i686 en CI) reste à faire avec P81.
+  (ADR-027 A16, ADR-028 D1, ADR-029 triage). A14 traité le 2026-12-08 (ADR-030) :
+  campagne i686 scopée `src/format.rs` via `scripts/run-mutants-i686.sh`, les deux
+  équivalents `src/format.rs:433` sont tués sur cible 32 bits (résultats dans
+  `docs/mutation-i686.md`) ; seul le câblage du job CI reste à faire, avec P81.
