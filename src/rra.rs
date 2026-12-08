@@ -392,6 +392,24 @@ mod tests {
     }
 
     #[test]
+    fn update_cdp_min_takes_pdp_temp_when_lower_than_cdp_val() {
+        // MIN: cur (pdp_temp) < cum (cdp_val) -> the new value becomes the minimum.
+        let mut scratch = fresh_scratch();
+        scratch[CDP_VAL] = 10.0;
+        let s = update_cdp(
+            &scratch,
+            ConsolidationFunction::Minimum,
+            5.0,
+            1,
+            1,
+            1,
+            1,
+            0.5,
+        );
+        assert_eq!(s[CDP_PRIMARY], 5.0);
+    }
+
+    #[test]
     fn update_cdp_carry_over_average_multiplies() {
         // pdp_cnt = 6, start = 2, elapsed = 5 → pdp_into_cdp_cnt = (5-2)%6 = 3.
         // carry over = pdp_temp * 3.
