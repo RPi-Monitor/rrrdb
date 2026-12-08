@@ -1,143 +1,19 @@
 //! P43 — integration tests for the UNKNOWN semantics, end-to-end through
-//! the public API (`create` + `update` + `RrdState::open` + `classify_pdp`),
+//! the public API (`create` + `update` + `RrdState::open`),
 //! verifying that `U` is never silently treated as zero, that unknowns
 //! propagate correctly, and that the decision table matches the oracle
 //! `rrdtool` on representative scenarios.
+//!
+//! P64 A16/CA-3: the engine functions (`classify_pdp`, `compute_pdp_new`,
+//! `is_unknown`, `UnknownReason`) are no longer re-exported; their unit
+//! tests live in `src/unknown.rs` and `src/pdp.rs`. Only end-to-end tests
+//! through the public API remain here.
 
 use crate::common::{
     assert_approx_eq, derive, gauge, normalize_locale, parse_fetch, rrdtool, spec_single_ds,
     temp_dir,
 };
-use rrrdb::{
-    classify_pdp, compute_pdp_new, is_unknown, RrdState, Timestamp, UnknownReason, UpdateValue,
-};
-
-// --- is_unknown: U is never zero ---
-
-#[test]
-fn unknown_is_nan_not_zero() {
-    assert!(is_unknown(f64::NAN));
-    assert!(!is_unknown(0.0), "zero is a known value, not unknown");
-}
-
-// --- classify_pdp vs compute_pdp_new consistency on a fresh file ---
-
-#[test]
-fn classify_matches_compute_pdp_new_on_fresh_file() {
-    let dir = temp_dir("p43_it", "classify_fresh");
-    let path = dir.path().join("x.rrd");
-    let base = 1_699_999_980i64;
-    rrrdb::create(&spec_single_ds(
-        &path,
-        base,
-        10,
-        gauge("v", 600, None, None),
-    ))
-    .unwrap();
-    let st = RrdState::open(&path).unwrap();
-    let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
-
-    for (val, expected) in [
-        (UpdateValue::Value(42.0), None),
-        (UpdateValue::Unknown, Some(UnknownReason::SubmittedUnknown)),
-    ] {
-        let c = classify_pdp(&st.ds_defs[0], &st.pdp_preps[0], val, &res);
-        assert_eq!(c, expected, "classify for {val:?}");
-        let pn = compute_pdp_new(&st.ds_defs[0], &st.pdp_preps[0], val, res.elapsed as f64);
-        assert_eq!(
-            c.is_some(),
-            pn.pdp_new.is_nan(),
-            "classify/compute mismatch for {val:?}"
-        );
-    }
-}
-
-#[test]
-fn classify_derive_first_update_no_previous() {
-    let dir = temp_dir("p43_it", "classify_derive");
-    let path = dir.path().join("x.rrd");
-    let base = 1_699_999_980i64;
-    rrrdb::create(&spec_single_ds(&path, base, 10, derive("c", 600))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-    let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(100.0),
-        &res,
-    );
-    assert_eq!(c, Some(UnknownReason::NoPreviousValue));
-}
-
-#[test]
-fn classify_heartbeat_exceeded() {
-    let dir = temp_dir("p43_it", "classify_hb");
-    let path = dir.path().join("x.rrd");
-    let base = 1_699_999_980i64;
-    rrrdb::create(&spec_single_ds(&path, base, 10, gauge("v", 20, None, None))).unwrap();
-    let st = RrdState::open(&path).unwrap();
-    // elapsed 40 > heartbeat 20.
-    let res = st.resolve_time(Timestamp::At(base + 40)).unwrap();
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(84.0),
-        &res,
-    );
-    assert_eq!(c, Some(UnknownReason::HeartbeatExceeded));
-    // elapsed == heartbeat → known (strict >).
-    let res = st.resolve_time(Timestamp::At(base + 20)).unwrap();
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(42.0),
-        &res,
-    );
-    assert_eq!(c, None);
-}
-
-#[test]
-fn classify_out_of_bounds_on_rate() {
-    let dir = temp_dir("p43_it", "classify_bounds");
-    let path = dir.path().join("x.rrd");
-    let base = 1_699_999_980i64;
-    rrrdb::create(&spec_single_ds(
-        &path,
-        base,
-        10,
-        gauge("v", 600, Some(10.0), Some(100.0)),
-    ))
-    .unwrap();
-    let st = RrdState::open(&path).unwrap();
-    let res = st.resolve_time(Timestamp::At(base + 10)).unwrap();
-    assert_eq!(
-        classify_pdp(
-            &st.ds_defs[0],
-            &st.pdp_preps[0],
-            UpdateValue::Value(5.0),
-            &res
-        ),
-        Some(UnknownReason::OutOfBounds)
-    );
-    assert_eq!(
-        classify_pdp(
-            &st.ds_defs[0],
-            &st.pdp_preps[0],
-            UpdateValue::Value(200.0),
-            &res
-        ),
-        Some(UnknownReason::OutOfBounds)
-    );
-    assert_eq!(
-        classify_pdp(
-            &st.ds_defs[0],
-            &st.pdp_preps[0],
-            UpdateValue::Value(50.0),
-            &res
-        ),
-        None
-    );
-}
+use rrrdb::{RrdState, Timestamp, UpdateValue};
 
 // --- End-to-end U propagation through update() ---
 
@@ -195,15 +71,7 @@ fn unknown_propagation_derive_chain_breaks_on_u() {
     rrrdb::update(&path, Timestamp::At(base + 30), &[UpdateValue::Unknown]).unwrap();
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.pdp_preps[0].last_ds, "U");
-    // 400: last_ds == "U" → NoPreviousValue.
-    let res = st.resolve_time(Timestamp::At(base + 40)).unwrap();
-    let c = classify_pdp(
-        &st.ds_defs[0],
-        &st.pdp_preps[0],
-        UpdateValue::Value(400.0),
-        &res,
-    );
-    assert_eq!(c, Some(UnknownReason::NoPreviousValue));
+    // 400: last_ds == "U" → NoPreviousValue → PDP unknown (NaN scratch[1]).
     rrrdb::update(
         &path,
         Timestamp::At(base + 40),
@@ -212,6 +80,10 @@ fn unknown_propagation_derive_chain_breaks_on_u() {
     .unwrap();
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.pdp_preps[0].last_ds, "400");
+    assert!(
+        st.pdp_preps[0].scratch[1].is_nan(),
+        "DERIVE after U must yield an unknown PDP"
+    );
 }
 
 #[test]

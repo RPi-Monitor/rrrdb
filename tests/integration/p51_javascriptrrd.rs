@@ -29,8 +29,14 @@ use crate::common::{
 };
 use rrrdb::{
     update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp,
-    UpdateValue, ULONG_SIZE,
+    UpdateValue,
 };
+
+/// Native C `unsigned long` width of this target (P64 A16/CA-3: `ULONG_SIZE`
+/// is no longer re-exported; the RRD format uses the C native width).
+fn ulong_size() -> u64 {
+    std::mem::size_of::<std::os::raw::c_ulong>() as u64
+}
 
 fn harness_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/harness/read-rrd.js")
@@ -143,7 +149,7 @@ fn check_file(
     assert_eq!(js.u64("float_align"), 8, "{ctx}: float_align");
     assert_eq!(
         js.u64("int_width"),
-        ULONG_SIZE as u64,
+        ulong_size(),
         "{ctx}: int_width must match the native unsigned long of this target"
     );
     assert_eq!(js.u64("min_step"), step, "{ctx}: min_step");
