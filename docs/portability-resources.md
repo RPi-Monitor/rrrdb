@@ -1,0 +1,75 @@
+# Portability and resource guarantees (P72)
+
+This document lists the portability and resource guarantees of `rrrdb`
+that are exercised by integration tests (`tests/integration/p72_portability.rs`)
+and by the multi-architecture test runner (`./run-tests.sh`, see
+[run-tests.md](run-tests.md)).
+
+Target platforms (ADR-006/ADR-007): **Linux x86_64, arm64, armhf (ARMv7)**.
+Windows and macOS are out of scope for V1.
+
+## Architectures
+
+The RRD binary format reuses the native C layout (`long` size, alignment,
+endianness). Each architecture therefore produces a different binary layout:
+
+| Architecture | `long` size | `time_t` size | Data alignment |
+|---|---|---|---|
+| x86_64 / arm64 | 8 bytes | 8 bytes | 8 bytes |
+| armhf (ARMv7) | 4 bytes | 4 bytes | 4 bytes (data section) |
+
+All three are validated by `./run-tests.sh` via Docker/QEMU (amd64, arm64,
+arm/v7), and the 32-bit code paths are additionally covered locally by the
+i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
+
+## Permissions
+
+| Scenario | Behavior | Guarantee |
+|---|---|---|
+| Target file read-only (mode 0o444), directory writable | `update` succeeds | `update` never opens the target for writing; it writes a temp file in the same directory and `rename(2)`s over the target (ADR-018/ADR-024) |
+| Target file unreadable (mode 0o000) | `RrdState::open` returns `Error::Io` | No panic; structured error |
+| Directory read-only (mode 0o555) | `create` / `update` return `Error::Io`, no temp leak | Temp-file creation fails before any write; original file untouched (P34/P46) |
+
+> Tests running as root bypass Unix permission checks; the corresponding
+> tests detect root with a probe write and skip gracefully.
+
+## Paths
+
+| Scenario | Behavior |
+|---|---|
+| Absolute path | Works |
+| Relative path | Works (resolved against the process CWD) |
+| Path with spaces | Works |
+| Path with Unicode characters | Works |
+| Nested existing subdirectory | Works |
+| Missing parent directory | `Error::Io` (no implicit `mkdir -p`) |
+| Parent is a regular file | `Error::Io` (NotADirectory) |
+| File name near `NAME_MAX` (254 chars) | File works; temp-name creation may fail with `Error::Io` if the temp name exceeds 255 chars (P46) |
+
+## File sizes
+
+- **Hard limit**: `MAX_FILE_SIZE = 1 GiB` (`rrrdb::MAX_FILE_SIZE`, ADR-015).
+  A `CreateSpec` whose computed total size exceeds this limit is rejected
+  with `Error::InvalidSpec` **before any filesystem access**.
+- **Large files**: files of several MiB (e.g. 8 MiB of ring data) create
+  and update correctly on all architectures.
+- The largest RPi-Monitor profile (INVENTAIRE_P00.md §3) is ~70 KiB of
+  data; 1 GiB leaves four orders of magnitude of headroom.
+
+## Concurrent access
+
+V1 uses **no file locking** (ADR-018 §Concurrency). Concurrent `update`
+calls on the same file:
+
+- each call reads, plans, and patches the full image in memory, then
+  performs a single atomic `rename` of a temp file in the same directory;
+- the file at the target path is **always a complete, valid RRD** — never
+  a partial mix;
+- the **last rename wins**: an update may be silently overwritten by a
+  concurrent one;
+- a call whose timestamp is no longer strictly after the current `last_up`
+  (because a concurrent update with a later timestamp already landed) is
+  rejected with `Error::InvalidTimestamp`.
+
+Callers that need serialized updates must coordinate externally (e.g.
+a mutex in the calling application).

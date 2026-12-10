@@ -20,4 +20,5 @@ mod p50_differential;
 mod p51_javascriptrrd;
 mod p70_properties;
 mod p71_fuzz;
+mod p72_portability;
 mod smoke;
