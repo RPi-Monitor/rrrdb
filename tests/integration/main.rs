@@ -19,4 +19,5 @@ mod p50_differential;
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 mod p51_javascriptrrd;
 mod p70_properties;
+mod p71_fuzz;
 mod smoke;
