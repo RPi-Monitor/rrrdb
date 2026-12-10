@@ -1,0 +1,40 @@
+[package]
+name = "rrrdb-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+description = "cargo-fuzz harness for rrrdb (P71) — development tool only, never shipped with the crate"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Detach from the parent package: this harness is its own workspace so the
+# root crate stays a single-package workspace.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rrrdb = { path = "../.." }
+
+# Prevent the libfuzzer binaries from being built by a plain `cargo build`
+# of this harness crate.
+[profile.release]
+debug = true
+
+[[bin]]
+name = "fuzz_reader"
+path = "fuzz_targets/fuzz_reader.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_update"
+path = "fuzz_targets/fuzz_update.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_spec"
+path = "fuzz_targets/fuzz_spec.rs"
+test = false
+doc = false
