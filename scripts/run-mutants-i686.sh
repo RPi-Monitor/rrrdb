@@ -22,7 +22,7 @@
 # integration tests are cfg'd out on 32-bit hosts
 # (#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]); those
 # mutants are killed by the reference x86_64 campaign (ADR-029). See
-# docs/mutation-i686.md for the recorded full-run results.
+# prompt-context/temp/mutation-i686.md for the recorded full-run results.
 #
 # i686 is a measurement proxy only, not a supported target (ADR-007/ADR-013).
 # On an x86_64 host the i686 test binaries run natively; on any other host use
