@@ -140,8 +140,9 @@ fn gen_updates(rng: &mut Rng, start: i64, step: u64, ds_cnt: usize, n: u64) -> V
                 if rng.chance(30) {
                     UpdateValue::Unknown
                 } else {
-                    // Finite value in [-1000, 1000).
-                    UpdateValue::Value(rng.below(200_000) as f64 / 100.0 - 1000.0)
+                    // Finite integer in [-1000, 1000]: DERIVE only accepts
+                    // integers (P102), GAUGE accepts them too.
+                    UpdateValue::Value(rng.below(2001) as f64 - 1000.0)
                 }
             })
             .collect();

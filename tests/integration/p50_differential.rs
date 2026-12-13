@@ -975,8 +975,8 @@ fn seed_last_ds(path: &Path, value: &str) {
 }
 
 /// The oracle CLI accepts `-42` as an update value and stores `last_ds =
-/// "-42"`, but its own `last_ds` parser maps a leading `-` to NaN (probed P64
-/// A4): the next DERIVE update must therefore be unknown on both sides.
+/// "-42"`; the next value is positive, so `rrd_diff` rejects the mixed signs
+/// (P102): the next DERIVE update must therefore be unknown on both sides.
 #[test]
 fn derive_negative_value_then_update_matches_oracle() {
     let dir = temp_dir("p50", "derive_negative");
@@ -1008,6 +1008,141 @@ fn derive_negative_value_then_update_matches_oracle() {
         10,
         "negative last_ds fetch",
     );
+}
+
+/// rrd_diff accepts two negative DERIVE readings: `-10 - (-42)` is known
+/// (P102). This is the case the old unsigned parser silently turned into
+/// unknown.
+#[test]
+fn derive_negative_same_sign_matches_oracle() {
+    let dir = temp_dir("p50", "derive_negative_same_sign");
+    let ds = ds_spec("rx", DsType::Derive, 600, None, None);
+    let (oracle, ours) = create_both(
+        &dir,
+        "negsame",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["-42".into()]),
+            (BASE + 20, vec!["-10".into()]),
+            (BASE + 30, vec!["-5".into()]),
+            (BASE + 40, vec!["-40".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "negative same-sign info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 50,
+        10,
+        "negative same-sign fetch",
+    );
+}
+
+/// rrd_diff returns NaN when the two readings have different signs (P102).
+#[test]
+fn derive_mixed_signs_matches_oracle() {
+    let dir = temp_dir("p50", "derive_mixed_signs");
+    let ds = ds_spec("rx", DsType::Derive, 600, None, None);
+    let (oracle, ours) = create_both(
+        &dir,
+        "mixed",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["42".into()]),
+            (BASE + 20, vec!["-10".into()]),
+            (BASE + 30, vec!["5".into()]),
+            (BASE + 40, vec!["10".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "mixed-sign info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 50,
+        10,
+        "mixed-sign fetch",
+    );
+}
+
+/// A 29-digit DERIVE integer is the largest signed decimal form that fits
+/// `last_ds`; both sides must keep it and compute the same next difference.
+#[test]
+fn derive_29_digit_integer_matches_oracle() {
+    let dir = temp_dir("p50", "derive_29_digits");
+    let ds = ds_spec("rx", DsType::Derive, 600, None, None);
+    let (oracle, ours) = create_both(
+        &dir,
+        "big29",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10000000000000000000000000000".into()]),
+            (BASE + 20, vec!["0".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "29-digit info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 30,
+        10,
+        "29-digit fetch",
+    );
+}
+
+/// The oracle rejects non-integer / non-finite DERIVE readings ("not a simple
+/// signed integer"); the crate rejects them too (P102, option A).
+#[test]
+fn derive_non_integer_values_rejected_by_both() {
+    let dir = temp_dir("p50", "derive_reject");
+    let ds = ds_spec("rx", DsType::Derive, 600, None, None);
+    let (oracle, ours) = create_both(
+        &dir,
+        "reject",
+        BASE,
+        10,
+        &[ds],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(&oracle, &ours, &[(BASE + 10, vec!["1".into()])]);
+    for (i, raw) in ["1.5", "1e30", "inf", "nan"].into_iter().enumerate() {
+        let ts = BASE + 20 + i as i64 * 10;
+        let (ok, err) =
+            rrdtool_status(&["update", oracle.to_str().unwrap(), &format!("{ts}:{raw}")]);
+        assert!(!ok, "oracle must reject DERIVE value {raw}: {err}");
+        let value: f64 = raw.parse().unwrap();
+        let err = update(&ours, Timestamp::At(ts), &[UpdateValue::Value(value)]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref m) if m.contains("DERIVE")),
+            "{raw}: got {err:?}"
+        );
+    }
 }
 
 /// Foreign `last_ds` strings the oracle CLI can never write itself: seeded

@@ -19,7 +19,7 @@
 
 use std::path::Path;
 
-use crate::api::{Timestamp, UpdateValue};
+use crate::api::{DsType, Timestamp, UpdateValue};
 use crate::atomic::write_bytes_atomic;
 use crate::error::Error;
 use crate::format::{
@@ -118,6 +118,25 @@ fn push_pdp_batch(
     }
 }
 
+/// The oracle CLI only accepts "simple signed integers" for DERIVE readings
+/// and stores them verbatim in `last_ds` (30-byte field, 29 user chars).
+/// Since the crate API takes an `f64`, validate the same contract here: a
+/// finite integer whose signed decimal form fits, so the value read back for
+/// the next difference is exactly the submitted one.
+fn validate_derive_value(name: &str, value: f64) -> Result<(), Error> {
+    if !value.is_finite()
+        || value.fract() != 0.0
+        || pdp::last_ds_text(value).len() > LAST_DS_LEN - 1
+    {
+        return Err(Error::InvalidSpec(format!(
+            "DERIVE value for data source '{name}' must be a finite integer \
+             whose signed decimal form fits {} characters, got {value}",
+            LAST_DS_LEN - 1
+        )));
+    }
+    Ok(())
+}
+
 /// Computes the full update plan from a validated file state.
 ///
 /// This is the pure computation part of [`update`], separated so it can be
@@ -145,7 +164,13 @@ pub(crate) fn plan_update(
     let mut pdp_new = Vec::with_capacity(ds_cnt);
     let mut last_dss = Vec::with_capacity(ds_cnt);
     for (i, v) in values.iter().enumerate() {
-        let pn = pdp::compute_pdp_new(&state.ds_defs[i], &state.pdp_preps[i], *v, interval);
+        let ds = &state.ds_defs[i];
+        if ds.ds_type == DsType::Derive {
+            if let UpdateValue::Value(value) = v {
+                validate_derive_value(&ds.name, *value)?;
+            }
+        }
+        let pn = pdp::compute_pdp_new(ds, &state.pdp_preps[i], *v, interval);
         pdp_new.push(pn.pdp_new);
         last_dss.push(pn.last_ds);
     }
@@ -385,7 +410,9 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// + rename, like [`crate::create`]).
 ///
 /// `values` must contain exactly one [`UpdateValue`] per data source, in
-/// file order. Returns [`Error::InvalidSpec`] on a count mismatch,
+/// file order. Returns [`Error::InvalidSpec`] on a count mismatch or on a
+/// DERIVE reading that is not a finite integer whose signed decimal form fits
+/// the 29-character `last_ds` field (P102, oracle `rrd_diff` contract),
 /// [`Error::InvalidTimestamp`] when `ts` is not strictly after the file's
 /// `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD
 /// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the
@@ -472,6 +499,23 @@ mod tests {
         st
     }
 
+    /// Same as [`minimal_state`] but with a DERIVE data source.
+    fn derive_state() -> RrdState {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = test_dir(&format!(
+            "derive_state_{}",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("d.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.data_sources[0].ds_type = DsType::Derive;
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
+        let st = RrdState::open(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        st
+    }
+
     // --- plan_update: value count validation ---
 
     #[test]
@@ -492,8 +536,35 @@ mod tests {
         assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
     }
 
-    // --- plan_update: single DS, single RRA, pdp_cnt=1 ---
+    // --- P102: DERIVE value contract (finite signed integer, last_ds fits) ---
 
+    #[test]
+    fn plan_update_rejects_invalid_derive_values() {
+        let st = derive_state();
+        let res = resolved(1010, 10, 10);
+        // Non-integer, non-finite, and signed decimal forms over 29 chars.
+        for bad in [1.5, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e30, -1e28] {
+            let err = plan_update(&st, &res, &[UpdateValue::Value(bad)]).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidSpec(ref m) if m.contains("DERIVE")),
+                "{bad}: got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_update_accepts_derive_integer_at_last_ds_boundary() {
+        let st = derive_state();
+        let res = resolved(1010, 10, 10);
+        // 29 digits fit exactly; adding a '-' (30 chars) is rejected above.
+        let plan = plan_update(&st, &res, &[UpdateValue::Value(1e28)]).unwrap();
+        assert_eq!(plan.pdp_preps[0].last_ds.len(), 29);
+        assert_eq!(plan.pdp_preps[0].last_ds, "10000000000000000000000000000");
+        let plan = plan_update(&st, &res, &[UpdateValue::Value(-42.0)]).unwrap();
+        assert_eq!(plan.pdp_preps[0].last_ds, "-42");
+    }
+
+    // --- plan_update: single DS, single RRA, pdp_cnt=1 ---
     #[test]
     fn plan_update_single_step_writes_one_cdp_and_advances_row() {
         let st = minimal_state();

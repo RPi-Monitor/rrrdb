@@ -77,6 +77,23 @@ here; each one is an explicit, documented decision (see
 3. **`Timestamp::Now` uses whole seconds** (`last_up_usec = 0`); the oracle
    CLI also truncates to seconds. Sub-second updates are not part of the
    supported perimeter.
+4. **DERIVE `last_ds` longer than 29 characters**: the oracle CLI accepts a
+   30+ digit integer, stores only its first 29 characters in the fixed
+   `last_ds` field, and the next difference is computed from that truncated
+   baseline (silent data corruption). The crate rejects such a reading with
+   `Error::InvalidSpec` (P102, option A) instead of reproducing the
+   truncation. Values that fit the field are byte- and value-identical to the
+   oracle.
+5. **DERIVE readings are canonicalized by the typed `f64` API**: a reading is
+   stored as its shortest round-trip decimal (`7`, `-7`,
+   `10000000000000000000000000000`), while the oracle CLI stores the submitted
+   token verbatim (`007`, `-007`, ...). Rates and subsequent differences are
+   identical (`rrd_diff` ignores leading zeros and keeps the same sign), but
+   `rrdtool info`/`dump` show a different `last_ds` *text* for non-canonical
+   oracle tokens. Exact integers above 2^53 are not representable as `f64`
+   and are likewise outside the typed API's domain. This is an API
+   expressiveness limit, not a behaviour difference for values the API can
+   represent.
 
 Non-positive `start` is **not** an accepted difference anymore: since P64
 (action D1 impl., REQ-2, decided 2026-12-05), any non-positive `start`
@@ -101,12 +118,21 @@ and the CDP/ring write semantics (`rra_step_cnt` capped at `row_cnt`,
 `CDP_secondary_val`, `pdp_cnt == 1` handled via `reset_cdp` /
 `update_aberrant_cdps`).
 
-The `last_ds` parser was probed directly (P64 A4, ~40 seeded-`last_ds`
-cases): the oracle does **not** use C `strtod` there. It reads the first
-contiguous digit run as an unsigned integer (`x42` → 42, `.5` → 5,
-`1.5` → 1, `0x1p3` → 0) and maps a leading `-` or any digit-less string
-(`inf`, `nan`, `U`, garbage) to NaN — so an oracle-stored `last_ds = "-42"`
-makes the next DERIVE update unknown. Verified by
-`derive_negative_value_then_update_matches_oracle` and
+The `last_ds` parser mirrors the oracle's `rrd_diff` (`rrd_diff.c`, re-read
+in P102): it reads the first contiguous digit run as a signed integer (`x42`
+→ 42, `.5` → 5, `1.5` → 1, `0x1p3` → 0, `x-3` → -3) and maps a digit-less
+string (`inf`, `nan`, `U`, garbage) to NaN. Two negative readings keep their
+sign (`-42` then `-10` → 32); readings of different signs yield NaN, exactly
+like `a_neg + b_neg == 1` in `rrd_diff`. Verified by
+`derive_negative_value_then_update_matches_oracle`,
+`derive_negative_same_sign_matches_oracle`,
+`derive_mixed_signs_matches_oracle` and
 `derive_seeded_foreign_last_ds_matches_oracle` in
 `tests/integration/p50_differential.rs`.
+
+For DERIVE readings, the crate applies the oracle CLI's "simple signed
+integer" contract (P102, option A): a finite integer whose signed decimal form
+fits the 29-character `last_ds` field. Non-integer, non-finite, and over-long
+readings are rejected with `Error::InvalidSpec`; `derive_29_digit_integer_matches_oracle`
+covers the accepted boundary and `derive_non_integer_values_rejected_by_both`
+the rejection parity.

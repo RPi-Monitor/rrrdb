@@ -219,6 +219,12 @@ impl ArchiveSpec {
 }
 
 /// A value submitted to `update`: either a known measurement or unknown (`U`).
+///
+/// A `Value(f64)` for a `DERIVE` data source must be a finite integer whose
+/// signed decimal form fits in 29 characters, like the oracle CLI's "simple
+/// signed integer" readings; `update` rejects the other cases with
+/// [`Error::InvalidSpec`](crate::Error::InvalidSpec) (P102). `GAUGE` readings
+/// are not restricted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UpdateValue {
     /// Known measurement.

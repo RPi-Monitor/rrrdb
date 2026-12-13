@@ -12,13 +12,14 @@
 //!   oracle forces `last_ds` to `"U"` before computing the diff);
 //! - the min/max bounds are checked on the **rate**, not the raw value;
 //! - `DERIVE` with `last_ds == "U"` (no previous known value) yields unknown;
-//! - `DERIVE` parses `last_ds` with the oracle's own parser (probed in P64 A4,
-//!   not C `strtod`): the first digit run is read as an unsigned integer, and
-//!   a string without digits (`inf`, `nan`, garbage) or with a leading `-`
-//!   yields NaN, i.e. an unknown PDP.
+//! - `DERIVE` parses `last_ds` with the oracle's `rrd_diff` parser (probed in
+//!   P64 A4 and re-read from `rrd_diff.c` in P102): the first digit run is
+//!   read as a signed integer (a `-` before it sets the sign) and the diff is
+//!   unknown when the two values have different signs; a string without
+//!   digits (`inf`, `nan`, garbage) yields an unknown PDP.
 
 use crate::api::{DsType, UpdateValue};
-use crate::pdp::strtod_prefix;
+use crate::pdp::{derive_diff, parse_last_ds};
 use crate::reader::{DsDefInfo, PdpPrepState};
 #[cfg(test)]
 use crate::time_seq::ResolvedTime;
@@ -84,10 +85,10 @@ pub(crate) fn decide_pdp(
             if pdp.last_ds == "U" {
                 return (Some(UnknownReason::NoPreviousValue), f64::NAN);
             }
-            // Oracle last_ds parser (P64 A4): no digit run or leading '-'
-            // parses as NaN, which makes the rate NaN → unknown below.
-            let last_v = strtod_prefix(&pdp.last_ds);
-            let pdp_new = v - last_v;
+            // Oracle `rrd_diff`: signed last_ds, mixed signs → NaN, which
+            // makes the rate NaN → unknown below.
+            let last_v = parse_last_ds(&pdp.last_ds);
+            let pdp_new = derive_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
     };
@@ -293,13 +294,26 @@ mod tests {
     }
 
     #[test]
-    fn classify_derive_negative_last_ds_is_unknown() {
-        // The oracle CLI accepts "-42" as an update value and stores it in
-        // last_ds, but its last_ds parser maps a leading '-' to NaN (probed
-        // in P64 A4: update -42 then 200 yields an unknown PDP).
+    fn classify_derive_negative_values_same_sign_is_known() {
+        // rrd_diff accepts two negative integers: -10 - (-42) = 32.
+        let ds = derive_ds(600);
+        let pdp = pdp_with_last("-42", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(-10.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(-10.0), 10.0);
+        assert_eq!(pdp_new, 32.0);
+    }
+
+    #[test]
+    fn classify_derive_mixed_signs_is_unknown() {
+        // rrd_diff returns NaN when the signs differ (P102, oracle 1.11.0).
         let ds = derive_ds(600);
         let pdp = pdp_with_last("-42", 0.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+
+        let pdp = pdp_with_last("42", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(-10.0), &resolved(1020, 10));
         assert_eq!(r, Some(UnknownReason::OutOfBounds));
     }
 

@@ -5,7 +5,8 @@
 //! The oracle model, verified against the installed oracle (RRDtool 1.11.0):
 //! - `pdp_new = rate * interval` where `interval = at - last_up` (the whole
 //!   elapsed time, in seconds). For `GAUGE`, `rate = value`; for `DERIVE`,
-//!   `rate = (value - last_ds) / interval` (so `pdp_new` is the raw diff).
+//!   `rate = diff(value, last_ds) / interval` (so `pdp_new` is the raw
+//!   signed diff; mixed-sign values yield NaN like the oracle `rrd_diff`).
 //! - The min/max bounds are checked on the **rate**, not the raw value; an
 //!   out-of-bounds rate makes `pdp_new` unknown (NaN).
 //! - If `interval > heartbeat`, `last_ds` is forced to `"U"` before the
@@ -23,7 +24,7 @@
 //! [`compute_pdp_new`] delegates to it.
 
 use crate::api::UpdateValue;
-use crate::format::{PDP_UNKN_SEC_CNT, PDP_VAL};
+use crate::format::{LAST_DS_LEN, PDP_UNKN_SEC_CNT, PDP_VAL};
 use crate::reader::{DsDefInfo, PdpPrepState};
 
 /// Result of `update_pdp_prep` for one DS: the `pdp_new` value
@@ -36,32 +37,39 @@ pub struct PdpNew {
     pub last_ds: String,
 }
 
+/// Formats a raw submitted value as the shortest round-trip decimal string
+/// (no truncation).
+pub(crate) fn last_ds_text(v: f64) -> String {
+    format!("{v}")
+}
+
 /// Formats a raw submitted value as the `last_ds` string (max 29 chars + NUL
 /// in the file; we keep the shortest round-trip representation and truncate
 /// defensively, like the oracle's `strncpy(..., LAST_DS_LEN - 1)`).
 fn format_last_ds(v: f64) -> String {
-    let mut s = format!("{v}");
+    let mut s = last_ds_text(v);
     // LAST_DS_LEN is 30 in the file (29 chars + NUL); keep at most 29.
-    s.truncate(29);
+    s.truncate(LAST_DS_LEN - 1);
     s
 }
 
-/// Parses the `last_ds` string exactly like the oracle (RRDtool 1.11.0) does.
+/// Parses the `last_ds` string exactly like the oracle (RRDtool 1.11.0)
+/// `rrd_diff` does.
 ///
-/// Probed empirically (P64 A4, 2026-12-05, ~40 seeded-`last_ds` cases against
-/// `rrdtool update`): the oracle does **not** use C `strtod` here. It scans
-/// for the first ASCII digit, skipping every other byte, except that a `-`
-/// before the first digit yields NaN; the contiguous digit run is then
-/// accumulated as an f64 integer and everything after it is ignored. When no
-/// digit exists at all (`inf`, `nan`, `U`, garbage, empty), it yields NaN.
-/// Observed: `"-42"` → NaN, `"1.5"` → 1, `"0x1p3"` → 0, `".5"` → 5,
-/// `"x42"` → 42, `"inf"` → NaN.
-pub(crate) fn strtod_prefix(s: &str) -> f64 {
+/// The oracle scans for the first ASCII digit, skipping every other byte; a
+/// `-` seen before that digit marks the value negative. The contiguous digit
+/// run is then accumulated as an f64 integer and everything after it is
+/// ignored. When no digit exists at all (`inf`, `nan`, `U`, garbage, empty),
+/// it yields NaN. Observed: `"-42"` → -42, `"x-3"` → -3, `"1.5"` → 1,
+/// `"0x1p3"` → 0, `".5"` → 5, `"x42"` → 42, `"inf"` → NaN. The mixed-sign
+/// rejection lives in [`derive_diff`].
+pub(crate) fn parse_last_ds(s: &str) -> f64 {
     let b = s.as_bytes();
     let mut i = 0;
+    let mut negative = false;
     while i < b.len() && !b[i].is_ascii_digit() {
         if b[i] == b'-' {
-            return f64::NAN;
+            negative = true;
         }
         i += 1;
     }
@@ -73,7 +81,26 @@ pub(crate) fn strtod_prefix(s: &str) -> f64 {
         acc = acc * 10.0 + f64::from(b[i] - b'0');
         i += 1;
     }
-    acc
+    if negative {
+        -acc
+    } else {
+        acc
+    }
+}
+
+/// Signed DERIVE difference with the oracle `rrd_diff` sign rule: two values
+/// of different signs are unknown (NaN), two negative values keep the
+/// negative sign (including the `-0` case).
+pub(crate) fn derive_diff(new: f64, last: f64) -> f64 {
+    if new.is_sign_negative() != last.is_sign_negative() {
+        return f64::NAN;
+    }
+    let diff = new.abs() - last.abs();
+    if new.is_sign_negative() {
+        -diff
+    } else {
+        diff
+    }
 }
 
 /// Computes `pdp_new` and the new `last_ds` for one DS (rrdtool 1.11.0
@@ -239,45 +266,76 @@ mod tests {
         }
     }
 
-    // --- strtod_prefix ---
+    // --- parse_last_ds ---
 
     #[test]
-    fn strtod_prefix_matches_oracle_last_ds_parser() {
-        // Leading digit run parsed as an unsigned f64 integer (oracle-probed).
-        assert_eq!(strtod_prefix("42"), 42.0);
-        assert_eq!(strtod_prefix("007"), 7.0);
-        assert_eq!(strtod_prefix("12abc"), 12.0);
-        assert_eq!(strtod_prefix("+5"), 5.0);
-        assert_eq!(strtod_prefix(" 42"), 42.0);
-        assert_eq!(strtod_prefix("9007199254740992"), 9007199254740992.0);
+    fn parse_last_ds_matches_oracle_rrd_diff_parser() {
+        // Leading digit run parsed as a signed f64 integer (oracle `rrd_diff`).
+        assert_eq!(parse_last_ds("42"), 42.0);
+        assert_eq!(parse_last_ds("007"), 7.0);
+        assert_eq!(parse_last_ds("12abc"), 12.0);
+        assert_eq!(parse_last_ds("+5"), 5.0);
+        assert_eq!(parse_last_ds(" 42"), 42.0);
+        assert_eq!(parse_last_ds("9007199254740992"), 9007199254740992.0);
         assert_eq!(
-            strtod_prefix("18446744073709551616"),
+            parse_last_ds("18446744073709551616"),
             18446744073709551616.0
         );
         // The first digit run wins; other characters are skipped before it.
-        assert_eq!(strtod_prefix("x42"), 42.0);
-        assert_eq!(strtod_prefix(".5"), 5.0);
-        assert_eq!(strtod_prefix("inf5"), 5.0);
-        assert_eq!(strtod_prefix("nan(123)"), 123.0);
+        assert_eq!(parse_last_ds("x42"), 42.0);
+        assert_eq!(parse_last_ds(".5"), 5.0);
+        assert_eq!(parse_last_ds("inf5"), 5.0);
+        assert_eq!(parse_last_ds("nan(123)"), 123.0);
         // '.', 'e', 'x' terminate the digit run: no fraction, exponent or hex.
-        assert_eq!(strtod_prefix("1.5"), 1.0);
-        assert_eq!(strtod_prefix("0.5"), 0.0);
-        assert_eq!(strtod_prefix("1e3"), 1.0);
-        assert_eq!(strtod_prefix("0x1p3"), 0.0);
-        assert_eq!(strtod_prefix("4x2"), 4.0);
-        assert_eq!(strtod_prefix("3-4"), 3.0);
-        // '-' before the first digit, or no digit at all → NaN (oracle quirk:
-        // "inf", "nan", "U", garbage and the empty string all yield NaN).
-        assert!(strtod_prefix("-1.5").is_nan());
-        assert!(strtod_prefix("-3").is_nan());
-        assert!(strtod_prefix("x-3").is_nan());
-        assert!(strtod_prefix("inf").is_nan());
-        assert!(strtod_prefix("infinity").is_nan());
-        assert!(strtod_prefix("nan").is_nan());
-        assert!(strtod_prefix("U").is_nan());
-        assert!(strtod_prefix("abc").is_nan());
-        assert!(strtod_prefix("").is_nan());
-        assert!(strtod_prefix("   ").is_nan());
+        assert_eq!(parse_last_ds("1.5"), 1.0);
+        assert_eq!(parse_last_ds("0.5"), 0.0);
+        assert_eq!(parse_last_ds("1e3"), 1.0);
+        assert_eq!(parse_last_ds("0x1p3"), 0.0);
+        assert_eq!(parse_last_ds("4x2"), 4.0);
+        assert_eq!(parse_last_ds("3-4"), 3.0);
+        // A '-' before the first digit marks the value negative (rrd_diff
+        // scans every non-digit byte before the digit run).
+        assert_eq!(parse_last_ds("-1.5"), -1.0);
+        assert_eq!(parse_last_ds("-3"), -3.0);
+        assert_eq!(parse_last_ds("x-3"), -3.0);
+        assert!(parse_last_ds("-0").is_sign_negative());
+        // No digit at all → NaN ("inf", "nan", "U", garbage, empty).
+        assert!(parse_last_ds("inf").is_nan());
+        assert!(parse_last_ds("infinity").is_nan());
+        assert!(parse_last_ds("nan").is_nan());
+        assert!(parse_last_ds("U").is_nan());
+        assert!(parse_last_ds("abc").is_nan());
+        assert!(parse_last_ds("").is_nan());
+        assert!(parse_last_ds("   ").is_nan());
+    }
+
+    // --- derive_diff ---
+
+    #[test]
+    fn derive_diff_positive_values_is_signed_difference() {
+        assert_eq!(derive_diff(250.0, 100.0), 150.0);
+        assert_eq!(derive_diff(100.0, 250.0), -150.0);
+    }
+
+    #[test]
+    fn derive_diff_both_negative_is_signed_difference() {
+        // -10 - (-42) = 32, and the sign of zero matches rrd_diff (-0).
+        assert_eq!(derive_diff(-10.0, -42.0), 32.0);
+        assert_eq!(derive_diff(-42.0, -10.0), -32.0);
+        assert!(derive_diff(-42.0, -42.0).is_sign_negative());
+    }
+
+    #[test]
+    fn derive_diff_mixed_signs_is_nan() {
+        assert!(derive_diff(42.0, -10.0).is_nan());
+        assert!(derive_diff(-42.0, 10.0).is_nan());
+        assert!(derive_diff(-0.0, 0.0).is_nan());
+    }
+
+    #[test]
+    fn derive_diff_unparseable_last_ds_is_nan() {
+        assert!(derive_diff(100.0, parse_last_ds("inf")).is_nan());
+        assert!(derive_diff(100.0, parse_last_ds("garbage")).is_nan());
     }
 
     // --- compute_pdp_new ---
@@ -380,6 +438,30 @@ mod tests {
             15.0,
         );
         assert_eq!(r.pdp_new, 150.0); // raw diff, not divided by interval
+    }
+
+    #[test]
+    fn derive_negative_values_use_signed_diff() {
+        let ds = derive_ds(600, None, None);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("-42", 0.0, 0.0),
+            UpdateValue::Value(-10.0),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, 32.0);
+    }
+
+    #[test]
+    fn derive_mixed_signs_yield_nan() {
+        let ds = derive_ds(600, None, None);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("42", 0.0, 0.0),
+            UpdateValue::Value(-10.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
     }
 
     #[test]
