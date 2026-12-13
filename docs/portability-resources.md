@@ -26,9 +26,11 @@ i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
 
 | Scenario | Behavior | Guarantee |
 |---|---|---|
-| Target file read-only (mode 0o444), directory writable | `update` succeeds | `update` never opens the target for writing; it writes a temp file in the same directory and `rename(2)`s over the target (ADR-018/ADR-024) |
+| Target file read-only (mode 0o444), directory writable | `update` succeeds and the file stays `0o444` | `update` never opens the target for writing; it writes a temp file in the same directory, copies the target mode (setuid/setgid/sticky masked off), then `rename(2)`s over the target (ADR-018/ADR-024/ADR-033) |
 | Target file unreadable (mode 0o000) | `RrdState::open` returns `Error::Io` | No panic; structured error |
 | Directory read-only (mode 0o555) | `create` / `update` return `Error::Io`, no temp leak | Temp-file creation fails before any write; original file untouched (P34/P46) |
+| Target is a symlink | The real target is updated and the link is preserved | The target is resolved before the atomic replace; a link loop fails with `Error::Io` (ADR-033) |
+| Target has hardlinks | Only the named path is replaced; other names keep the old inode | Documented limit: atomic rename cannot preserve hardlinks (ADR-033) |
 
 > Tests running as root bypass Unix permission checks; the corresponding
 > tests detect root with a probe write and skip gracefully.

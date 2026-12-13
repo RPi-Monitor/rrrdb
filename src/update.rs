@@ -433,6 +433,14 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// so a power loss right after a successful return may lose the rename
 /// (the update then appears not applied) — the file is never partial.
 /// See `docs/update-integrity.md`.
+///
+/// # Metadata and links (ADR-033)
+///
+/// The replacement keeps the target's permission bits (setuid/setgid/sticky
+/// masked off) and uid/gid; a failure to restore ownership aborts the update
+/// before the rename. A symlink at `path` is followed: the link survives and
+/// its target is replaced. Hardlinks, ACLs and extended attributes are not
+/// preserved (other hardlink names keep the previous inode and data).
 pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), Error> {
     let mut bytes = read_bounded(path)?;
     let state = RrdState::from_bytes(&bytes)?;

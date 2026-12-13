@@ -10,8 +10,16 @@
 //!
 //! ADR-024 extends ADR-018: the pre-rename fsync applies to `create` as
 //! well as to `update`, through this one shared helper.
+//!
+//! Metadata of an existing target is carried over to the replacement
+//! (ADR-033): permission bits are copied with the setuid/setgid/sticky bits
+//! masked off, uid/gid are restored with `chown` (or the write fails), and
+//! a symlink target is replaced instead of the symlink itself. Hardlinks,
+//! ACLs and extended attributes are not preserved — see
+//! `docs/update-integrity.md`.
 
 use std::io::{self, Write};
+use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -58,26 +66,76 @@ pub(crate) fn temp_path_for(path: &Path) -> Result<PathBuf, Error> {
     )))
 }
 
+/// Metadata of an existing target that the atomic replace must keep
+/// (ADR-033).
+struct TargetMeta {
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+impl TargetMeta {
+    fn capture(meta: &std::fs::Metadata) -> Self {
+        Self {
+            // Privilege bits are deliberately dropped: propagating them to
+            // the newly written file would widen permissions (ADR-033).
+            mode: meta.permissions().mode() & 0o777,
+            uid: meta.uid(),
+            gid: meta.gid(),
+        }
+    }
+
+    /// Applies the captured metadata to the temp file before it receives
+    /// any data. A failure (e.g. `chown` without the required privilege)
+    /// aborts the write, so ownership never changes silently.
+    fn apply(&self, tmp: &Path) -> io::Result<()> {
+        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(self.mode))?;
+        chown(tmp, Some(self.uid), Some(self.gid))
+    }
+}
+
+/// Resolves `path` to the file the rename must replace, plus its metadata.
+///
+/// An existing symlink is followed so the link survives and its target is
+/// replaced (ADR-033). A missing path (creation, or a broken symlink) is
+/// used as-is and has no metadata to preserve.
+fn resolve_target(path: &Path) -> Result<(PathBuf, Option<TargetMeta>), Error> {
+    match std::fs::canonicalize(path) {
+        Ok(real) => {
+            let meta = std::fs::metadata(&real)
+                .ok()
+                .map(|m| TargetMeta::capture(&m));
+            Ok((real, meta))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((path.to_path_buf(), None)),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Core of the atomic write, with an injectable temp-file opener so tests
 /// can fail each phase independently (P46 fault injection).
 ///
-/// Phases: create the temp file through `open_tmp`, run the `write`
-/// closure, `sync_all` the file, then `rename` it over `path`. The
-/// `rename` is atomic because the temp file lives in the same directory as
-/// `path`. On any error the temp file is removed and `path` is left
-/// untouched.
+/// Phases: resolve the target, create the temp file through `open_tmp`,
+/// apply the target metadata to it, run the `write` closure, `sync_all` the
+/// file, then `rename` it over the target. The `rename` is atomic because
+/// the temp file lives in the same directory as the target. On any error
+/// the temp file is removed and the target is left untouched.
 pub(crate) fn write_atomic_with<W, F, G>(path: &Path, open_tmp: F, write: G) -> Result<(), Error>
 where
     W: SyncWrite,
     F: FnOnce(&Path) -> io::Result<W>,
     G: FnOnce(&mut W) -> Result<(), Error>,
 {
-    let tmp = temp_path_for(path)?;
+    let (path, target) = resolve_target(path)?;
+    let tmp = temp_path_for(&path)?;
     let result = (|| -> Result<(), Error> {
         let mut file = open_tmp(&tmp)?;
+        if let Some(meta) = &target {
+            meta.apply(&tmp)?;
+        }
         write(&mut file)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, path)?;
+        std::fs::rename(&tmp, &path)?;
         Ok(())
     })();
     if result.is_err() {
@@ -174,6 +232,7 @@ pub(crate) mod testkit {
 mod tests {
     use super::testkit::open_real_then_inject;
     use super::*;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     fn test_dir(tag: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -270,6 +329,71 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
         // Only the original file remains: no temp file leak.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_preserves_mode_and_ownership_of_existing_target() {
+        let dir = test_dir("meta");
+        let path = dir.join("x.bin");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+
+        write_bytes_atomic(&path, b"new").unwrap();
+
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(after.permissions().mode() & 0o777, 0o600);
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_drops_setuid_and_setgid_bits() {
+        let dir = test_dir("meta_priv_bits");
+        let path = dir.join("x.bin");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o6755)).unwrap();
+
+        write_bytes_atomic(&path, b"new").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o755, "privilege bits must not propagate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_follows_symlink_and_keeps_it() {
+        let dir = test_dir("symlink");
+        let target = dir.join("x.bin");
+        let link = dir.join("link.bin");
+        std::fs::write(&target, b"old").unwrap();
+        symlink("x.bin", &link).unwrap();
+
+        write_bytes_atomic(&link, b"new").unwrap();
+
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_rejects_symlink_loop() {
+        let dir = test_dir("symlink_loop");
+        let a = dir.join("a.bin");
+        let b = dir.join("b.bin");
+        symlink("b.bin", &a).unwrap();
+        symlink("a.bin", &b).unwrap();
+
+        let err = write_bytes_atomic(&a, b"data").unwrap_err();
+
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        // Only the two links remain: no temp file leak.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

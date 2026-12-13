@@ -181,6 +181,12 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
 /// file at `spec.path` nor a leftover temporary file (the temp file is
 /// removed on error).
 ///
+/// When overwriting an existing file, its permission bits (setuid/setgid/
+/// sticky masked off) and uid/gid are preserved, and a symlink is followed so
+/// the link survives and its target is replaced. A failed ownership restore
+/// aborts the write. Hardlinks, ACLs and extended attributes are not
+/// preserved (ADR-033, `docs/update-integrity.md`).
+///
 /// Each RRA ring starts at a pseudo-random `cur_row` in `[0, rows)`, mimicking
 /// the oracle's `rand() % row_cnt` (ADR-023). Use [`create_with_cur_row`] for
 /// a deterministic starting row (tests).

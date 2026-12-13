@@ -46,8 +46,104 @@ fn update_on_readonly_file_succeeds_via_atomic_rename() {
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 10);
 
+    // The atomic replace keeps the target's mode (ADR-033).
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o444, "update must not widen the target mode");
+
     // Restore writable for cleanup (Drop removes the dir anyway, but be tidy).
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// `update` preserves the target's permission bits and uid/gid (ADR-033).
+#[test]
+#[cfg(unix)]
+fn update_preserves_mode_and_ownership() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let dir = temp_dir("p72_it", "metadata");
+    let path = dir.path().join("x.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&minimal_spec_at(&path, base)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let before = std::fs::metadata(&path).unwrap();
+
+    update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap();
+
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(after.permissions().mode() & 0o777, 0o600);
+    assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+}
+
+/// `create` overwriting an existing file keeps its mode (ADR-033).
+#[test]
+#[cfg(unix)]
+fn create_overwrite_preserves_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("p72_it", "create_meta");
+    let path = dir.path().join("x.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&minimal_spec_at(&path, base)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut spec = minimal_spec_at(&path, base);
+    spec.overwrite = true;
+    create_det(&spec).unwrap();
+
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+/// A symlink at the target path is followed: the link survives and the real
+/// file is updated (ADR-033).
+#[test]
+#[cfg(unix)]
+fn update_follows_symlink_and_keeps_link() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("p72_it", "symlink");
+    let target = dir.path().join("real.rrd");
+    let link = dir.path().join("link.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&minimal_spec_at(&target, base)).unwrap();
+    symlink("real.rrd", &link).unwrap();
+
+    update(&link, Timestamp::At(base + 10), &[UpdateValue::Value(2.0)]).unwrap();
+
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the symlink must not be replaced by a regular file"
+    );
+    let st = RrdState::open(&target).unwrap();
+    assert_eq!(st.last_up, base + 10, "the real target must be updated");
+}
+
+/// Hardlinks cannot survive an atomic rename: other names keep the previous
+/// inode and data (documented limit, ADR-033).
+#[test]
+#[cfg(unix)]
+fn update_detaches_hardlink_other_name_keeps_old_data() {
+    let dir = temp_dir("p72_it", "hardlink");
+    let path = dir.path().join("x.rrd");
+    let other = dir.path().join("other.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&minimal_spec_at(&path, base)).unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+    let old = std::fs::read(&other).unwrap();
+
+    update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(3.0)]).unwrap();
+
+    assert_eq!(
+        std::fs::read(&other).unwrap(),
+        old,
+        "old inode is untouched"
+    );
+    assert_ne!(std::fs::read(&path).unwrap(), old, "named path is replaced");
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.last_up, base + 10);
 }
 
 /// Opening a file with no read permission returns `Error::Io`, never panics.

@@ -26,6 +26,20 @@ never a partial mix**. In particular, a ring pointer (`rra_ptr.cur_row`)
 is never advanced without its CDP data: both live in the same image and
 are swapped together.
 
+## Metadata and path semantics
+
+The rename replaces the inode, so the metadata that would otherwise be
+lost is carried over explicitly when the target already exists (ADR-033):
+
+| Property | Behavior |
+| :--- | :--- |
+| Permission bits | Copied from the target, masked to `0o777`. `setuid`, `setgid` and sticky bits are **never** copied, so a replacement cannot widen privileges. |
+| Owner / group | Restored on the temp file with `chown` before it is written. If the process lacks the required privilege, the operation fails with `Error::Io` and the target is untouched: ownership never changes silently. For a file owned by the calling user this is a no-op. |
+| Symlink | `path` is resolved first, so the link survives and its target is replaced. Creation on a missing path (including a broken symlink) writes at `path` as before. A symlink loop or unresolvable link fails with `Error::Io`. |
+| Hardlink | **Not preserved.** Only the named path is swapped; other hardlink names keep the previous inode and data. |
+| ACLs, xattrs, SELinux labels, file flags | **Not preserved.** The temp file gets the directory defaults for a newly created file. |
+| New file | `create` uses the process umask as before; there is no target metadata to copy. |
+
 ## Behavior on error, per phase
 
 | Phase | Error behavior |
