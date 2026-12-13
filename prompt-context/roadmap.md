@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P101b — Écart de couverture `time_seq` hérité de P100** : [plan P101b](roadmap/01-ponytail-audit/P101b-plan-time-seq-coverage-gap.md)
-- **État :** en cours. Préalable à P102, qui redeviendra l'étape en cours après validation de P101b.
-- **Dernière étape de développement validée :** P101 (2026-12-13).
+- **P102 — Sémantique DERIVE divergente** : [plan P102](roadmap/01-ponytail-audit/P102-plan-derive-semantics.md)
+- **État :** à préparer. P101b — écart de couverture `time_seq` hérité de P100 — est terminée et validée.
+- **Dernière étape de développement validée :** P101b (2026-12-13).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`). Après validation, son entrée est retirée de cette roadmap; son plan détaillé est conservé comme historique. La prochaine entrée devient alors l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine, sans appliquer automatiquement toutes les propositions d’un audit.
 
