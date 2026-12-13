@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P103 — Métadonnées perdues lors du renommage atomique** : [plan P103](roadmap/01-ponytail-audit/P103-plan-preserve-file-metadata.md)
+- **P104 — Course lors de `create(overwrite=false)`** : [plan P104](roadmap/01-ponytail-audit/P104-plan-create-no-replace-race.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P102 (2026-12-13).
+- **Dernière étape validée :** P103 (2026-12-13).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P103 | 4 | [Métadonnées perdues lors du renommage atomique](roadmap/01-ponytail-audit/P103-plan-preserve-file-metadata.md) |
 | P104 | 5 | [Course lors de `create(overwrite=false)`](roadmap/01-ponytail-audit/P104-plan-create-no-replace-race.md) |
 | P105 | 6 | [Désaccord sur les licences](roadmap/01-ponytail-audit/P105-plan-licensing.md) |
 | P106 | 7 | [Writer public `write_skeleton`](roadmap/01-ponytail-audit/P106-plan-remove-skeleton-writer.md) |
