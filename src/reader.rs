@@ -600,6 +600,11 @@ mod tests {
         );
     }
 
+    // 64-bit only: on 32-bit targets pdp_step is a 4-byte native ulong, so
+    // a value above i64::MAX cannot be encoded in a file at all (the check
+    // in `from_bytes` is unreachable there). The combined coverage metric
+    // (ADR-013) covers the branch via the x86_64 run.
+    #[cfg(target_pointer_width = "64")]
     #[test]
     fn from_bytes_rejects_pdp_step_above_i64_max() {
         let rows = vec![10u64];
@@ -611,6 +616,19 @@ mod tests {
             matches!(err, Error::CorruptFile(ref m) if m.contains("i64::MAX")),
             "got {err:?}"
         );
+    }
+
+    // Boundary of the check above: exactly i64::MAX is accepted. Kills the
+    // `>` -> `>=` mutant of that check (found by the P101 mutation campaign).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn from_bytes_accepts_pdp_step_at_i64_max() {
+        let rows = vec![10u64];
+        let mut p = build_parts(1, 1, &rows);
+        p.head.pdp_step = i64::MAX as u64;
+        let buf = encode_file(&p, &rows);
+        let st = RrdState::from_bytes(&buf).unwrap();
+        assert_eq!(st.pdp_step, i64::MAX as u64);
     }
 
     #[test]
