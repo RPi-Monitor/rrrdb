@@ -132,12 +132,15 @@ pub fn resolve_update_time(
     // Absolute step boundaries (rrdtool 1.11.0 calculate_elapsed_steps).
     // Rust's `%` on i64 is truncated like C's, so the formulas match the
     // oracle for negative timestamps too.
-    let proc_pdp_st = last_up.checked_sub(last_up % step_i).ok_or_else(|| {
-        Error::InvalidTimestamp(format!("step boundary for last_up {last_up} overflows"))
-    })?;
-    let occu_pdp_st = at.checked_sub(at % step_i).ok_or_else(|| {
-        Error::InvalidTimestamp(format!("step boundary for timestamp {at} overflows"))
-    })?;
+    // Plain subtraction (checked_sub removed, P101b): step_i > 0 was
+    // enforced above and the truncated remainder takes the operand's sign
+    // with |r| <= |operand|, so x - x % step_i rounds x toward zero to a
+    // multiple of step_i and always lies between 0 and x - it cannot
+    // overflow for any i64 x (ADR-026 invariant policy).
+    let proc_pdp_st = last_up - last_up % step_i;
+    debug_assert_eq!(proc_pdp_st % step_i, 0);
+    let occu_pdp_st = at - at % step_i;
+    debug_assert_eq!(occu_pdp_st % step_i, 0);
     let (pre_int, post_int) = if occu_pdp_st > proc_pdp_st {
         let pre = occu_pdp_st.checked_sub(last_up).ok_or_else(|| {
             Error::InvalidTimestamp(format!("elapsed before boundary from {last_up} overflows"))
@@ -146,9 +149,12 @@ pub fn resolve_update_time(
     } else {
         (elapsed as f64, 0.0)
     };
-    let elapsed_diff = occu_pdp_st
-        .checked_sub(proc_pdp_st)
-        .ok_or_else(|| Error::InvalidTimestamp("elapsed step boundaries overflows".into()))?;
+    // Cannot overflow either (P101b): when occu_pdp_st > proc_pdp_st the
+    // gap is <= occu_pdp_st if proc_pdp_st >= 0, or <= the checked pre
+    // above if proc_pdp_st < 0 (then last_up < 0, so its remainder is
+    // non-positive); otherwise both boundaries round toward zero and the
+    // elapsed check above bounds their gap.
+    let elapsed_diff = occu_pdp_st - proc_pdp_st;
     let elapsed_pdp_st = (elapsed_diff / step_i) as u64;
     // C unsigned arithmetic wraps a negative absolute PDP index into u64.
     // This keeps pre-epoch foreign files from panicking or failing to write.
@@ -334,6 +340,32 @@ mod tests {
         let err = resolve_update_time(-1, 10, Timestamp::At(i64::MAX)).unwrap_err();
         assert!(
             matches!(err, Error::InvalidTimestamp(ref m) if m.contains("overflows")),
+            "got {err:?}"
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn step_boundary_before_last_up_overflow_is_rejected() {
+        // last_up = i64::MIN, step = 10, at = -1: elapsed = i64::MAX fits,
+        // occu_pdp_st = 0 and proc_pdp_st = i64::MIN + 8, but
+        // pre = occu_pdp_st - last_up = 0 - i64::MIN overflows.
+        let err = resolve_update_time(i64::MIN, 10, Timestamp::At(-1)).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidTimestamp(ref m) if m.contains("overflows")),
+            "got {err:?}"
+        );
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn last_up_below_native_time_t_range_is_rejected_on_32_bit() {
+        // at fits in a 32-bit time_t and is after last_up, but last_up
+        // itself is below i32::MIN. Only reachable through a direct call:
+        // a decoded file's last_up always fits the native time_t.
+        let err = resolve_update_time(i64::from(i32::MIN) - 1, 10, Timestamp::At(0)).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidTimestamp(ref m) if m.contains("last_up timestamp")),
             "got {err:?}"
         );
     }
