@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P100 — Revoir le premier point de l’audit Ponytail** : [plan P100](roadmap/01-ponytail-audit/P100-plan-reader-extremes.md)
-- **État :** à préparer. R00 — réorganisation documentaire — est terminée et validée; P100 est la prochaine étape.
-- **Dernière étape de développement validée :** P72 (2026-12-10). L’ordre est volontairement révisé : l’audit Ponytail passe avant P73.
+- **P101 — Lecture de fichiers sans limite de taille** : [plan P101](roadmap/01-ponytail-audit/P101-plan-bounded-file-reads.md)
+- **État :** à préparer. P100 — extrêmes de `pdp_step` et `last_up` — est terminée et validée.
+- **Dernière étape de développement validée :** P100 (2026-12-13).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`). Après validation, son entrée est retirée de cette roadmap; son plan détaillé est conservé comme historique. La prochaine entrée devient alors l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine, sans appliquer automatiquement toutes les propositions d’un audit.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| **P100** | **1** | [Extrêmes de `pdp_step` et `last_up`](roadmap/01-ponytail-audit/P100-plan-reader-extremes.md) |
 | P101 | 2 | [Lecture de fichiers sans limite de taille](roadmap/01-ponytail-audit/P101-plan-bounded-file-reads.md) |
 | P102 | 3 | [Sémantique DERIVE divergente](roadmap/01-ponytail-audit/P102-plan-derive-semantics.md) |
 | P103 | 4 | [Métadonnées perdues lors du renommage atomique](roadmap/01-ponytail-audit/P103-plan-preserve-file-metadata.md) |
