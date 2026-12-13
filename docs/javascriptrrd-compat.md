@@ -34,7 +34,7 @@ SHA-1 reported by the GitHub API). License: MIT (headers preserved).
 
 Tests: `tests/integration/p51_javascriptrrd.rs` (`cargo test --test integration p51`).
 
-## Scenarios (perimeter of INVENTAIRE_P00.md)
+## Scenarios (RPi-Monitor 2.13 compatibility perimeter)
 
 | Scenario | Content |
 |---|---|

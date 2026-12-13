@@ -53,7 +53,7 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | Multiple RRAs and ring rotation | `multi_rra_ring_rotation_and_time_jump_match_oracle`, `full_profile_updates_match_oracle` |
 | Invalid inputs and existing file | `invalid_updates_rejected_by_both`, `invalid_create_rejected_by_both`, `create_on_existing_file_parity` |
 
-The five RRA families are the RPi-Monitor profiles (INVENTAIRE_P00.md §3):
+The five RRA families are the RPi-Monitor profiles:
 `(pdp_cnt, rows)` = (1, 8640), (6, 2880), (60, 2016), (180, 1488),
 (360, 8784), all `AVERAGE` with `xff = 0.5`, `step = 10`, heartbeat 600.
 

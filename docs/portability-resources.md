@@ -53,7 +53,7 @@ i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
   with `Error::InvalidSpec` **before any filesystem access**.
 - **Large files**: files of several MiB (e.g. 8 MiB of ring data) create
   and update correctly on all architectures.
-- The largest RPi-Monitor profile (INVENTAIRE_P00.md §3) is ~70 KiB of
+- The largest observed RPi-Monitor profile is ~70 KiB of
   data; 1 GiB leaves four orders of magnitude of headroom.
 
 ## Concurrent access

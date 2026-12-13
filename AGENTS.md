@@ -1,106 +1,70 @@
-# Directives de Dépôt & Architecture pour Agents IA
+# Directives de dépôt et d’architecture pour les agents IA
 
-Ce document décrit la structure globale du projet, l'emplacement des fichiers, et les consignes que toute IA (agent, assistant de code ou LLM) doit respecter lors du développement de cette crate Rust.
+Ce document décrit l’organisation du dépôt et les consignes applicables à toute IA intervenant sur cette crate Rust.
 
----
-
-## 1. Structure du Dépôt
-
-Le dépôt suit l'organisation standard de l'écosystème Rust enrichie d'un espace dédié au pilotage de l'IA et aux rapports d'analyse.
+## 1. Structure du dépôt
 
 ```text
 rrrdb/
-├── .github/                     # Configuration CI/CD (GitHub Actions)
-├── docs/                        # Documentation technique & utilisateur
-├── prompt-context/              # 🧠 Fichiers de pilotage et contexte de l'IA
-│   ├── README.md                # Vue d'ensemble : objectif, hypothèses, références, critères de succès
-│   ├── PLAN.md                  # Etapes ordonnées et critères d'acceptation.
-│   ├── STRATEGIE_TESTS.md       # Définition opérationnelle des objectifs de couverture de code et de mutation à 100 %.
-│   ├── CONTRAT_COMPATIBILITE.md # périmètre fonctionnel initial, comportement à caractériser et protocole de comparaison.
-│   ├── INVENTAIRE_P00.md        # Inventaire de référence du lecteur cible (javascriptrrd) et des profils de fichiers.
-│   ├── current-task.md          # Tâche active & objectifs de la session
-│   ├── decisions.md             # Registre des décisions d'architecture (ADR)
-│   └── RULES.md                 # Règlements de qualité de code
-├── reports/                     # 📊 Rapports de tests & analyses (à ignorer dans .gitignore)
-│   ├── coverage/                # Rapports de couverture (cargo-llvm-cov)
-│   └── mutation/                # Rapports de tests de mutation (cargo-mutants)
-├── src/                         # Code source Rust
-│   ├── lib.rs                   # Point d'entrée de la bibliothèque
-│   └── ...                      # Submodules
-├── target/                      # Dossier généré par Cargo (à ignorer dans .gitignore)
-├── tests/                       # Tests d'intégration Rust
-│   ├── integration/             # Integration tests
-│   └── fuzz/                    # Cibles de fuzzing cargo-fuzz (créé en P61)
-├── AGENTS.md                    # Le présent fichier (consignes pour l'IA)
-├── Cargo.toml                   # Configuration du projet Rust
-├── Cargo.lock                   # Verrouillage des dépendances
-├── rust-toolchain.toml          # Version de Rust épinglée (créé en P10)
-├── VIBE_CODDING_REX.md          # REX sur mon usage des IAs - Sans interêt pour le developement : 🚫 Ne pas lire.
-└── README.md                    # Présentation du projet
+├── .github/                     # CI/CD
+├── docs/                        # Documentation technique et utilisateur
+├── prompt-context/              # Pilotage, roadmap et décisions IA
+│   ├── roadmap.md               # Source unique de l’avancement
+│   ├── roadmap/                 # Un plan détaillé par étape, par phase
+│   ├── README.md                # Index du contexte projet
+│   ├── decisions.md             # Décisions d’architecture validées
+│   ├── RULES.md                 # Qualité du code et contrôles
+│   └── STRATEGIE_TESTS.md       # Couverture et mutation testing
+├── reports/                     # Rapports générés, ignorés par Git
+├── src/                         # Code Rust
+├── tests/                       # Tests unitaires et d’intégration
+├── AGENTS.md                    # Présentes directives
+├── Cargo.toml
+├── Cargo.lock
+└── README.md
 ```
 
----
+Les guides de référence destinés aux utilisateurs restent dans `docs/`. Les rapports générés restent dans `reports/`.
 
-## 2. Emplacement des Éléments du Projet
+## 2. Prise de contexte obligatoire
 
-| Élément                  | Emplacement       | Rôle / Format                                                                                     |
-| :----------------------- | :---------------- | :------------------------------------------------------------------------------------------------ |
-| **Pilotage IA**          | `prompt-context/` | Documents Markdown décrivant la feuille de route, la tâche courante et l'historique des choix.    |
-| **Code source**          | `src/`            | Code Rust standard. N'utiliser aucun sous-dossier non conforme aux conventions Cargo.             |
-| **Tests unitaires (UT)** | `src/`            | Écrits au sein même des modules concernés via des blocs `#[cfg(test)] mod tests`.                 |
-| **Tests d'intégration**  | `tests/`          | Fichiers `.rs` indépendants testant les API publiques.                                            |
-| **Rapports de tests**    | `reports/`        | Exclus du contrôle de version (`.gitignore`). Héberge les résultats de couverture et de mutation. |
-| **Documentation**        | `docs/`           | Guides d'architecture, explications de conception et documentation générale.                      |
+- Avant toute modification, lire `prompt-context/README.md`, `prompt-context/roadmap.md`, le plan détaillé de l’étape active, `prompt-context/RULES.md` et `prompt-context/decisions.md`.
+- Avant d’écrire des tests, lire `prompt-context/STRATEGIE_TESTS.md`.
+- Lire les documents de `docs/` cités par le plan actif.
+- Ne pas lire `VIBE_CODDING_REX.md`.
+- Les fichiers dont le nom contient des majuscules ne sont modifiés ou déplacés qu’avec l’accord explicite de l’utilisateur. **Exception limitée à R00 :** l’utilisateur a autorisé leur modification ou déplacement pour réaliser la réorganisation documentaire. Cette exception expire à la clôture de R00.
 
----
+## 3. Roadmap et progression
 
-## 3. Consignes Générales pour l'Agent IA
+- `prompt-context/roadmap.md` est l’unique source de vérité pour l’étape en cours et les étapes restantes. Ne pas recréer de fichier `current-task.md` ni de copie du plan actif.
+- Les étapes se traitent dans l’ordre de la roadmap, une à la fois. Chaque plan détaillé se trouve sous `prompt-context/roadmap/<phase>/` et porte son identifiant au début de son nom (`Pxxx-...`).
+- Une entrée reste dans la roadmap jusqu’à sa validation explicite (`VALIDÉ Pxxx`). Les plans détaillés restent en place comme définition et historique de l’étape; seule leur entrée de suivi est retirée de `roadmap.md`.
+- Une recommandation d’audit ne vaut pas ordre de modifier le code : vérifier le constat, présenter les options et demander une décision lorsqu’un point est discutable ou hors périmètre.
 
-1. **Prise de contexte obligatoire :**
-   * Avant toute modification, lire `prompt-context/README.md`, `prompt-context/PLAN.md`, `prompt-context/RULES.md` et `prompt-context/current-task.md`.
-   * Avant d'écrire des tests, lire `prompt-context/STRATEGIE_TESTS.md`.
-   * Lire les documents de référence que cite l'étape active (`CONTRAT_COMPATIBILITE.md`, `INVENTAIRE_P00.md`).
-   * En cas de doute sur un choix technique, consulter `prompt-context/decisions.md`.
-   * Ne pas modifier les fichiers dont le nom est écrit en MAJUSCULE dans `prompt-context` sans validation préalable de l'utilisateur.
+## 4. Règles de code et de tests
 
-2. **Une étape à la fois :**
-   * Ne réaliser qu'une seule étape de `PLAN.md`, en suivant la « Règle de conduite du developpement».
-   * Après le rapport d'étape, s'arrêter et attendre la réponse explicite `VALIDÉ` avant de commencer l'étape suivante.
+- Les règles de code, commandes de validation et workflow de commit sont définis dans `prompt-context/RULES.md`.
+- Les objectifs de couverture et de mutation sont définis dans `prompt-context/STRATEGIE_TESTS.md`.
+- Respecter les couches, interfaces, conventions et pratiques de test déjà présentes dans le dépôt.
 
-3. **Règles de code et de test :**
-   * Règles de code et commandes de validation : `prompt-context/RULES.md` (seule référence).
-   * Objectifs de couverture et de mutation : `prompt-context/STRATEGIE_TESTS.md`.
+## 5. Langue et commandes shell
 
-4. **Mise à jour du contexte après modification :**
-   * À la fin de chaque étape validée (`VALIDÉ`), mettre à jour le fichier `prompt-context/current-task.md` (état « terminée », prochaine étape) et la livrer via le commit de clôture prévu par `PLAN.md` (règle de conduite, étape 4) et `RULES.md` §5.
+- Interaction avec l’utilisateur et documents de pilotage (`AGENTS.md`, `prompt-context/`) : français.
+- Commentaires de code, messages d’erreur et documentation utilisateur (`README.md`, `docs/`) : anglais.
+- Préfixer les commandes shell avec `rtk` lorsque c’est pertinent (ex. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`).
 
-5. **Langue :**
-   * Interaction avec l'IA et documents de pilotage (`prompt-context/`, le présent fichier) : **français**.
-   * Commentaires de code, messages d'erreur et documents destinés aux utilisateurs finaux du crate (`README.md`, `docs/`) : **anglais**.
+## 6. Règle de conduite (PREPARE / DEMARRE / COMMIT / VALIDÉ)
 
-6. **Préfixe `rtk` pour les commandes shell :**
-   * Toujours préfixer les commandes shell avec `rtk` lorsque c'est pertinent (ex. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`, `rtk read <fichier>`) afin de compacter la sortie et économiser les tokens dans le contexte du LLM.
-   * Le hook `rtk-rewrite` (`~/.vibe/hooks.toml`) est configuré pour intercepter les appels `bash` ; en cas de doute, utiliser `rtk` explicitement.
+Pour chaque étape :
 
-## Règle de conduite du developpement (PREPARE / DEMARRE / COMMIT / VALIDÉ)
+1. À la réception de `PREPARE`, présenter l’objectif, les fichiers prévus et les vérifications, puis demander explicitement `DEMARRE Pxxx`. Aucun travail ne commence avant cette autorisation.
+2. Après `DEMARRE Pxxx`, réaliser uniquement cette étape. Avant chaque commit, présenter les changements et demander explicitement `COMMIT`.
+3. Après `COMMIT`, effectuer les vérifications pertinentes, présenter les résultats et le diff selon `STRATEGIE_TESTS.md` §8, puis demander `VALIDÉ Pxxx`.
+4. Si les critères échouent, l’étape reste ouverte. Ne pas passer à l’étape suivante.
+5. Après `VALIDÉ Pxxx` uniquement, retirer l’entrée correspondante de `roadmap.md` et désigner la prochaine étape active. Cette mise à jour fait l’objet d’un commit de clôture dédié, limité à `prompt-context/roadmap.md`, avec le message `docs: close Pxxx in roadmap (Pxxx)`. La réponse `VALIDÉ Pxxx` autorise ce commit précis.
 
-Pour chaque sous-étape :
+Un changement de conception ou une action d’audit jugée inappropriée exige une décision explicite de l’utilisateur; consigner toute décision d’architecture applicable dans `decisions.md`.
 
-1. **PREPARE + Présentation + DEMARRE** : A la réception de `PREPARE`, l'IA présente l'objectif, les fichiers qui seront créés/modifiés et la façon de vérifier le résultat, puis demande explicitement `DEMARRE`. Aucun travail ne commence avant cette autorisation.
-2. **Développement** : après `DEMARRE`, l'IA effectue la sous-étape. Avant chaque commit, elle explique ce qui a été fait et demande l'accord explicite de l'utilisateur. 
-3. **Commit** : A la réception de `COMMIT`, l'IA  effectue les commits sont petits et atomiques (une unité logique par commit). C'est L'IA qui décide quoi commiter et quand. Il peut y avoir plusieurs commit dans une séance de developpement.
-4. **Tests + VALIDÉ** : l'IA exécute les tests pertinents, présente les résultats ainsi que le diff (contenu du rapport : `STRATEGIE_TESTS.md` §8), explique les choix en langage clair, les limites et les éventuels écarts, puis demande `VALIDÉ`.
-5. **Clôture** : uniquement après `VALIDÉ`, l'IA met à jour `current-task.md` (étape suivante, état « terminée », dernière étape validée, prochaine action) et consigne les décisions dans `decisions.md` si applicable. La mise à jour de `current-task.md` fait l'objet d'un **commit de clôture dédié et atomique** (un seul fichier, message normalisé `docs: close Pxx in current-task (Pxx)`) ; la réception de `VALIDÉ` vaut accord pour ce commit précis. Aucune modification de `current-task.md` en dehors de la réception d'un `VALIDÉ`.
+## 7. Convention de commit
 
-Si un critère échoue, la tâche reste ouverte. Il faut corriger ou revenir sur la décision précédente plutôt que de passer à l'étape suivante. Un changement de conception exige une décision explicite et une mise à jour des documents.
-
-### Convention de commit
-
-Privilégier un commit par sous-étape acceptée, par exemple :
-
-- `docs: characterize javascriptrrd reader contract (P00)`
-- `test: characterize unknown updates (P43)`
-- `feat: validate data-source specification (P20)`
-- `docs: close P02 in current-task (P02)` — commit de clôture : un seul fichier (`prompt-context/current-task.md`), déclenché par `VALIDÉ`
-
-Un commit ne doit pas mêler plusieurs étapes non liées. Toute exception est expliquée dans le résumé de livraison.
+Privilégier un commit atomique par unité logique, sans mélanger des étapes non liées. Aucun commit sans accord explicite préalable de l’utilisateur, sauf le commit de clôture autorisé par `VALIDÉ` comme décrit ci-dessus.
