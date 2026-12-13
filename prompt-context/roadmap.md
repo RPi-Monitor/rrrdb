@@ -5,7 +5,7 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 ## Étape en cours
 
 - **P100 — Revoir le premier point de l’audit Ponytail** : [plan P100](roadmap/01-ponytail-audit/P100-plan-reader-extremes.md)
-- **État :** à préparer. La réorganisation R00 est en cours de vérification ; après sa validation, P100 sera la prochaine étape à préparer.
+- **État :** à préparer. R00 — réorganisation documentaire — est terminée et validée; P100 est la prochaine étape.
 - **Dernière étape de développement validée :** P72 (2026-12-10). L’ordre est volontairement révisé : l’audit Ponytail passe avant P73.
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`). Après validation, son entrée est retirée de cette roadmap; son plan détaillé est conservé comme historique. La prochaine entrée devient alors l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine, sans appliquer automatiquement toutes les propositions d’un audit.
