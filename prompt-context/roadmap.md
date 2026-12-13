@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P102 — Sémantique DERIVE divergente** : [plan P102](roadmap/01-ponytail-audit/P102-plan-derive-semantics.md)
-- **État :** à préparer. P101b — écart de couverture `time_seq` hérité de P100 — est terminée et validée.
-- **Dernière étape de développement validée :** P101b (2026-12-13).
+- **P103 — Métadonnées perdues lors du renommage atomique** : [plan P103](roadmap/01-ponytail-audit/P103-plan-preserve-file-metadata.md)
+- **État :** à préparer. P102 — sémantique DERIVE alignée sur `rrd_diff` — est terminée et validée.
+- **Dernière étape de développement validée :** P102 (2026-12-13).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`). Après validation, son entrée est retirée de cette roadmap; son plan détaillé est conservé comme historique. La prochaine entrée devient alors l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine, sans appliquer automatiquement toutes les propositions d’un audit.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P102 | 3 | [Sémantique DERIVE divergente](roadmap/01-ponytail-audit/P102-plan-derive-semantics.md) |
 | P103 | 4 | [Métadonnées perdues lors du renommage atomique](roadmap/01-ponytail-audit/P103-plan-preserve-file-metadata.md) |
 | P104 | 5 | [Course lors de `create(overwrite=false)`](roadmap/01-ponytail-audit/P104-plan-create-no-replace-race.md) |
 | P105 | 6 | [Désaccord sur les licences](roadmap/01-ponytail-audit/P105-plan-licensing.md) |
