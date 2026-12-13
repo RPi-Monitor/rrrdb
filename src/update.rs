@@ -25,7 +25,7 @@ use crate::error::Error;
 use crate::format::{
     self, CdpPrep, FixedStr, PdpPrep, RraPtr, DOUBLE_SIZE, LAST_DS_LEN, ULONG_SIZE,
 };
-use crate::reader::{CdpPrepState, PdpPrepState, RrdState};
+use crate::reader::{read_bounded, CdpPrepState, PdpPrepState, RrdState};
 use crate::time_seq::ResolvedTime;
 use crate::{pdp, rra};
 
@@ -387,8 +387,10 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// `values` must contain exactly one [`UpdateValue`] per data source, in
 /// file order. Returns [`Error::InvalidSpec`] on a count mismatch,
 /// [`Error::InvalidTimestamp`] when `ts` is not strictly after the file's
-/// `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD, and
-/// [`Error::Io`] on filesystem errors.
+/// `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD
+/// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the
+/// bounded read of P101 before anything is read), and [`Error::Io`] on
+/// filesystem errors (including a non-regular path).
 ///
 /// # Integrity (P46)
 ///
@@ -405,7 +407,7 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// (the update then appears not applied) — the file is never partial.
 /// See `docs/update-integrity.md`.
 pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), Error> {
-    let mut bytes = std::fs::read(path)?;
+    let mut bytes = read_bounded(path)?;
     let state = RrdState::from_bytes(&bytes)?;
     let resolved = state.resolve_time(ts)?;
     let plan = plan_update(&state, &resolved, values)?;
@@ -416,7 +418,7 @@ pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ConsolidationFunction, CreateSpec, DataSourceSpec, DsType};
+    use crate::api::{ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, MAX_FILE_SIZE};
     use crate::atomic::testkit::open_real_then_inject;
     use crate::atomic::{temp_path_for, write_bytes_atomic_with};
     use crate::format::{CDP_UNKN_PDP_CNT, CDP_VAL};
@@ -811,6 +813,36 @@ mod tests {
         std::fs::write(&path, b"not an rrd file").unwrap();
         let err = update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
         assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_rejects_non_regular_and_oversized_files_without_touching_them() {
+        // P101: the bounded read rejects before any temp file is created.
+        let dir = test_dir("bounded");
+        let subdir = dir.join("sub");
+        std::fs::create_dir(&subdir).unwrap();
+        let err = update(&subdir, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
+        assert!(
+            matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput),
+            "got {err:?}"
+        );
+        let path = dir.join("huge.rrd");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(MAX_FILE_SIZE + 1).unwrap();
+        drop(f);
+        let err = update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("exceeds maximum allowed")),
+            "got {err:?}"
+        );
+        // Untouched and no temporary file left behind.
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_FILE_SIZE + 1);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "only sub/ and huge.rrd must remain");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -8,9 +8,10 @@
 //! failures surface as [`Error::Io`]).
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::Path;
 
-use crate::api::{ConsolidationFunction, DsType, Timestamp};
+use crate::api::{ConsolidationFunction, DsType, Timestamp, MAX_FILE_SIZE};
 use crate::error::Error;
 use crate::format::{
     self, AlignedReader, CdpPrep, DsDef, FileLayout, LiveHead, PdpPrep, RraDef, RraPtr, StatHead,
@@ -103,6 +104,51 @@ fn corrupt(msg: impl Into<String>) -> Error {
     Error::CorruptFile(msg.into())
 }
 
+/// Reads a whole file, bounded to [`MAX_FILE_SIZE`] bytes (P101).
+///
+/// The metadata size is checked before any byte is read and the read
+/// itself is capped at `MAX_FILE_SIZE + 1` bytes, so a file that grows
+/// after the check is still rejected after reading at most one byte past
+/// the limit. Non-regular files (directories, devices, FIFOs) are
+/// rejected from the metadata, without opening them — opening a FIFO
+/// for reading would block. A file over the limit is
+/// [`Error::CorruptFile`]: `create` never produces one (ADR-015).
+/// shortcut: a FIFO swapped in after the metadata check could still block
+/// `File::open`; upgrade to `O_NONBLOCK` if that race ever matters.
+pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>, Error> {
+    read_bounded_with_limit(path, MAX_FILE_SIZE)
+}
+
+fn read_bounded_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        )));
+    }
+    if meta.len() > limit {
+        return Err(corrupt(format!(
+            "file size {} exceeds maximum allowed ({limit} bytes)",
+            meta.len()
+        )));
+    }
+    let mut file = std::fs::File::open(path)?;
+    read_bounded_from(&mut file, limit)
+}
+
+/// Reads at most `limit + 1` bytes from `src`; more than `limit` is rejected.
+fn read_bounded_from<R: Read>(src: &mut R, limit: u64) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    src.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(corrupt(format!(
+            "file size exceeds maximum allowed ({limit} bytes)"
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Converts a raw bound read from the file: NaN means unknown (`U`).
 fn opt_bound(v: f64) -> Option<f64> {
     if v.is_nan() {
@@ -115,11 +161,13 @@ fn opt_bound(v: f64) -> Option<f64> {
 impl RrdState {
     /// Reads and validates an RRD file from disk.
     ///
-    /// Returns [`Error::Io`] when the file cannot be read and
+    /// Returns [`Error::Io`] when the file cannot be read (missing file,
+    /// non-regular path such as a directory or a FIFO) and
     /// [`Error::CorruptFile`] when its content is not a valid version-`0003`
-    /// RRD file (ADR-002, ADR-005).
+    /// RRD file (ADR-002, ADR-005), including when it exceeds
+    /// [`MAX_FILE_SIZE`] bytes (P101 — checked before reading).
     pub fn open(path: &Path) -> Result<RrdState, Error> {
-        let bytes = std::fs::read(path)?;
+        let bytes = read_bounded(path)?;
         Self::from_bytes(&bytes)
     }
 
@@ -834,6 +882,132 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = RrdState::open(&path).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
+    }
+
+    // --- P101: bounded reads for `open` / `update` ---
+
+    fn p101_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("rrrdb_p101_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_bounded_with_limit_accepts_below_and_exactly_at_the_limit() {
+        let dir = p101_dir("exact");
+        for (name, content) in [("empty.rrd", &b""[..]), ("exact.rrd", &b"12345678"[..])] {
+            let path = dir.join(name);
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(read_bounded_with_limit(&path, 8).unwrap(), content);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_bounded_with_limit_rejects_above_the_limit() {
+        let dir = p101_dir("over");
+        let path = dir.join("big.rrd");
+        std::fs::write(&path, b"123456789").unwrap();
+        let err = read_bounded_with_limit(&path, 8).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("file size 9 exceeds maximum allowed (8 bytes)")),
+            "got {err:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_bounded_from_rejects_a_source_that_grows_past_the_limit() {
+        // Simulates a file growing between the metadata check and the read:
+        // the source yields more than the limit in spite of it.
+        let mut src = std::io::Cursor::new(vec![0u8; 100]);
+        let err = read_bounded_from(&mut src, 8).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("file size exceeds maximum allowed (8 bytes)")),
+            "got {err:?}"
+        );
+        // At most one byte past the limit was pulled from the source.
+        assert_eq!(src.position(), 9);
+        // Exactly the limit is accepted (strict `>`).
+        let mut src = std::io::Cursor::new(vec![0u8; 8]);
+        assert_eq!(read_bounded_from(&mut src, 8).unwrap().len(), 8);
+        assert_eq!(src.position(), 8);
+    }
+
+    #[test]
+    fn read_bounded_from_propagates_read_errors() {
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "boom",
+                ))
+            }
+        }
+        let err = read_bounded_from(&mut Failing, 8).unwrap_err();
+        assert!(
+            matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn open_rejects_non_regular_and_oversized_files() {
+        let dir = p101_dir("special");
+        // Directory: Io/InvalidInput, rejected from metadata, never opened.
+        let err = RrdState::open(&dir).unwrap_err();
+        assert!(
+            matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput && e.to_string().contains("not a regular file")),
+            "got {err:?}"
+        );
+        // Sparse file just over MAX_FILE_SIZE: rejected from the metadata,
+        // so the test reads nothing and allocates no giant buffer.
+        let path = dir.join("huge.rrd");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(MAX_FILE_SIZE + 1).unwrap();
+        drop(f);
+        let err = RrdState::open(&path).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("exceeds maximum allowed")),
+            "got {err:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Opening must fail (not be skipped) when the file lacks read permission.
+    // Skipped as root (root bypasses permission checks), probed like the
+    // read-only-directory test in `lib.rs`.
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_with_limit_unreadable_file_is_an_io_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = p101_dir("unreadable");
+        let path = dir.join("nope.rrd");
+        std::fs::write(&path, b"1234").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        PermissionsExt::set_mode(&mut perms, 0o000);
+        std::fs::set_permissions(&path, perms).unwrap();
+        if std::fs::read(&path).is_ok() {
+            // Running as root: permissions do not block the open.
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            PermissionsExt::set_mode(&mut perms, 0o644);
+            std::fs::set_permissions(&path, perms).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let err = read_bounded_with_limit(&path, 8).unwrap_err();
+        assert!(
+            matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+            "got {err:?}"
+        );
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        PermissionsExt::set_mode(&mut perms, 0o644);
+        std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // --- P41: temporal sequence validation via RrdState::resolve_time ---
