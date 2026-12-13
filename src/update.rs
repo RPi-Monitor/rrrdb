@@ -29,17 +29,24 @@ use crate::reader::{read_bounded, CdpPrepState, PdpPrepState, RrdState};
 use crate::time_seq::ResolvedTime;
 use crate::{pdp, rra};
 
-/// One CDP value to write into a ring-buffer row.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RingWrite {
+/// One bulk ring-buffer write run for a single RRA and update batch: `steps`
+/// consecutive rows (starting at `first_row`, wrapping around the ring),
+/// every row holding the same per-DS `(primary, secondary)` values — the
+/// first row takes the primary, the rest the secondary (oracle
+/// `write_to_rras`). Storing runs instead of one entry per cell keeps the
+/// plan proportional to `ds_cnt * rra_cnt` per batch instead of
+/// `rows * ds_cnt` on a large time jump (P107).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RingRun {
     /// Index of the RRA.
     pub rra_idx: usize,
-    /// Row in the ring buffer.
-    pub row: u64,
-    /// Index of the DS within the row.
-    pub ds_idx: usize,
-    /// CDP value (NaN = unknown).
-    pub value: f64,
+    /// Row of the first written row (the ring pointer advances before the
+    /// first write).
+    pub first_row: u64,
+    /// Number of rows written (`rra_step_cnt`, capped at `row_cnt`).
+    pub steps: u64,
+    /// Per-DS `(CDP_primary_val, CDP_secondary_val)` bulk values, in DS order.
+    pub values: Vec<(f64, f64)>,
 }
 
 /// The computed result of an update, before it is written to disk.
@@ -54,8 +61,8 @@ pub(crate) struct UpdatePlan {
     pub cdp_preps: Vec<CdpPrepState>,
     /// New ring pointers.
     pub rra_ptrs: Vec<u64>,
-    /// CDP values to write into the ring buffers.
-    pub ring_writes: Vec<RingWrite>,
+    /// Bulk CDP writes to the ring buffers (P107: compact runs, not per-cell).
+    pub ring_runs: Vec<RingRun>,
 }
 
 /// Pushes one `pdp_temp` batch into every RRA: updates each `cdp_prep`
@@ -65,7 +72,7 @@ fn push_pdp_batch(
     state: &RrdState,
     cdp_preps: &mut [CdpPrepState],
     rra_ptrs: &mut [u64],
-    ring_writes: &mut Vec<RingWrite>,
+    ring_runs: &mut Vec<RingRun>,
     elapsed_pdp_st: u64,
     proc_pdp_cnt: u64,
     pdp_temp: &[f64],
@@ -99,22 +106,31 @@ fn push_pdp_batch(
             }
         }
         // write_to_rras: advance cur_row first, then write `steps` rows
-        // (first row = primary, rest = secondary).
-        let mut cur = rra_ptrs[rra_idx];
-        for k in 0..steps {
-            cur = (cur + 1) % rra.row_cnt;
-            for ds_idx in 0..ds_cnt {
-                let cdp_idx = rra_idx * ds_cnt + ds_idx;
-                let value = rra::bulk_row_value(&cdp_preps[cdp_idx].scratch, k);
-                ring_writes.push(RingWrite {
-                    rra_idx,
-                    row: cur,
-                    ds_idx,
-                    value,
-                });
-            }
+        // (first row = primary, rest = secondary). Record one compact run
+        // per RRA/batch instead of one entry per cell (P107); the per-DS
+        // values are copied from the just-updated scratch so a second
+        // (main) batch cannot overwrite the values of the split batch.
+        if steps > 0 {
+            let first_row = (rra_ptrs[rra_idx] + 1) % rra.row_cnt;
+            let values: Vec<(f64, f64)> = (0..ds_cnt)
+                .map(|ds_idx| {
+                    let cdp_idx = rra_idx * ds_cnt + ds_idx;
+                    (
+                        rra::bulk_row_value(&cdp_preps[cdp_idx].scratch, 0),
+                        rra::bulk_row_value(&cdp_preps[cdp_idx].scratch, 1),
+                    )
+                })
+                .collect();
+            ring_runs.push(RingRun {
+                rra_idx,
+                first_row,
+                steps,
+                values,
+            });
+            // `steps <= row_cnt` and the pointer is `< row_cnt`, so this
+            // lands on the same row the per-step advance loop ended on.
+            rra_ptrs[rra_idx] = (rra_ptrs[rra_idx] + steps) % rra.row_cnt;
         }
-        rra_ptrs[rra_idx] = cur;
     }
 }
 
@@ -178,7 +194,7 @@ pub(crate) fn plan_update(
     let mut pdp_preps = state.pdp_preps.clone();
     let mut cdp_preps = state.cdp_preps.clone();
     let mut rra_ptrs = state.rra_ptrs.clone();
-    let mut ring_writes = Vec::new();
+    let mut ring_runs = Vec::new();
 
     if resolved.elapsed_pdp_st == 0 {
         // simple_update: no step boundary crossed, no ring writes.
@@ -244,7 +260,7 @@ pub(crate) fn plan_update(
                     state,
                     &mut cdp_preps,
                     &mut rra_ptrs,
-                    &mut ring_writes,
+                    &mut ring_runs,
                     1,
                     proc_pdp_cnt,
                     &pdp_temp,
@@ -277,7 +293,7 @@ pub(crate) fn plan_update(
             state,
             &mut cdp_preps,
             &mut rra_ptrs,
-            &mut ring_writes,
+            &mut ring_runs,
             elapsed_pdp_st,
             proc_pdp_cnt,
             &pdp_temp,
@@ -289,7 +305,7 @@ pub(crate) fn plan_update(
         pdp_preps,
         cdp_preps,
         rra_ptrs,
-        ring_writes,
+        ring_runs,
     })
 }
 
@@ -298,7 +314,7 @@ fn poke_ulong(buf: &mut [u8], off: usize, v: u64) -> Result<(), Error> {
     let bytes = format::encode_ulong(v, ULONG_SIZE).ok_or_else(|| {
         Error::InvalidSpec(format!("value {v} does not fit in a native unsigned long"))
     })?;
-    buf[off..off + ULONG_SIZE].copy_from_slice(&bytes);
+    buf[off..off + ULONG_SIZE].copy_from_slice(&bytes[..ULONG_SIZE]);
     Ok(())
 }
 
@@ -307,7 +323,7 @@ fn poke_time_t(buf: &mut [u8], off: usize, v: i64) -> Result<(), Error> {
     let bytes = format::encode_time_t(v, format::TIME_T_SIZE).ok_or_else(|| {
         Error::InvalidSpec(format!("timestamp {v} does not fit in a native time_t"))
     })?;
-    buf[off..off + format::TIME_T_SIZE].copy_from_slice(&bytes);
+    buf[off..off + format::TIME_T_SIZE].copy_from_slice(&bytes[..format::TIME_T_SIZE]);
     Ok(())
 }
 
@@ -393,9 +409,16 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
         rra_bases.push(rra_data_base);
         rra_data_base += rra.row_cnt as usize * ds_cnt * DOUBLE_SIZE;
     }
-    for w in &plan.ring_writes {
-        let off = rra_bases[w.rra_idx] + (w.row as usize * ds_cnt + w.ds_idx) * DOUBLE_SIZE;
-        poke_f64(buf, off, w.value);
+    for run in &plan.ring_runs {
+        let row_cnt = state.rra_defs[run.rra_idx].row_cnt;
+        for k in 0..run.steps {
+            let row = (run.first_row + k) % row_cnt;
+            for (ds_idx, &(primary, secondary)) in run.values.iter().enumerate() {
+                let value = if k == 0 { primary } else { secondary };
+                let off = rra_bases[run.rra_idx] + (row as usize * ds_cnt + ds_idx) * DOUBLE_SIZE;
+                poke_f64(buf, off, value);
+            }
+        }
     }
 
     Ok(())
@@ -581,15 +604,14 @@ mod tests {
         let plan = plan_update(&st, &res, &[UpdateValue::Value(42.0)]).unwrap();
         assert_eq!(plan.last_up, 1025);
         assert_eq!(plan.rra_ptrs, vec![2]);
-        assert_eq!(plan.ring_writes.len(), 2);
-        assert_eq!(plan.ring_writes[0].rra_idx, 0);
-        assert_eq!(plan.ring_writes[0].row, 1, "cur_row advances before write");
-        assert_eq!(plan.ring_writes[0].ds_idx, 0);
-        // pdp_temp = (42*25/25*20) / (2*10) = 42; both rows get 42
-        // (elapsed_pdp_st == 2 → primary and secondary = pdp_temp).
-        assert_eq!(plan.ring_writes[0].value, 42.0);
-        assert_eq!(plan.ring_writes[1].row, 2);
-        assert_eq!(plan.ring_writes[1].value, 42.0);
+        assert_eq!(plan.ring_runs.len(), 1);
+        let run = &plan.ring_runs[0];
+        assert_eq!(run.rra_idx, 0);
+        assert_eq!(run.first_row, 1, "cur_row advances before write");
+        assert_eq!(run.steps, 2); // rows 1 and 2
+                                  // pdp_temp = (42*25/25*20) / (2*10) = 42; both rows get 42
+                                  // (elapsed_pdp_st == 2 → primary and secondary = pdp_temp).
+        assert_eq!(run.values, vec![(42.0, 42.0)]);
         // pdp_prep updated: PDP_val keeps rate*post_int = 42*5 = 210.
         assert_eq!(plan.pdp_preps[0].last_ds, "42");
         assert_eq!(plan.pdp_preps[0].scratch[1], 210.0);
@@ -604,7 +626,7 @@ mod tests {
         let plan = plan_update(&st, &res, &[UpdateValue::Value(42.0)]).unwrap();
         assert_eq!(plan.last_up, 1005);
         assert_eq!(plan.rra_ptrs, vec![0]);
-        assert!(plan.ring_writes.is_empty());
+        assert!(plan.ring_runs.is_empty());
         // simple_update: PDP_val accumulates rate*interval = 42*5.
         assert_eq!(plan.pdp_preps[0].scratch[1], 210.0);
     }
@@ -614,8 +636,9 @@ mod tests {
         let st = minimal_state();
         let res = resolved(1010, 10, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Unknown]).unwrap();
-        assert_eq!(plan.ring_writes.len(), 1);
-        assert!(plan.ring_writes[0].value.is_nan());
+        assert_eq!(plan.ring_runs.len(), 1);
+        assert_eq!(plan.ring_runs[0].steps, 1);
+        assert!(plan.ring_runs[0].values[0].0.is_nan()); // primary = unknown
         assert_eq!(plan.pdp_preps[0].last_ds, "U");
         assert!(plan.pdp_preps[0].scratch[1].is_nan());
         // post_int = 1010 % 10 = 0 → unknown seconds of the new step = 0.
@@ -630,12 +653,12 @@ mod tests {
         // elapsed = 35, step = 10 → 3 steps, pdp_cnt = 1 → 3 CDPs written
         let res = resolved(1035, 35, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Value(7.0)]).unwrap();
-        assert_eq!(plan.ring_writes.len(), 3);
+        assert_eq!(plan.ring_runs.len(), 1);
         assert_eq!(plan.rra_ptrs, vec![3]);
-        for (k, w) in plan.ring_writes.iter().enumerate() {
-            assert_eq!(w.row, (k + 1) as u64, "row advances before each write");
-            assert_eq!(w.value, 7.0);
-        }
+        let run = &plan.ring_runs[0];
+        assert_eq!(run.first_row, 1, "row advances before the first write");
+        assert_eq!(run.steps, 3);
+        assert_eq!(run.values, vec![(7.0, 7.0)]);
     }
 
     #[test]
@@ -651,8 +674,12 @@ mod tests {
         // writes, wrapping around the ring.
         let res = resolved(1050, 50, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Value(1.0)]).unwrap();
-        assert_eq!(plan.ring_writes.len(), 3);
-        let rows: Vec<u64> = plan.ring_writes.iter().map(|w| w.row).collect();
+        assert_eq!(plan.ring_runs.len(), 1);
+        assert_eq!(plan.ring_runs[0].steps, 3);
+        let run = &plan.ring_runs[0];
+        let rows: Vec<u64> = (0..run.steps)
+            .map(|k| (run.first_row + k) % st.rra_defs[0].row_cnt)
+            .collect();
         // cur_row starts at 0, advances before each write: 1,2,0
         assert_eq!(rows, vec![1, 2, 0]);
         assert_eq!(plan.rra_ptrs, vec![0]); // (0 + 3) % 3 = 0
@@ -676,9 +703,10 @@ mod tests {
         // primary = (0 + 10*2) / (3 - 1) = 10 (AVERAGE, unkn=1).
         let res = resolved(1020, 20, 10);
         let plan = plan_update(&st, &res, &[UpdateValue::Value(10.0)]).unwrap();
-        assert_eq!(plan.ring_writes.len(), 1);
-        assert_eq!(plan.ring_writes[0].row, 1);
-        assert_eq!(plan.ring_writes[0].value, 10.0);
+        assert_eq!(plan.ring_runs.len(), 1);
+        assert_eq!(plan.ring_runs[0].first_row, 1);
+        assert_eq!(plan.ring_runs[0].steps, 1);
+        assert_eq!(plan.ring_runs[0].values[0].0, 10.0); // primary
         assert_eq!(plan.rra_ptrs, vec![1]);
         // carry-over: (2-2)%3 == 0 → AVERAGE → 0; unkn reset to 0.
         assert_eq!(plan.cdp_preps[0].scratch[CDP_VAL], 0.0);
@@ -688,12 +716,30 @@ mod tests {
         // 1 row, pdp_temp = 20, primary = (0 + 20*2)/(3-1) = 20.
         let res2 = resolved(1030, 30, 10);
         let plan2 = plan_update(&st, &res2, &[UpdateValue::Value(20.0)]).unwrap();
-        assert_eq!(plan2.ring_writes.len(), 1);
-        assert_eq!(plan2.ring_writes[0].row, 1);
-        assert_eq!(plan2.ring_writes[0].value, 20.0);
+        assert_eq!(plan2.ring_runs.len(), 1);
+        assert_eq!(plan2.ring_runs[0].first_row, 1);
+        assert_eq!(plan2.ring_runs[0].steps, 1);
+        assert_eq!(plan2.ring_runs[0].values[0].0, 20.0); // primary
         assert_eq!(plan2.rra_ptrs, vec![1]);
         // carry-over: (3-2)%3 = 1 → AVERAGE → 20*1 = 20.
         assert_eq!(plan2.cdp_preps[0].scratch[CDP_VAL], 20.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_update_no_completed_cdp_writes_no_ring_run() {
+        let dir = test_dir("pdp3zero");
+        let path = dir.join("p3z.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.archives[0].pdp_per_cdp = 3;
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
+        let st = RrdState::open(&path).unwrap();
+        // One step elapsed, start_pdp_offset = 2 > 1 → rra_step_cnt = 0: the
+        // CDP only accumulates, no row is written and no run is planned (P107).
+        let res = resolved(1010, 10, 10);
+        let plan = plan_update(&st, &res, &[UpdateValue::Value(10.0)]).unwrap();
+        assert!(plan.ring_runs.is_empty());
+        assert_eq!(plan.rra_ptrs, vec![0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -729,20 +775,20 @@ mod tests {
         )
         .unwrap();
 
-        // RRA 0 (pdp_cnt=1): 2 CDPs per DS at rows 1,2
-        // RRA 1 (pdp_cnt=2): 1 CDP per DS at row 1
-        let rra0: Vec<&RingWrite> = plan.ring_writes.iter().filter(|w| w.rra_idx == 0).collect();
-        let rra1: Vec<&RingWrite> = plan.ring_writes.iter().filter(|w| w.rra_idx == 1).collect();
-        assert_eq!(rra0.len(), 4); // 2 steps × 2 DS
-        assert_eq!(rra1.len(), 2); // 1 consolidation × 2 DS
+        // RRA 0 (pdp_cnt=1): one run of 2 rows (rows 1,2) for both DS.
+        // RRA 1 (pdp_cnt=2): one run of 1 row (row 1) for both DS.
+        let rra0: Vec<&RingRun> = plan.ring_runs.iter().filter(|r| r.rra_idx == 0).collect();
+        let rra1: Vec<&RingRun> = plan.ring_runs.iter().filter(|r| r.rra_idx == 1).collect();
+        assert_eq!(rra0.len(), 1);
+        assert_eq!((rra0[0].first_row, rra0[0].steps), (1, 2));
+        assert_eq!(rra0[0].values, vec![(10.0, 10.0), (99.0, 99.0)]);
+        assert_eq!(rra1.len(), 1);
+        assert_eq!((rra1[0].first_row, rra1[0].steps), (1, 1));
         assert_eq!(plan.rra_ptrs, vec![2, 1]);
         // RRA 1 MAX of (10,10) = 10 for DS 0, MAX of (99,99) = 99 for DS 1
-        let rra1_ds0 = rra1.iter().find(|w| w.ds_idx == 0).unwrap();
-        let rra1_ds1 = rra1.iter().find(|w| w.ds_idx == 1).unwrap();
-        assert_eq!(rra1_ds0.value, 10.0);
-        assert_eq!(rra1_ds1.value, 99.0);
-        assert_eq!(rra1_ds0.row, 1);
-        assert_eq!(rra1_ds1.row, 1);
+        // (primary values of the single written row).
+        assert_eq!(rra1[0].values[0].0, 10.0);
+        assert_eq!(rra1[0].values[1].0, 99.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -967,7 +1013,10 @@ mod tests {
         assert_eq!(&buf[0..ULONG_SIZE], &42u64.to_le_bytes()[..ULONG_SIZE]);
         poke_time_t(&mut buf, 32, -1).unwrap();
         let back = format::encode_time_t(-1, format::TIME_T_SIZE).unwrap();
-        assert_eq!(&buf[32..32 + format::TIME_T_SIZE], &back[..]);
+        assert_eq!(
+            &buf[32..32 + format::TIME_T_SIZE],
+            &back[..format::TIME_T_SIZE]
+        );
     }
 
     #[test]

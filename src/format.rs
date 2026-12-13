@@ -93,11 +93,16 @@ pub(crate) const fn align_up(v: usize, align: usize) -> usize {
 }
 
 /// Encodes `v` as a little-endian native `unsigned long` of `size` bytes.
-/// Returns `None` if `v` does not fit in `size` bytes.
-pub(crate) fn encode_ulong(v: u64, size: usize) -> Option<Vec<u8>> {
+/// Returns `None` if `v` does not fit in `size` bytes. The result is a
+/// stack buffer (the first `size` bytes are the encoding) so callers never
+/// allocate (P107).
+pub(crate) fn encode_ulong(v: u64, size: usize) -> Option<[u8; 8]> {
     match size {
-        8 => Some(v.to_le_bytes().to_vec()),
-        4 => u32::try_from(v).ok().map(|x| x.to_le_bytes().to_vec()),
+        8 => Some(v.to_le_bytes()),
+        4 => u32::try_from(v).ok().map(|x| {
+            let b = x.to_le_bytes();
+            [b[0], b[1], b[2], b[3], 0, 0, 0, 0]
+        }),
         _ => None,
     }
 }
@@ -119,13 +124,15 @@ pub(crate) fn decode_ulong(bytes: &[u8]) -> Option<u64> {
 }
 
 /// Encodes `v` as a little-endian native `time_t` of `size` bytes (two's
-/// complement). Returns `None` if `v` does not fit in `size` bytes.
-pub(crate) fn encode_time_t(v: i64, size: usize) -> Option<Vec<u8>> {
+/// complement). Returns `None` if `v` does not fit in `size` bytes. Stack
+/// buffer, like [`encode_ulong`]: the first `size` bytes are the encoding.
+pub(crate) fn encode_time_t(v: i64, size: usize) -> Option<[u8; 8]> {
     match size {
-        8 => Some((v as u64).to_le_bytes().to_vec()),
-        4 => i32::try_from(v)
-            .ok()
-            .map(|x| (x as u32).to_le_bytes().to_vec()),
+        8 => Some((v as u64).to_le_bytes()),
+        4 => i32::try_from(v).ok().map(|x| {
+            let b = (x as u32).to_le_bytes();
+            [b[0], b[1], b[2], b[3], 0, 0, 0, 0]
+        }),
         _ => None,
     }
 }
@@ -286,7 +293,9 @@ impl<W: Write> AlignedWriter<W> {
         let rem = self.pos % align;
         if rem != 0 {
             let pad = align - rem;
-            self.write_bytes(&vec![0u8; pad])?;
+            // Every caller pads to an alignment of at most 8 (ULONG/TIME_T/
+            // DOUBLE), so `pad < 8` and a stack buffer always suffices (P107).
+            self.write_bytes(&[0u8; 8][..pad])?;
         }
         Ok(())
     }
@@ -304,7 +313,7 @@ impl<W: Write> AlignedWriter<W> {
                 format!("value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"),
             )
         })?;
-        self.write_bytes(&bytes)
+        self.write_bytes(&bytes[..ULONG_SIZE])
     }
 
     /// Writes a native `time_t` (little-endian, native size/alignment).
@@ -317,7 +326,7 @@ impl<W: Write> AlignedWriter<W> {
                 format!("value {v} does not fit in a {TIME_T_SIZE}-byte time_t"),
             )
         })?;
-        self.write_bytes(&bytes)
+        self.write_bytes(&bytes[..TIME_T_SIZE])
     }
 
     /// Writes a native `double` (little-endian, native alignment).
@@ -353,7 +362,7 @@ impl<W: Write> AlignedWriter<W> {
                 format!("value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"),
             )
         })?;
-        self.write_bytes(&bytes)?;
+        self.write_bytes(&bytes[..ULONG_SIZE])?;
         // Zero-pad the rest of the 8-byte union slot (32-bit only: on 64-bit
         // a native ulong already fills the whole slot).
         #[cfg(target_pointer_width = "32")]
@@ -1116,11 +1125,11 @@ mod tests {
             u64::MAX
         );
         assert_eq!(
-            decode_ulong(&encode_ulong(u64::from(u32::MAX), 4).unwrap()).unwrap(),
+            decode_ulong(&encode_ulong(u64::from(u32::MAX), 4).unwrap()[..4]).unwrap(),
             u64::from(u32::MAX)
         );
-        assert_eq!(encode_ulong(42, 8).unwrap(), 42u64.to_le_bytes().to_vec());
-        assert_eq!(encode_ulong(42, 4).unwrap(), 42u32.to_le_bytes().to_vec());
+        assert_eq!(&encode_ulong(42, 8).unwrap()[..8], &42u64.to_le_bytes());
+        assert_eq!(&encode_ulong(42, 4).unwrap()[..4], &42u32.to_le_bytes());
     }
 
     #[test]
@@ -1144,18 +1153,24 @@ mod tests {
     #[test]
     fn encode_decode_time_t_round_trip() {
         for v in [0i64, -1, 42, i64::MAX, i64::MIN] {
-            assert_eq!(decode_time_t(&encode_time_t(v, 8).unwrap()).unwrap(), v);
+            assert_eq!(
+                decode_time_t(&encode_time_t(v, 8).unwrap()[..8]).unwrap(),
+                v
+            );
         }
         for v in [0i64, -1, i64::from(i32::MAX), i64::from(i32::MIN)] {
-            assert_eq!(decode_time_t(&encode_time_t(v, 4).unwrap()).unwrap(), v);
+            assert_eq!(
+                decode_time_t(&encode_time_t(v, 4).unwrap()[..4]).unwrap(),
+                v
+            );
         }
         assert_eq!(
-            encode_time_t(-1, 8).unwrap(),
-            (-1i64 as u64).to_le_bytes().to_vec()
+            &encode_time_t(-1, 8).unwrap()[..8],
+            &(-1i64 as u64).to_le_bytes()
         );
         assert_eq!(
-            encode_time_t(i64::from(i32::MIN), 4).unwrap(),
-            (i32::MIN as u32).to_le_bytes().to_vec()
+            &encode_time_t(i64::from(i32::MIN), 4).unwrap()[..4],
+            &(i32::MIN as u32).to_le_bytes()
         );
     }
 

@@ -134,12 +134,19 @@ fn read_bounded_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
         )));
     }
     let mut file = std::fs::File::open(path)?;
-    read_bounded_from(&mut file, limit)
+    read_bounded_from(&mut file, limit, meta.len())
 }
 
 /// Reads at most `limit + 1` bytes from `src`; more than `limit` is rejected.
-fn read_bounded_from<R: Read>(src: &mut R, limit: u64) -> Result<Vec<u8>, Error> {
-    let mut bytes = Vec::new();
+/// `capacity_hint` (the metadata size, already checked against `limit`)
+/// pre-sizes the buffer so a large read allocates once instead of growing
+/// by doubling — which would transiently hold ~2x the file size (P107).
+fn read_bounded_from<R: Read>(
+    src: &mut R,
+    limit: u64,
+    capacity_hint: u64,
+) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::with_capacity(capacity_hint.min(limit) as usize);
     src.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(corrupt(format!(
@@ -961,7 +968,7 @@ mod tests {
         // Simulates a file growing between the metadata check and the read:
         // the source yields more than the limit in spite of it.
         let mut src = std::io::Cursor::new(vec![0u8; 100]);
-        let err = read_bounded_from(&mut src, 8).unwrap_err();
+        let err = read_bounded_from(&mut src, 8, 0).unwrap_err();
         assert!(
             matches!(err, Error::CorruptFile(ref m) if m.contains("file size exceeds maximum allowed (8 bytes)")),
             "got {err:?}"
@@ -970,7 +977,7 @@ mod tests {
         assert_eq!(src.position(), 9);
         // Exactly the limit is accepted (strict `>`).
         let mut src = std::io::Cursor::new(vec![0u8; 8]);
-        assert_eq!(read_bounded_from(&mut src, 8).unwrap().len(), 8);
+        assert_eq!(read_bounded_from(&mut src, 8, 0).unwrap().len(), 8);
         assert_eq!(src.position(), 8);
     }
 
@@ -985,7 +992,7 @@ mod tests {
                 ))
             }
         }
-        let err = read_bounded_from(&mut Failing, 8).unwrap_err();
+        let err = read_bounded_from(&mut Failing, 8, 0).unwrap_err();
         assert!(
             matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
             "got {err:?}"

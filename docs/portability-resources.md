@@ -57,6 +57,17 @@ i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
   and update correctly on all architectures.
 - The largest observed RPi-Monitor profile is ~70 KiB of
   data; 1 GiB leaves four orders of magnitude of headroom.
+- **Update resource use** (P107): an `update` reads the whole image
+  (pre-sized to the metadata length, so the read buffer does not overshoot
+  by doubling), keeps it patched in memory, and writes the whole image to
+  the temporary file before the atomic rename — memory and I/O are
+  therefore proportional to the file size, bounded by the 1 GiB limit
+  above. On top of the image, the parsed state and the update plan are
+  proportional to the header sections only (`ds_cnt`, `rra_cnt`,
+  `ds_cnt * rra_cnt` prep entries): ring-buffer writes are planned as one
+  compact run per RRA and batch, so a huge time jump saturating every ring
+  does not materialize one plan entry per written cell. The only
+  per-written-cell cost left is the in-memory patch loop itself.
 
 ## Concurrent access
 
