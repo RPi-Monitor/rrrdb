@@ -112,21 +112,44 @@ fn resolve_target(path: &Path) -> Result<(PathBuf, Option<TargetMeta>), Error> {
     }
 }
 
+/// Publishes `tmp` at `path` without replacing an existing entry.
+///
+/// Uses `hard_link` so the check-and-publish step is a single atomic kernel
+/// operation (`EEXIST` → [`Error::FileExists`], including on symlinks).
+fn publish_no_replace(tmp: &Path, path: &Path) -> Result<(), Error> {
+    match std::fs::hard_link(tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(Error::FileExists(path.display().to_string()))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Core of the atomic write, with an injectable temp-file opener so tests
 /// can fail each phase independently (P46 fault injection).
 ///
-/// Phases: resolve the target, create the temp file through `open_tmp`,
-/// apply the target metadata to it, run the `write` closure, `sync_all` the
-/// file, then `rename` it over the target. The `rename` is atomic because
-/// the temp file lives in the same directory as the target. On any error
-/// the temp file is removed and the target is left untouched.
-pub(crate) fn write_atomic_with<W, F, G>(path: &Path, open_tmp: F, write: G) -> Result<(), Error>
+/// When `replace` is `true`, an existing symlink is resolved and its target's
+/// metadata is carried over before `rename(2)` swaps the file. When `replace`
+/// is `false` (P104), the temp file is published via [`publish_no_replace`]
+/// (`hard_link`), so a concurrently created target is never overwritten. On
+/// completion or error, the temporary entry is removed.
+pub(crate) fn write_atomic_with<W, F, G>(
+    path: &Path,
+    replace: bool,
+    open_tmp: F,
+    write: G,
+) -> Result<(), Error>
 where
     W: SyncWrite,
     F: FnOnce(&Path) -> io::Result<W>,
     G: FnOnce(&mut W) -> Result<(), Error>,
 {
-    let (path, target) = resolve_target(path)?;
+    let (path, target) = if replace {
+        resolve_target(path)?
+    } else {
+        (path.to_path_buf(), None)
+    };
     let tmp = temp_path_for(&path)?;
     let result = (|| -> Result<(), Error> {
         let mut file = open_tmp(&tmp)?;
@@ -135,13 +158,16 @@ where
         }
         write(&mut file)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, &path)?;
+        if replace {
+            std::fs::rename(&tmp, &path)?;
+        } else {
+            publish_no_replace(&tmp, &path)?;
+        }
         Ok(())
     })();
-    if result.is_err() {
-        // Best-effort cleanup: never leak the temporary file.
-        let _ = std::fs::remove_file(&tmp);
-    }
+    // Best-effort cleanup: `hard_link` keeps `tmp` on success and any error
+    // before `rename` may leave `tmp` behind; after `rename` this is a no-op.
+    let _ = std::fs::remove_file(&tmp);
     result
 }
 
@@ -156,7 +182,7 @@ where
     W: SyncWrite,
     F: FnOnce(&Path) -> io::Result<W>,
 {
-    write_atomic_with(path, open_tmp, |file| {
+    write_atomic_with(path, true, open_tmp, |file| {
         file.write_all(bytes)?;
         Ok(())
     })
@@ -288,7 +314,7 @@ mod tests {
     fn write_atomic_with_runs_write_closure_then_syncs_and_renames() {
         let dir = test_dir("ok");
         let path = dir.join("x.bin");
-        write_atomic_with(&path, open_tmp_file, |file| {
+        write_atomic_with(&path, true, open_tmp_file, |file| {
             file.write_all(b"hello")?;
             file.write_all(b" world")?;
             Ok(())
@@ -304,7 +330,7 @@ mod tests {
     fn write_atomic_with_cleans_up_temp_when_write_closure_fails() {
         let dir = test_dir("write_closure_fail");
         let path = dir.join("x.bin");
-        let err = write_atomic_with(&path, open_tmp_file, |_file| {
+        let err = write_atomic_with(&path, true, open_tmp_file, |_file| {
             Err(Error::InvalidSpec("boom".into()))
         })
         .unwrap_err();
@@ -315,6 +341,55 @@ mod tests {
             0,
             "no temp file must remain"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_with_no_replace_publishes_new_file_without_temp_leak() {
+        let dir = test_dir("no_replace_ok");
+        let path = dir.join("x.bin");
+        write_atomic_with(&path, false, open_tmp_file, |file| {
+            file.write_all(b"fresh")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"fresh");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_with_no_replace_refuses_concurrent_target_and_cleans_temp() {
+        // Simulates a concurrent creator winning the race between any
+        // upfront check and final publication: hard_link fails with EEXIST,
+        // FileExists is returned, the winner is untouched, and no temp leaks.
+        let dir = test_dir("no_replace_race");
+        let path = dir.join("x.bin");
+        let path_for_race = path.clone();
+        let err = write_atomic_with(
+            &path,
+            false,
+            move |tmp| {
+                std::fs::write(&path_for_race, b"concurrent-winner")?;
+                open_tmp_file(tmp)
+            },
+            |file| {
+                file.write_all(b"loser")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"concurrent-winner");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publish_no_replace_propagates_non_exists_io_error() {
+        let dir = test_dir("no_replace_io_err");
+        let err = publish_no_replace(&dir.join("missing_tmp"), &dir.join("target")).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

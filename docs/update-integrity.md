@@ -4,8 +4,11 @@ This document defines what `rrrdb::update` guarantees when something fails
 mid-operation, and the explicit limits of that guarantee. It covers the
 `update` path; `rrrdb::create` uses the **same shared atomic-write helper**
 (`src/atomic.rs`, P64 A1): temp file in the same directory, fully written,
-fsync'd, then `rename(2)` — the fsync-before-rename guarantee applies to
-`create` as well (ADR-024, extending ADR-018).
+fsync'd, then published atomically — via `rename(2)` when replacing
+(`update`, `create(overwrite=true)`) or via non-replacing `hard_link` +
+temp removal when `create(overwrite=false)` (P104). The
+fsync-before-publish guarantee applies to `create` as well (ADR-024,
+extending ADR-018).
 
 ## Guarantee: whole-file atomic swap
 
@@ -35,7 +38,7 @@ lost is carried over explicitly when the target already exists (ADR-033):
 | :--- | :--- |
 | Permission bits | Copied from the target, masked to `0o777`. `setuid`, `setgid` and sticky bits are **never** copied, so a replacement cannot widen privileges. |
 | Owner / group | Restored on the temp file with `chown` before it is written. If the process lacks the required privilege, the operation fails with `Error::Io` and the target is untouched: ownership never changes silently. For a file owned by the calling user this is a no-op. |
-| Symlink | `path` is resolved first, so the link survives and its target is replaced. Creation on a missing path (including a broken symlink) writes at `path` as before. A symlink loop or unresolvable link fails with `Error::Io`. |
+| Symlink | When replacing (`update` or `create(overwrite=true)`), `path` is resolved first, so the link survives and its target is replaced (a broken symlink is replaced at `path`; a loop fails with `Error::Io`). When `create(overwrite=false)`, any existing symlink (even broken) fails with `Error::FileExists` and is left untouched (P104). |
 | Hardlink | **Not preserved.** Only the named path is swapped; other hardlink names keep the previous inode and data. |
 | ACLs, xattrs, SELinux labels, file flags | **Not preserved.** The temp file gets the directory defaults for a newly created file. |
 | New file | `create` uses the process umask as before; there is no target metadata to copy. |
@@ -74,6 +77,11 @@ V1 uses **no file locking**. Concurrent `update` calls on the same file
 are the caller's responsibility: each call ends with an atomic rename, so
 the file is never corrupt, but the last rename wins (an update may be
 silently overwritten by a concurrent one).
+
+For `create(overwrite=false)`, publication uses an atomic non-replacing
+`hard_link`: concurrent creations never silently overwrite the first file
+(one succeeds, the others fail with `Error::FileExists`, P104). This
+assumes the target filesystem supports POSIX hard links (`link(2)`).
 
 ## Recovery procedure
 

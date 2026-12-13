@@ -328,6 +328,62 @@ fn concurrent_updates_leave_valid_file_last_rename_wins() {
     );
 }
 
+/// P104: N threads race to `create` the same path with `overwrite = false`.
+/// Exactly one thread must succeed, all others must fail with `FileExists`,
+/// the winner's file must never be replaced, and no temp file may remain.
+#[test]
+fn concurrent_creates_without_overwrite_never_replace_winner() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = temp_dir("p72_it", "concurrent_create");
+    let base = 1_700_000_000i64;
+    let n = 8usize;
+
+    for round in 0..5 {
+        let path = dir.path().join(format!("race_{round}.rrd"));
+        let barrier = Arc::new(Barrier::new(n));
+        let mut handles = Vec::with_capacity(n);
+
+        for i in 0..n {
+            let p = path.clone();
+            let b = Arc::clone(&barrier);
+            let start = base + i as i64 + 1;
+            handles.push(std::thread::spawn(move || {
+                let spec = minimal_spec_at(&p, start);
+                b.wait();
+                let res = rrrdb::create(&spec);
+                (start, res)
+            }));
+        }
+
+        let mut winners = Vec::new();
+        let mut exists_count = 0usize;
+        for h in handles {
+            let (start, res) = h.join().unwrap();
+            match res {
+                Ok(()) => winners.push(start),
+                Err(Error::FileExists(_)) => exists_count += 1,
+                Err(e) => panic!("round {round}: unexpected error: {e:?}"),
+            }
+        }
+
+        assert_eq!(winners.len(), 1, "round {round}: exactly one creator wins");
+        assert_eq!(
+            exists_count,
+            n - 1,
+            "round {round}: every other creator must get FileExists"
+        );
+        let st = RrdState::open(&path).unwrap();
+        assert_eq!(
+            st.last_up, winners[0],
+            "round {round}: winner file must not be overwritten"
+        );
+    }
+
+    let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(entries.len(), 5, "no temp file must remain");
+}
+
 // ============================================================================
 // Helpers
 // ============================================================================

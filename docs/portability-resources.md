@@ -73,5 +73,10 @@ calls on the same file:
   (because a concurrent update with a later timestamp already landed) is
   rejected with `Error::InvalidTimestamp`.
 
+Concurrent `create(overwrite=false)` calls on the same path publish
+through a non-replacing `hard_link` after fsync (P104): exactly one
+creator wins and the others fail with `Error::FileExists`, without ever
+overwriting the winner (requires a filesystem supporting `link(2)`).
+
 Callers that need serialized updates must coordinate externally (e.g.
 a mutex in the calling application).

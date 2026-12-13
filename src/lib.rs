@@ -173,13 +173,18 @@ pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
 
 /// Creates a new RRD file (version `0003`) from a specification (P32).
 ///
-/// The spec is validated first; the file image is then built entirely in
-/// memory and written **atomically** through a shared internal helper:
-/// a temporary file is created in the target directory,
-/// fully written, fsync'd, then renamed over the target (ADR-024 extends
-/// ADR-018 to `create`). A failure at any point never leaves a partial
-/// file at `spec.path` nor a leftover temporary file (the temp file is
-/// removed on error).
+/// The spec is validated first; when `spec.overwrite` is `false`, an
+/// already-existing target (including a symlink) is rejected with
+/// [`Error::FileExists`] before allocating or building the file image
+/// (P104). The image is then built in memory and written **atomically**
+/// through a shared internal helper: a temporary file is created in the
+/// target directory, fully written, and fsync'd before publication
+/// (ADR-024 extends ADR-018 to `create`). When `spec.overwrite` is `true`,
+/// `rename(2)` swaps the target atomically; when `spec.overwrite` is
+/// `false`, publication uses an atomic non-replacing `hard_link` so a
+/// concurrent creator can never be silently overwritten (P104). A failure
+/// at any point never leaves a partial file at `spec.path` nor a leftover
+/// temporary file (the temp file is removed on error or after linking).
 ///
 /// When overwriting an existing file, its permission bits (setuid/setgid/
 /// sticky masked off) and uid/gid are preserved, and a symlink is followed so
@@ -230,6 +235,12 @@ pub fn create_with_cur_row(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Er
 /// Shared implementation of [`create`] and [`create_with_cur_row`].
 fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
     spec.validate()?;
+    // P104: reject an already-existing target (including broken symlinks)
+    // before allocating/building the file image; the final publication step
+    // still enforces non-replacement atomically via `hard_link`.
+    if !spec.overwrite && std::fs::symlink_metadata(&spec.path).is_ok() {
+        return Err(Error::FileExists(spec.path.display().to_string()));
+    }
 
     // Invariant policy (ADR-026, audit action A6): a pre-epoch system clock
     // is not impossible (misconfigured host), so the fallback to 0 stays as
@@ -250,11 +261,7 @@ fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
         Timestamp::At(t) => t,
     };
     let image = build_image(spec, last_up, cur_rows)?;
-
-    if !spec.overwrite && spec.path.exists() {
-        return Err(Error::FileExists(spec.path.display().to_string()));
-    }
-    write_image_atomic(&spec.path, &image.rrd_file())
+    write_image_atomic(&spec.path, &image.rrd_file(), spec.overwrite)
 }
 
 /// Draws one pseudo-random starting row per RRA in `[0, rows)`, mimicking
@@ -426,25 +433,32 @@ fn write_image_to<W: Write>(sink: W, image: &RrdFile<'_>) -> Result<(), Error> {
 }
 
 /// Writes a file image atomically through the shared helper
-/// ([`mod@atomic`]): temp file in the same directory (same filesystem, so
-/// `rename` is atomic), fully written, fsync'd, then renamed over `path`.
+/// ([`mod@atomic`]): temp file in the same directory (same filesystem),
+/// fully written and fsync'd, then either renamed over `path`
+/// (`replace = true`) or linked without replacement (`replace = false`).
 /// On any error the temp file is removed — no partial file, no temp leak.
 ///
-/// P64 A1: `create` now shares the exact write path of `update`, including
-/// the pre-rename fsync (ADR-024).
-fn write_image_atomic(path: &Path, image: &RrdFile<'_>) -> Result<(), Error> {
-    write_image_atomic_with(path, image, atomic::open_tmp_file)
+/// P64 A1: `create` shares the exact write path of `update`, including
+/// the pre-rename fsync (ADR-024). P104: non-overwriting `create` publishes
+/// without replacement so a concurrent file cannot be overwritten.
+fn write_image_atomic(path: &Path, image: &RrdFile<'_>, replace: bool) -> Result<(), Error> {
+    write_image_atomic_with(path, image, replace, atomic::open_tmp_file)
 }
 
 /// Injectable variant of [`write_image_atomic`]: tests pass their own
 /// temp-file opener (e.g. a fault-injecting sink) to fail each write phase
 /// independently.
-fn write_image_atomic_with<W, F>(path: &Path, image: &RrdFile<'_>, open_tmp: F) -> Result<(), Error>
+fn write_image_atomic_with<W, F>(
+    path: &Path,
+    image: &RrdFile<'_>,
+    replace: bool,
+    open_tmp: F,
+) -> Result<(), Error>
 where
     W: atomic::SyncWrite,
     F: FnOnce(&Path) -> io::Result<W>,
 {
-    atomic::write_atomic_with(path, open_tmp, |file| write_image_to(file, image))
+    atomic::write_atomic_with(path, replace, open_tmp, |file| write_image_to(file, image))
 }
 
 #[cfg(test)]
@@ -692,9 +706,13 @@ mod tests {
         let dir = test_dir("a1_sync_fail");
         let path = dir.path().join("x.rrd");
         let image = build_image(&minimal_spec(&path), 1000, &[0]).unwrap();
-        let err =
-            write_image_atomic_with(&path, &image.rrd_file(), open_real_then_inject(false, true))
-                .unwrap_err();
+        let err = write_image_atomic_with(
+            &path,
+            &image.rrd_file(),
+            false,
+            open_real_then_inject(false, true),
+        )
+        .unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
         assert!(!path.exists(), "no target file must be created");
         assert_eq!(
@@ -707,7 +725,7 @@ mod tests {
     #[test]
     fn create_path_write_through_injected_sink_produces_valid_file() {
         // Success path of write_image_atomic_with (and the non-failing arms
-        // of the injected sink): the fsync and rename must happen.
+        // of the injected sink): the fsync and publication must happen.
         use crate::atomic::testkit::open_real_then_inject;
 
         let dir = test_dir("a1_inject_ok");
@@ -716,11 +734,61 @@ mod tests {
         write_image_atomic_with(
             &path,
             &image.rrd_file(),
+            false,
             open_real_then_inject(false, false),
         )
         .unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn create_no_overwrite_refuses_existing_long_name_before_temp_creation() {
+        // P104: an existing target near NAME_MAX (250 chars) would fail in
+        // temp_path_for/open_tmp with ENAMETOOLONG (Error::Io) if create_inner
+        // did not check existence early before building/writing the image.
+        let dir = test_dir("p104_early_check");
+        let path = dir.path().join("a".repeat(250));
+        std::fs::write(&path, b"existing").unwrap();
+        let err = create(&minimal_spec(&path)).unwrap_err();
+        assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn create_no_overwrite_refuses_broken_symlink_and_keeps_it() {
+        let dir = test_dir("p104_broken_symlink");
+        let link = dir.path().join("dangling.rrd");
+        std::os::unix::fs::symlink("missing_target.rrd", &link).unwrap();
+        let err = create(&minimal_spec(&link)).unwrap_err();
+        assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            std::path::Path::new("missing_target.rrd")
+        );
+    }
+
+    #[test]
+    fn create_no_overwrite_race_during_write_returns_file_exists() {
+        // P104: simulate a concurrent creator winning after the upfront check
+        // and image build: non-replacing publication returns FileExists, leaves
+        // the concurrent file untouched, and leaks no temporary file.
+        let dir = test_dir("p104_race");
+        let path = dir.path().join("race.rrd");
+        let image = build_image(&minimal_spec(&path), 1000, &[0]).unwrap();
+        let path_for_race = path.clone();
+        let err = write_image_atomic_with(&path, &image.rrd_file(), false, move |tmp| {
+            std::fs::write(&path_for_race, b"concurrent-winner")?;
+            atomic::open_tmp_file(tmp)
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"concurrent-winner");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
