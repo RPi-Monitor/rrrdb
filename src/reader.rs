@@ -140,6 +140,12 @@ impl RrdState {
         if head.pdp_step == 0 {
             return Err(corrupt("stat_head: pdp_step must be > 0"));
         }
+        if head.pdp_step > i64::MAX as u64 {
+            return Err(corrupt(format!(
+                "stat_head: pdp_step {} exceeds i64::MAX",
+                head.pdp_step
+            )));
+        }
         // Each section entry occupies at least ENCODED_LEN bytes, so counts
         // larger than the input can hold are rejected before any allocation.
         // The values were read as native ulongs, so they always fit in usize;
@@ -542,6 +548,19 @@ mod tests {
         let err = RrdState::from_bytes(&buf).unwrap_err();
         assert!(
             matches!(err, Error::CorruptFile(ref m) if m.contains("pdp_step")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_bytes_rejects_pdp_step_above_i64_max() {
+        let rows = vec![10u64];
+        let mut p = build_parts(1, 1, &rows);
+        p.head.pdp_step = i64::MAX as u64 + 1;
+        let buf = encode_file(&p, &rows);
+        let err = RrdState::from_bytes(&buf).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("i64::MAX")),
             "got {err:?}"
         );
     }

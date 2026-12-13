@@ -96,6 +96,12 @@ pub fn resolve_update_time(
         )));
     }
 
+    if !fits_time_t(last_up, TIME_T_SIZE) {
+        return Err(Error::InvalidTimestamp(format!(
+            "last_up timestamp {last_up} exceeds the native time_t range"
+        )));
+    }
+
     // at > last_up, but at - last_up may still overflow i64 when both are at
     // opposite extremes (e.g. at = i64::MAX, last_up = -1).
     let elapsed_i64 = at.checked_sub(last_up).ok_or_else(|| {
@@ -116,6 +122,9 @@ pub fn resolve_update_time(
             "base step (pdp_step) is zero".into(),
         ));
     }
+    let step_i = i64::try_from(pdp_step).map_err(|_| {
+        Error::InvalidTimestamp(format!("base step (pdp_step) {pdp_step} exceeds i64::MAX"))
+    })?;
 
     let steps_elapsed = elapsed / pdp_step;
     let step_offset = elapsed % pdp_step;
@@ -123,16 +132,26 @@ pub fn resolve_update_time(
     // Absolute step boundaries (rrdtool 1.11.0 calculate_elapsed_steps).
     // Rust's `%` on i64 is truncated like C's, so the formulas match the
     // oracle for negative timestamps too.
-    // Exact cast: CreateSpec::validate guarantees step <= i64::MAX as u64 (CA-13).
-    let step_i = pdp_step as i64;
-    let proc_pdp_st = last_up - last_up % step_i;
-    let occu_pdp_st = at - at % step_i;
+    let proc_pdp_st = last_up.checked_sub(last_up % step_i).ok_or_else(|| {
+        Error::InvalidTimestamp(format!("step boundary for last_up {last_up} overflows"))
+    })?;
+    let occu_pdp_st = at.checked_sub(at % step_i).ok_or_else(|| {
+        Error::InvalidTimestamp(format!("step boundary for timestamp {at} overflows"))
+    })?;
     let (pre_int, post_int) = if occu_pdp_st > proc_pdp_st {
-        ((occu_pdp_st - last_up) as f64, (at % step_i) as f64)
+        let pre = occu_pdp_st.checked_sub(last_up).ok_or_else(|| {
+            Error::InvalidTimestamp(format!("elapsed before boundary from {last_up} overflows"))
+        })?;
+        (pre as f64, (at % step_i) as f64)
     } else {
         (elapsed as f64, 0.0)
     };
-    let elapsed_pdp_st = ((occu_pdp_st - proc_pdp_st) / step_i) as u64;
+    let elapsed_diff = occu_pdp_st
+        .checked_sub(proc_pdp_st)
+        .ok_or_else(|| Error::InvalidTimestamp("elapsed step boundaries overflows".into()))?;
+    let elapsed_pdp_st = (elapsed_diff / step_i) as u64;
+    // C unsigned arithmetic wraps a negative absolute PDP index into u64.
+    // This keeps pre-epoch foreign files from panicking or failing to write.
     let proc_pdp_cnt = (proc_pdp_st / step_i) as u64;
 
     Ok(ResolvedTime {
@@ -290,6 +309,23 @@ mod tests {
     // --- Overflow of elapsed = at - last_up ---
     // Only reachable on 64-bit: on 32-bit both at and last_up fit in i32, so
     // their difference always fits in i64.
+
+    #[test]
+    fn negative_last_up_uses_wrapping_unsigned_step_index() {
+        let r = resolve_update_time(-10, 10, Timestamp::At(10)).unwrap();
+        assert_eq!(r.elapsed, 20);
+        assert_eq!(r.proc_pdp_cnt, u64::MAX);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn pdp_step_above_i64_max_is_rejected() {
+        let err = resolve_update_time(0, i64::MAX as u64 + 1, Timestamp::At(1)).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidTimestamp(ref m) if m.contains("i64::MAX")),
+            "got {err:?}"
+        );
+    }
 
     #[cfg(target_pointer_width = "64")]
     #[test]
