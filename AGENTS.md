@@ -64,7 +64,14 @@ Une étape se déroule en quatre points, toujours dans cet ordre.
 
 Si un mot-clé est utilisé hors de l’ordre ci-dessus, demander confirmation à l’utilisateur avant d’agir (ex. : `DEMARRE` sans `PREPARE` signale probablement une erreur de mot-clé).
 
-Un changement de conception ou une action d’audit jugée inappropriée exige une décision explicite de l’utilisateur; consigner toute décision d’architecture applicable dans `decisions.md`.
+Un changement de conception ou une action d’audit jugée inappropriée exige une décision explicite de l’utilisateur; toute décision d’architecture applicable est consignée dans `decisions.md` selon la procédure suivante.
+
+**ADR avant rédaction.** Toute décision consignée dans `prompt-context/decisions.md` suit deux validations distinctes :
+
+1. **Explication** : chaque décision est présentée séparément, en langage clair — problème posé, options comparées, choix retenu, pourquoi, conséquences et risques, alternative écartée. L’utilisateur doit pouvoir se faire un avis avant de décider.
+2. **Validation du texte** : le texte complet de l’entrée ADR (contexte, décision, conséquences) est présenté à l’utilisateur avant toute écriture dans `decisions.md`. Aucune entrée n’est créée ou modifiée dans ce fichier avant cette validation explicite du texte.
+
+Un accord sur le principe, ou les mots-clés `DEMARRE` / `COMMIT`, ne valent **pas** validation du texte ADR, sauf phrase explicite les visant. Tant que le texte n’est pas validé, la décision proposée n’existe que dans le rapport d’étape. Après validation du texte, l’écriture dans `decisions.md` intervient dans le périmètre de l’étape, avant le `COMMIT` qui l’inclut. En cas de doute sur la portée d’un accord, l’agent demande confirmation avant d’écrire.
 
 ## 7. Convention de commit
 

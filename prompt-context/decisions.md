@@ -1,6 +1,6 @@
 # Registre des décisions
 
-Une décision n'est consignée ici qu'après validation explicite de l'utilisateur. Une entrée par décision, la plus récente en bas.
+Une décision n'est consignée ici qu'après validation explicite **du texte** de l'entrée par l'utilisateur (voir `AGENTS.md` §6, « ADR avant rédaction »). La validation du principe ou d'une option ne suffit pas : le texte complet est présenté avant toute écriture dans ce fichier. Une entrée par décision, la plus récente en bas.
 
 Gabarit :
 
