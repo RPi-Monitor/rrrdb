@@ -27,3 +27,11 @@ The toolchain is pinned in `rust-toolchain.toml`.
 - `reports/coverage/html/index.html` — code coverage (cargo-llvm-cov);
 - `reports/coverage/lcov.info` — lcov coverage for external tools;
 - `reports/mutation/index.html` — mutation campaign (cargo-mutants).
+
+## License
+
+Licensed under the [MIT License](LICENSE).
+
+The vendored `javascriptrrd` test fixtures under
+`tests/fixtures/javascriptrrd/` retain their original MIT license headers
+and copyright notices (see `tests/fixtures/javascriptrrd/MANIFEST.md`).
