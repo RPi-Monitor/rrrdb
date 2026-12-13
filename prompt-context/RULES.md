@@ -27,9 +27,11 @@ Avant de valider une tâche, l'IA doit s'assurer que les contrôles suivants pas
 4. Couverture à 100 % selon `STRATEGIE_TESTS.md` §2
 5. Aucun mutant survivant non trié selon `STRATEGIE_TESTS.md` §3
 
-Les commandes exactes des contrôles 4 et 5, vérifiées en P10 (toolchain 1.97.1), passent par un script unique qui génère aussi les pages HTML de visualisation :
-4. `./scripts/generate-reports.sh` — couverture **combinée multi-largeurs** (ADR-013) : run hôte `cargo +nightly llvm-cov --branch --all-targets --html --output-dir reports/coverage/html` (page `reports/coverage/html/index.html`) puis `report --branch --lcov` → `reports/coverage/lcov.x86_64.info` ; run proxy 32 bits `cargo +nightly llvm-cov --branch --all-targets --target i686-unknown-linux-gnu --lcov` → `reports/coverage/lcov.i686.info` ; merge (max par ligne/branche, `scripts/merge-lcov.awk`) → `reports/coverage/lcov.info`, **métrique de référence** à 100 % lignes/régions/branches sans exclusion (cargo-llvm-cov 0.9.1 ; branches mesurées sur nightly — voir `STRATEGIE_TESTS.md` §2)
-5. `./scripts/generate-reports.sh` — mutation : `cargo mutants --output reports/mutation` puis `python3 scripts/render_reports_html.py` (page `reports/mutation/index.html`, cargo-mutants 27.1.0) ; page d'entrée de tous les rapports : `reports/index.html`
+Les commandes exactes des contrôles 4 et 5, vérifiées en P10 (toolchain 1.97.1) puis ajustées par ADR-034 pour la vélocité des vagues :
+4. **Couverture combinée multi-largeurs** (ADR-013) à chaque étape touchant `src/` ou les tests : run hôte `cargo +nightly llvm-cov --branch --all-targets --html --output-dir reports/coverage` puis `--lcov` → `reports/coverage/lcov.x86_64.info` ; run proxy 32 bits `cargo +nightly llvm-cov --branch --all-targets --target i686-unknown-linux-gnu --lcov` → `reports/coverage/lcov.i686.info` ; merge (`scripts/merge-lcov.awk`) → `reports/coverage/lcov.info`, **métrique de référence** à 100 % lignes/régions/branches sans exclusion (cargo-llvm-cov 0.9.1 ; branches mesurées sur nightly — voir `STRATEGIE_TESTS.md` §2).
+5. **Mutation (ADR-034) :**
+   - **Par étape** (quand des fichiers `src/*.rs` sont modifiés) : exécution ciblée `cargo mutants -f <fichiers modifiés> --output /tmp/opencode/mutants-<étape>` (zéro nouveau survivant accepté ; les équivalents déplacés sont notés pour la clôture).
+   - **En clôture de vague (`P122`) et avant release :** `./scripts/generate-reports.sh` complet (couverture combinée + `cargo mutants --output reports/mutation` sur tout le crate + porte de triage dans `decisions.md` + `python3 scripts/render_reports_html.py`, page d'entrée `reports/index.html`).
 
 ## 5. Workflow de commit
 Le déroulement des étapes et les règles de commit sont définis dans `AGENTS.md` §§6–7.

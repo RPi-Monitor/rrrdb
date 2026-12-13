@@ -12,7 +12,7 @@ Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son pl
 
 ## 1. Revue des points de l’audit Ponytail
 
-Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’audit Ponytail. Chaque plan contient le résumé utile du constat et les vérifications à faire; les observations secondaires sont rattachées aux plans concernés.
+Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’audit Ponytail ; P122 clôture la phase par la campagne complète de mutation (ADR-034). Chaque plan contient le résumé utile du constat et les vérifications à faire; les observations secondaires sont rattachées aux plans concernés.
 
 | Étape | Point | Plan |
 |---|---:|---|
@@ -33,6 +33,7 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 | P119 | 20 | [Plage native de `heartbeat` sur 32 bits](roadmap/01-ponytail-audit/P119-plan-heartbeat-native-range.md) |
 | P120 | 21 | [Fsync du répertoire parent](roadmap/01-ponytail-audit/P120-plan-parent-directory-fsync.md) |
 | P121 | 22 | [Branches de tests 32 bits et CI](roadmap/01-ponytail-audit/P121-plan-32-bit-tests-in-ci.md) |
+| P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
 
 ## 2. Formats DS manquants
 

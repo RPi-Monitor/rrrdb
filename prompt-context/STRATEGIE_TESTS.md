@@ -111,7 +111,7 @@ Au minimum, chaque pull request doit lancer :
 1. les contrôles de `RULES.md` §4 ;
 2. tests d'intégration et tests différentiels disponibles ;
 3. rapport de couverture avec seuil strict et vérification de lignes/régions/branches ;
-4. mutations dans le périmètre du changement, puis campagne complète avant release ;
+4. mutations dans le périmètre du changement par étape (`cargo mutants -f <fichiers src/*.rs modifiés>`, ADR-034), puis campagne complète en clôture de phase (`P122`, `./scripts/generate-reports.sh`) et avant release ;
 5. vérification que les fichiers de rapports et la liste des exclusions sont produits.
 
 Les noms exacts des commandes et le support des branches doivent être validés avec la toolchain effectivement choisie en P10. Ne pas copier une commande non vérifiée dans un badge de CI en la considérant comme preuve.
