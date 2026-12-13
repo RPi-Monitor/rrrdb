@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P105 — Désaccord sur les licences** : [plan P105](roadmap/01-ponytail-audit/P105-plan-licensing.md)
+- **P106 — Writer public `write_skeleton`** : [plan P106](roadmap/01-ponytail-audit/P106-plan-remove-skeleton-writer.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P104 (2026-12-13).
+- **Dernière étape validée :** P105 (2026-12-13).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P105 | 6 | [Désaccord sur les licences](roadmap/01-ponytail-audit/P105-plan-licensing.md) |
 | P106 | 7 | [Writer public `write_skeleton`](roadmap/01-ponytail-audit/P106-plan-remove-skeleton-writer.md) |
 | P107 | 8 | [Mémoire et E/S proportionnelles au fichier](roadmap/01-ponytail-audit/P107-plan-bound-update-memory-io.md) |
 | P108 | 9 | [Mises à jour concurrentes et contrat mono-writer](roadmap/01-ponytail-audit/P108-plan-serialize-updates.md) |
