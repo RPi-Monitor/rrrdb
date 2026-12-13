@@ -43,7 +43,7 @@ Les guides de référence destinés aux utilisateurs restent dans `docs/`. Les r
 
 ## 4. Règles de code et de tests
 
-- Les règles de code, commandes de validation et workflow de commit sont définis dans `prompt-context/RULES.md`.
+- Les règles de code et les commandes de validation sont définies dans `prompt-context/RULES.md`.
 - Les objectifs de couverture et de mutation sont définis dans `prompt-context/STRATEGIE_TESTS.md`.
 - Respecter les couches, interfaces, conventions et pratiques de test déjà présentes dans le dépôt.
 
@@ -61,7 +61,7 @@ Pour chaque étape :
 2. Après `DEMARRE Pxxx`, réaliser uniquement cette étape. Avant chaque commit, présenter les changements et demander explicitement `COMMIT`.
 3. Après `COMMIT`, effectuer les vérifications pertinentes, présenter les résultats et le diff selon `STRATEGIE_TESTS.md` §8, puis demander `VALIDÉ Pxxx`.
 4. Si les critères échouent, l’étape reste ouverte. Ne pas passer à l’étape suivante.
-5. Après `VALIDÉ Pxxx` uniquement, retirer l’entrée correspondante de `roadmap.md` et désigner la prochaine étape active. Cette mise à jour fait l’objet d’un commit de clôture dédié, limité à `prompt-context/roadmap.md`, avec le message `docs: close Pxxx in roadmap (Pxxx)`. La réponse `VALIDÉ Pxxx` autorise ce commit précis.
+5. Après `VALIDÉ Pxxx` uniquement, effectuer immédiatement la mise à jour correspondante dans `prompt-context/roadmap.md` puis créer son commit de clôture dédié. La mise à jour se limite à retirer l’entrée validée et à désigner la prochaine étape active. Elle ne modifie aucun fichier de code, de test, de documentation utilisateur ni aucun autre document de pilotage. Le commit porte exclusivement `prompt-context/roadmap.md` et le message `docs: close Pxxx in roadmap (Pxxx)`. La réponse `VALIDÉ Pxxx` vaut accord explicite pour cette modification et pour ce commit précis; elle n’autorise aucun autre commit ni aucune modification hors périmètre.
 
 Un changement de conception ou une action d’audit jugée inappropriée exige une décision explicite de l’utilisateur; consigner toute décision d’architecture applicable dans `decisions.md`.
 

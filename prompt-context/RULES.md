@@ -7,7 +7,6 @@ Ce document définit les règles in-négociables que l'IA doit suivre lors de l'
 - **Gestion des erreurs propre** : Utiliser une enum `Error` dédiée (`thiserror` autorisé). Pas d'`anyhow` : c'est une bibliothèque, l'appelant (Rust ou FFI) doit pouvoir distinguer chaque erreur.
 - **Gestion stricte de la mémoire** : Éviter les `.clone()` superflus. Préférer les emprunts (`&` et `&mut`) et respecter les règles du borrow checker de Rust. Si un `.clone()` est indispensable, justifier brièvement son utilité dans un commentaire.
 - **Documentation du code public** : Tout type, structure, énumération, trait ou fonction publique (`pub`) doit être documenté avec des commentaires de documentation Rust (`///`), incluant si pertinent une section `Examples`.
-- **Langue du code et des documents utilisateur** : commentaires de code (`//`, `///`, `//!`), messages d'erreur et documents destinés aux utilisateurs finaux (`README.md`, `docs/`) rédigés en **anglais**. Seuls les documents de pilotage IA (`AGENTS.md`, `prompt-context/`) restent en français (voir `AGENTS.md` §3.5).
 
 ## 2. Qualité et Sécurité
 - **Pas de code mort (`dead_code`)** : Du code mort ne peut pas être couvert (objectif 100 %). Pas de `#[allow(dead_code)]` sans validation explicite de l'utilisateur.
@@ -33,10 +32,7 @@ Les commandes exactes des contrôles 4 et 5, vérifiées en P10 (toolchain 1.97.
 5. `./scripts/generate-reports.sh` — mutation : `cargo mutants --output reports/mutation` puis `python3 scripts/render_reports_html.py` (page `reports/mutation/index.html`, cargo-mutants 27.1.0) ; page d'entrée de tous les rapports : `reports/index.html`
 
 ## 5. Workflow de commit
-- Aucun commit sans accord explicite préalable de l'utilisateur.
-- Avant chaque demande de commit, l'IA explique ce qui a été fait (fichiers, nature du changement).
-- Commits petits et atomiques : une unité logique par commit, jamais de commit fourre-tout.
-- **Commit de clôture** : la réponse `VALIDÉ Pxx` vaut accord explicite pour un unique commit atomique limité à `prompt-context/roadmap.md` : retirer l'étape validée et désigner la prochaine étape active. Message normalisé : `docs: close Pxx in roadmap (Pxx)`. Tout autre commit reste soumis à l'accord préalable individuel.
+Le déroulement des étapes et les règles de commit sont définis dans `AGENTS.md` §§6–7.
 
 ## 6. Style de communication de l'IA
 - Ne pas récrire l'intégralité d'un fichier s'il est grand : fournir uniquement les blocs modifiés ou les fonctions concernées avec un contexte clair, sauf demande explicite de réécriture complète.
