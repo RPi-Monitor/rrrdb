@@ -8,7 +8,7 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 - **État :** à préparer.
 - **Dernière étape validée :** P103 (2026-12-13).
 
-Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
+Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
 ## 1. Revue des points de l’audit Ponytail
 
