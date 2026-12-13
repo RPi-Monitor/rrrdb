@@ -5,10 +5,10 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 ## Étape en cours
 
 - **P103 — Métadonnées perdues lors du renommage atomique** : [plan P103](roadmap/01-ponytail-audit/P103-plan-preserve-file-metadata.md)
-- **État :** à préparer. P102 — sémantique DERIVE alignée sur `rrd_diff` — est terminée et validée.
-- **Dernière étape de développement validée :** P102 (2026-12-13).
+- **État :** à préparer.
+- **Dernière étape validée :** P102 (2026-12-13).
 
-Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`). Après validation, son entrée est retirée de cette roadmap; son plan détaillé est conservé comme historique. La prochaine entrée devient alors l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine, sans appliquer automatiquement toutes les propositions d’un audit.
+Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ Pxxx`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
 ## 1. Revue des points de l’audit Ponytail
 
