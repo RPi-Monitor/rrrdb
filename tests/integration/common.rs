@@ -46,15 +46,6 @@ pub fn temp_dir(prefix: &str, tag: &str) -> TempDir {
     TempDir::new(&format!("{prefix}_{tag}"))
 }
 
-/// Path of a scratch file directly under `CARGO_TARGET_TMPDIR`.
-///
-/// The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
-/// arm64, armhf); see p02_format_skeleton.rs for the rationale.
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-pub fn temp_rrd_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
-}
-
 /// Base timestamp for all differential scenarios: a multiple of 10 (aligned
 /// on step 10).
 pub const BASE: i64 = 1_699_999_980;

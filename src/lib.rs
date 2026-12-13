@@ -3,7 +3,6 @@
 //! V1 scope (ADR-001..007): writes the standard RRD format version `0003`,
 //! DS types `GAUGE` and `DERIVE`, little-endian architectures (x86_64, arm64, armhf).
 //!
-//! P02/P30: minimal RRD file skeleton — header + 1 DS + 1 RRA, no update logic.
 //! The binary format itself is modeled by the private [`format`] module.
 
 // ADR-006: Linux little-endian targets only. The RRD layout written here is
@@ -39,7 +38,6 @@ pub use reader::{CdpPrepState, DsDefInfo, PdpPrepState, RraDefInfo, RrdState, SC
 pub use time_seq::ResolvedTime;
 pub use update::update;
 
-use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,127 +47,6 @@ use format::{
     AlignedWriter, CdpPrep, DsDef, FixedStr, LiveHead, PdpPrep, RraDef, RraPtr, RrdFile, StatHead,
     NAN_UNKNOWN,
 };
-
-/// Parameters of the P02 skeleton: 1 `GAUGE` DS, 1 `AVERAGE` RRA.
-///
-/// Legacy P02 prototype API: kept `pub` for the integration and internal
-/// tests, but hidden from the public documentation — it is stringly typed
-/// and not part of the typed public contract (ADR-008). Use [`CreateSpec`]
-/// with [`create`] instead.
-#[doc(hidden)]
-pub struct SkeletonSpec {
-    /// Base step in seconds (`pdp_step`).
-    pub step: u64,
-    /// Start timestamp (`last_up`).
-    pub start: i64,
-    /// Data source name.
-    pub ds_name: &'static str,
-    /// Data source type (`GAUGE` or `DERIVE` in V1).
-    pub ds_type: &'static str,
-    /// DS heartbeat in seconds (stored as a native `unsigned long`).
-    pub heartbeat: u64,
-    /// RRA consolidation function (`AVERAGE` in V1).
-    pub rra_cf: &'static str,
-    /// RRA `xff` factor.
-    pub xff: f64,
-    /// Number of PDPs per consolidated point.
-    pub pdp_cnt: u64,
-    /// Number of RRA rows.
-    pub row_cnt: u64,
-}
-
-#[doc(hidden)]
-impl Default for SkeletonSpec {
-    fn default() -> Self {
-        Self {
-            step: 10,
-            start: 0,
-            ds_name: "value",
-            ds_type: "GAUGE",
-            heartbeat: 600,
-            rra_cf: "AVERAGE",
-            xff: 0.5,
-            pdp_cnt: 1,
-            row_cnt: 10,
-        }
-    }
-}
-
-fn invalid_input(e: format::FormatError) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
-}
-
-/// Writes a minimal RRD file skeleton, version `0003`: header, 1 DS, 1 RRA,
-/// `prep` structures and pointer, then data initialized to NaN (unknown).
-///
-/// No update computation is performed (P02).
-///
-/// ADR-005: never truncates an existing file — fails with
-/// [`io::ErrorKind::AlreadyExists`] instead; replacement is an explicit
-/// decision of the caller (the `overwrite` option of [`crate::CreateSpec`]).
-///
-/// Legacy P02 prototype API: hidden from the public documentation (stringly
-/// typed, not part of the ADR-008 contract); kept `pub` for tests. Use
-/// [`create`] with a [`CreateSpec`] instead.
-#[doc(hidden)]
-pub fn write_skeleton(path: &Path, spec: &SkeletonSpec) -> io::Result<()> {
-    // Build and validate all structures before touching the filesystem, so
-    // an invalid spec never leaves a partial file behind.
-    let head = StatHead {
-        ds_cnt: 1,
-        rra_cnt: 1,
-        pdp_step: spec.step,
-    };
-    // `U` bounds are stored as the oracle's NaN bit pattern so the file is
-    // byte-identical to `rrdtool create ... DS:...:U:U`.
-    let ds = DsDef::new(
-        spec.ds_name,
-        spec.ds_type,
-        spec.heartbeat,
-        NAN_UNKNOWN,
-        NAN_UNKNOWN,
-    )
-    .map_err(invalid_input)?;
-    let rra = RraDef {
-        cf: FixedStr::new(spec.rra_cf).map_err(invalid_input)?,
-        row_cnt: spec.row_cnt,
-        pdp_cnt: spec.pdp_cnt,
-        xff: spec.xff,
-    };
-    let live = LiveHead {
-        last_up: spec.start,
-        last_up_usec: 0,
-    };
-    let pdp = PdpPrep::unknown();
-    let cdp = CdpPrep::unknown();
-    let ptr = RraPtr { cur_row: 0 };
-    let rows = [spec.row_cnt];
-    let image = RrdFile {
-        head,
-        ds_defs: &[ds],
-        rra_defs: &[rra],
-        live,
-        pdp_preps: &[pdp],
-        cdp_preps: &[cdp],
-        rra_ptrs: &[ptr],
-        rows: &rows,
-    };
-
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let mut w = AlignedWriter::new(BufWriter::new(file));
-    image.write_to(&mut w)?;
-    w.into_inner().flush()
-}
-
-/// Expected total size of the skeleton file for the compilation target,
-/// including C alignment padding. Returns `None` if the size overflows.
-///
-/// Legacy P02 prototype API: hidden from the public documentation; kept `pub`
-/// for tests.
-#[doc(hidden)]
-pub fn skeleton_len(row_cnt: u64) -> Option<usize> {
-    format::compute_layout(1, 1, &[row_cnt]).map(|l| l.total_len)
-}
 
 /// Creates a new RRD file (version `0003`) from a specification (P32).
 ///
@@ -494,12 +371,10 @@ mod tests {
     }
 
     #[test]
-    fn skeleton_file_has_valid_magic_and_version() {
-        let dir = test_tmp_base();
-        let path = dir.join("rrrdb_p02_test_magic.rrd");
-        let _ = std::fs::remove_file(&path);
-        let spec = SkeletonSpec::default();
-        write_skeleton(&path, &spec).unwrap();
+    fn created_file_has_valid_magic_version_and_float_cookie() {
+        let dir = test_dir("magic_cookie");
+        let path = dir.path().join("magic.rrd");
+        create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
 
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
@@ -508,61 +383,20 @@ mod tests {
         let cookie_off = format::align_up(9usize, format::DOUBLE_ALIGN);
         let cookie = f64::from_le_bytes(bytes[cookie_off..cookie_off + 8].try_into().unwrap());
         assert_eq!(cookie, format::FLOAT_COOKIE);
-
-        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
-    fn skeleton_file_size_matches_skeleton_len_for_several_row_counts() {
-        // Guards the layout logic of write_skeleton vs compute_layout:
-        // any divergence shows up here.
+    fn created_file_size_matches_layout_for_several_row_counts() {
+        let dir = test_dir("row_counts");
         for row_cnt in [1u64, 10, 11, 1000] {
-            let path = test_tmp_base().join(format!("rrrdb_p02_test_size_{row_cnt}.rrd"));
-            let _ = std::fs::remove_file(&path);
-            let spec = SkeletonSpec {
-                row_cnt,
-                ..Default::default()
-            };
-            write_skeleton(&path, &spec).unwrap();
+            let path = dir.path().join(format!("size_{row_cnt}.rrd"));
+            let mut spec = minimal_spec(&path);
+            spec.archives[0].rows = row_cnt;
+            create_with_cur_row(&spec, &[0]).unwrap();
             let meta = std::fs::metadata(&path).unwrap();
-            assert_eq!(
-                meta.len() as usize,
-                skeleton_len(row_cnt).unwrap(),
-                "row_cnt={row_cnt}"
-            );
-            std::fs::remove_file(&path).unwrap();
+            let expected = format::compute_layout(1, 1, &[row_cnt]).unwrap().total_len;
+            assert_eq!(meta.len() as usize, expected, "row_cnt={row_cnt}");
         }
-    }
-
-    #[test]
-    fn skeleton_len_is_none_on_overflow() {
-        assert!(skeleton_len(u64::MAX).is_none());
-    }
-
-    #[test]
-    fn write_skeleton_refuses_to_overwrite_an_existing_file() {
-        // ADR-005: an existing file must fail with AlreadyExists and its
-        // content must be left untouched.
-        let path = test_tmp_base().join("rrrdb_p02_test_no_overwrite.rrd");
-        std::fs::write(&path, b"sentinel").unwrap();
-        let err = write_skeleton(&path, &SkeletonSpec::default()).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&path).unwrap(), b"sentinel");
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn write_skeleton_rejects_too_long_ds_name() {
-        let path = test_tmp_base().join("rrrdb_p02_test_long_name.rrd");
-        let _ = std::fs::remove_file(&path);
-        let spec = SkeletonSpec {
-            ds_name: "this_name_is_way_too_long",
-            ..Default::default()
-        };
-        let err = write_skeleton(&path, &spec).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        // No partial file must be left behind.
-        assert!(!path.exists());
     }
 
     fn minimal_spec(path: &Path) -> CreateSpec {

@@ -4,20 +4,21 @@
 // The rrdtool oracle only runs on the supported targets (ADR-007: x86_64,
 // arm64, armhf); see p02_format_skeleton.rs for the rationale.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-use crate::common::{rrdtool_output, temp_rrd_path};
+use crate::common::{create_det, minimal_spec, rrdtool_output, temp_dir};
 
-/// The metadata written by `write_skeleton` must match what the rrdtool
-/// oracle reads back (`info` and `dump`).
+/// The metadata written by `create` must match what the rrdtool oracle reads
+/// back (`info` and `dump`), including `header_size`.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
-fn skeleton_metadata_matches_rrdtool_info_and_dump() {
-    let path = temp_rrd_path("rrrdb_p31_info.rrd");
-    let _ = std::fs::remove_file(&path);
-    let spec = rrrdb::SkeletonSpec::default();
-    rrrdb::write_skeleton(&path, &spec).unwrap();
+fn minimal_metadata_matches_rrdtool_info_and_dump() {
+    let dir = temp_dir("p31", "info");
+    let path = dir.path().join("info.rrd");
+    let spec = minimal_spec(&path);
+    create_det(&spec).unwrap();
 
-    let total = rrrdb::skeleton_len(spec.row_cnt).unwrap();
-    let header_size = total - spec.row_cnt as usize * 8; // data section = rows * 8
+    let state = rrrdb::RrdState::open(&path).unwrap();
+    let header_size = state.layout.data_off;
+    let row_cnt = spec.archives[0].rows as usize;
 
     let out = rrdtool_output(&["info"], &path);
     assert!(
@@ -45,7 +46,7 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
         "rra[0].cur_row = 0",
         "rra[0].cdp_prep[0].value = NaN",
         "step = 10",
-        "last_update = 0",
+        "last_update = 10",
         &format!("header_size = {header_size}"),
     ] {
         assert!(
@@ -64,7 +65,7 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
     for expected in [
         "<version>0003</version>",
         "<step>10</step>",
-        "<lastupdate>0</lastupdate>",
+        "<lastupdate>10</lastupdate>",
         "<name> value </name>",
         "<type> GAUGE </type>",
         "<minimal_heartbeat>600</minimal_heartbeat>",
@@ -82,9 +83,7 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
     }
     // The data ring buffer holds exactly `rows` NaN (unknown) values.
     let nan_rows = dump.matches("<row><v>NaN</v></row>").count();
-    assert_eq!(nan_rows, spec.row_cnt as usize, "expected only NaN rows");
-
-    std::fs::remove_file(&path).unwrap();
+    assert_eq!(nan_rows, row_cnt, "expected only NaN rows");
 }
 
 /// A file truncated inside the data section must be rejected by the oracle:
@@ -92,11 +91,10 @@ fn skeleton_metadata_matches_rrdtool_info_and_dump() {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 #[test]
 fn truncated_file_is_rejected_by_rrdtool() {
-    let path = temp_rrd_path("rrrdb_p31_truncated.rrd");
-    let _ = std::fs::remove_file(&path);
-    let spec = rrrdb::SkeletonSpec::default();
-    rrrdb::write_skeleton(&path, &spec).unwrap();
-    let full_len = rrrdb::skeleton_len(spec.row_cnt).unwrap();
+    let dir = temp_dir("p31", "truncated");
+    let path = dir.path().join("truncated.rrd");
+    create_det(&minimal_spec(&path)).unwrap();
+    let full_len = rrrdb::RrdState::open(&path).unwrap().layout.total_len;
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(bytes.len(), full_len);
 
@@ -107,6 +105,4 @@ fn truncated_file_is_rejected_by_rrdtool() {
         !out.status.success(),
         "rrdtool info must reject a truncated file"
     );
-
-    std::fs::remove_file(&path).unwrap();
 }

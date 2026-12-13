@@ -770,6 +770,7 @@ impl PdpPrep {
     /// Initial state written by `create` with `unknown_sec = 0` (verified
     /// against the rrdtool oracle): `last_ds = "U"`, `scratch[0]`
     /// (unknown_sec, a `u_cnt`) = 0, `scratch[1]` (value) = NaN, rest zero.
+    #[cfg(test)]
     pub(crate) fn unknown() -> Self {
         Self::with_unknown_sec(0)
     }
@@ -837,6 +838,7 @@ impl CdpPrep {
 
     /// Initial state written by `create` with `unkn_pdp_cnt = 0` (verified
     /// against the rrdtool oracle): `scratch[0]` (value) = NaN, rest zero.
+    #[cfg(test)]
     pub(crate) fn unknown() -> Self {
         Self::with_unkn_pdp_cnt(0)
     }

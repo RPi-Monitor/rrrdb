@@ -869,13 +869,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("x.rrd");
-        crate::write_skeleton(&path, &crate::SkeletonSpec::default()).unwrap();
+        let spec = crate::CreateSpec {
+            path: path.clone(),
+            start: crate::Timestamp::At(10),
+            step: 10,
+            data_sources: vec![crate::DataSourceSpec {
+                name: "value".into(),
+                ds_type: DsType::Gauge,
+                heartbeat: 600,
+                min: None,
+                max: None,
+            }],
+            archives: vec![crate::ArchiveSpec {
+                cf: ConsolidationFunction::Average,
+                xff: 0.5,
+                pdp_per_cdp: 1,
+                rows: 10,
+            }],
+            overwrite: false,
+        };
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
 
         let st = RrdState::open(&path).unwrap();
         assert_eq!(st.ds_cnt, 1);
         assert_eq!(st.rra_cnt, 1);
         assert_eq!(st.pdp_step, 10);
-        assert_eq!(st.last_up, 0);
+        assert_eq!(st.last_up, 10);
         assert_eq!(st.ds_defs[0].name, "value");
         assert_eq!(st.ds_defs[0].ds_type, DsType::Gauge);
         assert_eq!(st.rra_defs[0].row_cnt, 10);
