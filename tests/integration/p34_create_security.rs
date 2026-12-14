@@ -142,7 +142,8 @@ fn create_with_overwrite_replaces_existing_file_without_temp_leak() {
     rrrdb::create(&spec).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[0..4], b"RRD\0");
-    assert_no_temp_leak(dir.path(), 1);
+    // Target + persisting sidecar `.lock` (ADR-038), no temp leak.
+    assert_no_temp_leak(dir.path(), 2);
 }
 
 #[test]
@@ -157,8 +158,8 @@ fn create_failure_during_rename_leaves_no_temp_file() {
     spec.overwrite = true;
     let err = rrrdb::create(&spec).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "got {err:?}");
-    // Only the directory and its content remain: no temp file leak.
-    assert_no_temp_leak(dir.path(), 1);
+    // Only the directory, its content and its sidecar `.lock` remain.
+    assert_no_temp_leak(dir.path(), 2);
     assert!(target.join("keep").exists());
 }
 

@@ -173,7 +173,11 @@ fn error_no_temp_file_leak_after_rejected_update() {
     // Successful update
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap();
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-    assert_eq!(entries.len(), 1, "only x.rrd must remain, no temp files");
+    assert_eq!(
+        entries.len(),
+        2,
+        "only x.rrd and its .lock sidecar must remain, no temp files"
+    );
 }
 
 // ============================================================================

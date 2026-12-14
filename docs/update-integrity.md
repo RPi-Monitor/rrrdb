@@ -73,10 +73,31 @@ before the failed call, and the update can simply be retried.
 
 ## Concurrency
 
-V1 uses **no file locking**. Concurrent `update` calls on the same file
-are the caller's responsibility: each call ends with an atomic rename, so
-the file is never corrupt, but the last rename wins (an update may be
-silently overwritten by a concurrent one).
+Crate writers are serialized per file by a sidecar try-lock (P108,
+ADR-038): `update` and `create(overwrite=true)` hold an exclusive
+non-blocking `flock(2)` on `<path>.lock` (next to the target, derived from
+the resolved target path) from before reading the file until the atomic
+rename completes. A concurrent writer through this crate therefore fails
+with `Error::Io` of kind `WouldBlock` ("could not lock RRD", the oracle's
+message) after a bounded grace window that rides out lock artifacts
+inherited across `fork` by subprocesses of the calling process — retry
+the rejected call; no crate update is
+silently overwritten by another. The lock is released by closing the
+sidecar descriptor (the kernel also releases it if the holder process
+dies) and the empty sidecar file is intentionally left in place (removing
+it would reopen an unlink race between two lockers). Readers take no
+lock: the atomic rename guarantees they always see a complete image.
+
+The target directory must be on a local filesystem supporting
+`flock(2)` (e.g. ext4); on a filesystem without it (e.g. FAT), the lock
+attempt fails with `Error::Io`. Serialization is per resolved path:
+hardlink aliases of one inode take different sidecars and are not
+serialized against each other (ADR-033).
+
+Limit: an `rrdtool` process ignores the sidecar — it locks the target
+inode itself with `fcntl` by default — so a crate writer and an oracle
+writer running concurrently on the same file are **not** mutually
+excluded; coordinate externally when mixing both.
 
 For `create(overwrite=false)`, publication uses an atomic non-replacing
 `hard_link`: concurrent creations never silently overwrite the first file

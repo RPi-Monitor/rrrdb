@@ -247,8 +247,20 @@ fn no_temp_leak_after_mixed_success_and_failure() {
     update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(4.0)]).unwrap();
 
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-    assert_eq!(entries.len(), 1, "only x.rrd must remain");
-    assert_eq!(entries[0].as_ref().unwrap().file_name(), "x.rrd");
+    // Only x.rrd and its persisting `.lock` sidecar: no temp leak.
+    assert_eq!(entries.len(), 2, "only x.rrd and x.rrd.lock must remain");
+    let mut names: Vec<_> = entries
+        .iter()
+        .map(|e| e.as_ref().unwrap().file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            std::ffi::OsString::from("x.rrd"),
+            std::ffi::OsString::from("x.rrd.lock")
+        ]
+    );
 }
 
 // ============================================================================

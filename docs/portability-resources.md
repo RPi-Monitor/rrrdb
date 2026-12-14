@@ -71,23 +71,42 @@ i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
 
 ## Concurrent access
 
-V1 uses **no file locking** (ADR-018 §Concurrency). Concurrent `update`
-calls on the same file:
+Crate writers are serialized per file by a sidecar try-lock (ADR-038):
+`update` and `create(overwrite=true)` hold an exclusive non-blocking
+`flock(2)` on the `<resolved target>.lock` sidecar file from before
+reading until the atomic `rename` completes. The target directory must
+be on a local filesystem supporting `flock(2)` (e.g. ext4); on a
+filesystem without it (e.g. FAT), the lock attempt fails with
+`Error::Io`. Concurrent calls on the
+same file:
 
-- each call reads, plans, and patches the full image in memory, then
-  performs a single atomic `rename` of a temp file in the same directory;
+- the lock holder reads, plans, and patches the full image in memory,
+  then performs a single atomic `rename` of a temp file in the same
+  directory;
 - the file at the target path is **always a complete, valid RRD** — never
   a partial mix;
-- the **last rename wins**: an update may be silently overwritten by a
-  concurrent one;
+- a contender fails with `Error::Io` of kind `WouldBlock`
+  ("could not lock RRD") after a bounded grace window (which rides out
+  `fork`-inherited lock artifacts from subprocesses of a multithreaded
+  caller) and can simply retry — an update is never silently
+  overwritten by another crate writer; a child forked by the caller
+  that never `exec`s (e.g. a prefork worker) keeps the inherited lock
+  until it exits, and updates fail until then;
 - a call whose timestamp is no longer strictly after the current `last_up`
-  (because a concurrent update with a later timestamp already landed) is
-  rejected with `Error::InvalidTimestamp`.
+  once it acquires the lock (a concurrent update with a later timestamp
+  already landed) is rejected with `Error::InvalidTimestamp`;
+- the (empty) `.lock` sidecar file is left in place on purpose (kernel
+  releases the lock on close or process death; unlinking the sidecar
+  would reopen a lock race).
+
+Readers take no lock — the atomic rename gives them a complete image at
+all times. Serialization is per resolved path: hardlink aliases of one
+inode take different sidecars and are not serialized against each other
+(ADR-033). Limit: an `rrdtool` process ignores the sidecar (it `fcntl`-
+locks the target inode itself), so mixed crate/oracle writers must
+still be coordinated externally by the caller.
 
 Concurrent `create(overwrite=false)` calls on the same path publish
 through a non-replacing `hard_link` after fsync (P104): exactly one
 creator wins and the others fail with `Error::FileExists`, without ever
 overwriting the winner (requires a filesystem supporting `link(2)`).
-
-Callers that need serialized updates must coordinate externally (e.g.
-a mutex in the calling application).

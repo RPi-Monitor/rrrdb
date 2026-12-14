@@ -14,13 +14,14 @@
 //! `rename`, so the file on disk is always either the complete previous
 //! state or the complete new state — never a mix. Any error before the
 //! rename leaves the original file untouched and removes the temporary
-//! file. See `docs/update-integrity.md` for the full guarantee and its
+//! file. Writers are serialized per file by a sidecar try-lock (P108,
+//! ADR-038). See `docs/update-integrity.md` for the full guarantee and its
 //! limits (power loss, concurrency).
 
 use std::path::Path;
 
 use crate::api::{DsType, Timestamp, UpdateValue};
-use crate::atomic::write_bytes_atomic;
+use crate::atomic::{lock_target, write_bytes_atomic};
 use crate::error::Error;
 use crate::format::{
     self, CdpPrep, FixedStr, PdpPrep, RraPtr, DOUBLE_SIZE, LAST_DS_LEN, ULONG_SIZE,
@@ -457,6 +458,27 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// (the update then appears not applied) — the file is never partial.
 /// See `docs/update-integrity.md`.
 ///
+/// # Concurrency (P108, ADR-038)
+///
+/// Writers are serialized per file: `update` (and `crate::create` with
+/// `overwrite`) holds an exclusive try-lock (`flock`) on a sidecar
+/// `<path>.lock` file for the whole read-plan-write, so a concurrent crate
+/// writer on the same file fails with [`Error::Io`] of kind `WouldBlock`
+/// ("could not lock RRD") instead of silently overwriting this update —
+/// after a bounded grace window that rides out lock artifacts inherited
+/// across `fork` by subprocesses of the calling process; retry the
+/// rejected call. This mirrors `rrdtool`'s default
+/// locking among writers of **this crate**; an `rrdtool` process ignores
+/// the sidecar (it locks the target inode itself), so mixing crate and
+/// oracle writers concurrently remains the caller's responsibility. Readers
+/// take no lock and always see a complete image. The empty sidecar file is
+/// left in place on purpose (removing it would reopen an unlink race).
+/// The target directory must be on a local filesystem supporting
+/// `flock(2)` (e.g. ext4); on a filesystem without it (e.g. FAT) the lock
+/// attempt fails with [`Error::Io`]. Serialization is per resolved path:
+/// hardlink aliases of one inode take different sidecars and are not
+/// serialized against each other (ADR-033).
+///
 /// # Metadata and links (ADR-033)
 ///
 /// The replacement keeps the target's permission bits (setuid/setgid/sticky
@@ -465,6 +487,9 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// its target is replaced. Hardlinks, ACLs and extended attributes are not
 /// preserved (other hardlink names keep the previous inode and data).
 pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), Error> {
+    // P108/ADR-038: serialize writers per file before reading any state;
+    // `_lock` (the sidecar file) is held until the rename below completes.
+    let _lock = lock_target(path)?;
     let mut bytes = read_bounded(path)?;
     let state = RrdState::from_bytes(&bytes)?;
     let resolved = state.resolve_time(ts)?;
@@ -967,7 +992,11 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names.len(), 2, "only sub/ and huge.rrd must remain");
+        assert_eq!(
+            names.len(),
+            4,
+            "only sub/, huge.rrd and their .lock sidecars must remain"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -978,8 +1007,20 @@ mod tests {
         crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap();
         let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-        assert_eq!(entries.len(), 1, "only the .rrd file must remain");
-        assert_eq!(entries[0].as_ref().unwrap().file_name(), "n.rrd");
+        // Only the .rrd and its (intentionally persisting) sidecar lock.
+        assert_eq!(entries.len(), 2, "only n.rrd and n.rrd.lock must remain");
+        let mut names: Vec<_> = entries
+            .iter()
+            .map(|e| e.as_ref().unwrap().file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                std::ffi::OsString::from("n.rrd"),
+                std::ffi::OsString::from("n.rrd.lock")
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -12,9 +12,12 @@
 //!   work identically;
 //! - files of significant size (tens of MiB) create and update correctly,
 //!   and the `MAX_FILE_SIZE` boundary (ADR-015) is enforced;
-//! - concurrent `update` calls never corrupt the file: every call ends
-//!   with an atomic rename, so the file is always a complete valid RRD
-//!   and the last rename wins (ADR-018 §Concurrency).
+//! - concurrent `update` calls never corrupt the file and never silently
+//!   lose an update: crate writers are serialized by a per-file sidecar
+//!   try-lock (P108, ADR-038), so a contender fails immediately with
+//!   `Error::Io`/`WouldBlock` (or `InvalidTimestamp` once it acquires the
+//!   lock after a later timestamp landed), and the file is always a
+//!   complete valid RRD.
 
 use std::path::{Path, PathBuf};
 
@@ -276,12 +279,13 @@ fn spec_over_max_file_size_is_rejected_before_fs_access() {
 // ============================================================================
 
 /// N threads call `update` concurrently on the same file with distinct
-/// increasing timestamps. Because there is no file locking (ADR-018), the
-/// last atomic rename wins and some calls may be rejected with
-/// `InvalidTimestamp` if a later timestamp already landed — but the file
+/// increasing timestamps. Writers are serialized by the sidecar try-lock
+/// (ADR-038): contenders fail immediately with `Io`/`WouldBlock`, or with
+/// `InvalidTimestamp` if they acquire the lock after a later timestamp
+/// already landed — but no update is silently overwritten and the file
 /// must remain a complete, valid RRD at all times.
 #[test]
-fn concurrent_updates_leave_valid_file_last_rename_wins() {
+fn concurrent_updates_leave_valid_file_no_silent_loss() {
     let dir = temp_dir("p72_it", "concurrent");
     let path = dir.path().join("race.rrd");
     let base = 1_700_000_000i64;
@@ -299,18 +303,20 @@ fn concurrent_updates_leave_valid_file_last_rename_wins() {
 
     let mut ok_count = 0;
     let mut rejected = 0;
+    let mut lock_count = 0;
     for h in handles {
         match h.join().unwrap() {
             Ok(()) => ok_count += 1,
             Err(Error::InvalidTimestamp(_)) => rejected += 1,
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => lock_count += 1,
             Err(e) => panic!("unexpected error: {e:?}"),
         }
     }
     assert!(ok_count >= 1, "at least one update must succeed");
     assert_eq!(
-        ok_count + rejected,
+        ok_count + rejected + lock_count,
         n,
-        "only Ok or InvalidTimestamp allowed"
+        "only Ok, InvalidTimestamp or lock contention (WouldBlock) allowed"
     );
 
     // The file is a valid RRD and last_up is one of the submitted timestamps.
@@ -382,6 +388,66 @@ fn concurrent_creates_without_overwrite_never_replace_winner() {
 
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(entries.len(), 5, "no temp file must remain");
+}
+
+/// P108/ADR-038: while the sidecar `<path>.lock` is held, `update` and
+/// `create(overwrite=true)` fail immediately with `Io`/`WouldBlock`
+/// ("could not lock RRD", the oracle's message) and leave the file
+/// untouched; releasing the lock lets writers through again, and a
+/// no-overwrite `create` on a fresh path creates no sidecar at all.
+#[test]
+#[cfg(unix)]
+fn held_sidecar_lock_rejects_writers_until_released() {
+    use std::ffi::c_int;
+    use std::os::unix::io::AsRawFd;
+
+    extern "C" {
+        fn flock(fd: c_int, operation: c_int) -> c_int;
+    }
+
+    let dir = temp_dir("p72_it", "sidecar_lock");
+    let path = dir.path().join("locked.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&minimal_spec_at(&path, base)).unwrap();
+
+    let lock_path = PathBuf::from(format!("{}.lock", path.display()));
+    let guard = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    // LOCK_EX | LOCK_NB
+    assert_eq!(unsafe { flock(guard.as_raw_fd(), 2 | 4) }, 0);
+
+    let err = update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap_err();
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock
+            && e.to_string().contains("could not lock RRD")),
+        "update under held lock must fail with WouldBlock, got {err:?}"
+    );
+
+    let mut overwrite_spec = minimal_spec_at(&path, base);
+    overwrite_spec.overwrite = true;
+    let err = rrrdb::create(&overwrite_spec).unwrap_err();
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "overwrite create under held lock must fail with WouldBlock, got {err:?}"
+    );
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.last_up, base, "rejected writers must not touch the file");
+
+    drop(guard);
+    update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap();
+    assert!(lock_path.exists(), "the sidecar lock file stays in place");
+
+    // No-overwrite creation takes no lock: a fresh path gets no sidecar.
+    let fresh = dir.path().join("fresh.rrd");
+    create_det(&minimal_spec_at(&fresh, base)).unwrap();
+    assert!(
+        !PathBuf::from(format!("{}.lock", fresh.display())).exists(),
+        "create(overwrite=false) must not create a sidecar lock file"
+    );
 }
 
 // ============================================================================

@@ -59,9 +59,12 @@ use format::{
 /// (ADR-024 extends ADR-018 to `create`). When `spec.overwrite` is `true`,
 /// `rename(2)` swaps the target atomically; when `spec.overwrite` is
 /// `false`, publication uses an atomic non-replacing `hard_link` so a
-/// concurrent creator can never be silently overwritten (P104). A failure
+/// concurrent creator can never be silently overwritten (P104). When
+/// `spec.overwrite` is `true`, the write is serialized against other crate
+/// writers by the same per-file sidecar try-lock as [`update`] (P108,
+/// ADR-038). A failure
 /// at any point never leaves a partial file at `spec.path` nor a leftover
-/// temporary file (the temp file is removed on error or after linking).
+/// temporary file (the temp file is removed on error or after linking). The target directory must be on a filesystem supporting `flock(2)` (see [`update`]).
 ///
 /// When overwriting an existing file, its permission bits (setuid/setgid/
 /// sticky masked off) and uid/gid are preserved, and a symlink is followed so
@@ -118,6 +121,14 @@ fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
     if !spec.overwrite && std::fs::symlink_metadata(&spec.path).is_ok() {
         return Err(Error::FileExists(spec.path.display().to_string()));
     }
+    // P108/ADR-038: an overwriting writer takes the sidecar try-lock (held
+    // until the atomic write below completes); `overwrite=false` creation
+    // needs no lock, its `hard_link` publication already picks one winner.
+    let _lock = if spec.overwrite {
+        Some(atomic::lock_target(&spec.path)?)
+    } else {
+        None
+    };
 
     // Invariant policy (ADR-026, audit action A6): a pre-epoch system clock
     // is not impossible (misconfigured host), so the fallback to 0 stays as
@@ -500,7 +511,8 @@ mod tests {
         create(&spec).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // Target + the sidecar `.lock` file left in place (ADR-038).
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -525,8 +537,8 @@ mod tests {
         spec.overwrite = true;
         let err = create(&spec).unwrap_err();
         assert!(matches!(err, Error::Io(_)));
-        // Only the directory itself remains: no temp file leak.
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // Only the directory and its sidecar `.lock` remain: no temp leak.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

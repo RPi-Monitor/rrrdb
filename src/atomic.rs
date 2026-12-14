@@ -18,8 +18,10 @@
 //! ACLs and extended attributes are not preserved — see
 //! `docs/update-integrity.md`.
 
+use std::ffi::c_int;
 use std::io::{self, Write};
 use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -110,6 +112,115 @@ fn resolve_target(path: &Path) -> Result<(PathBuf, Option<TargetMeta>), Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((path.to_path_buf(), None)),
         Err(e) => Err(e.into()),
     }
+}
+
+extern "C" {
+    fn flock(fd: c_int, operation: c_int) -> c_int;
+}
+
+const LOCK_EX: c_int = 2;
+const LOCK_NB: c_int = 4;
+
+/// Total grace window for re-trying a contended `flock` (P108, ADR-038
+/// amendment in the step report): a child forked from this process (e.g. a
+/// subprocess spawned by another thread of the calling application)
+/// transiently inherits the open file description — and its lock — until
+/// it execs, which can make a released lock look held for a few
+/// milliseconds. Re-trying within this budget rides out that artifact
+/// without turning the oracle's try-lock into a blocking lock: a real
+/// holder still yields `WouldBlock` once the budget is spent.
+const LOCK_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+const LOCK_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// Takes an exclusive non-blocking `flock(2)` on `fd` (P108, ADR-038).
+///
+/// `flock` locks are per open-file description, so threads of the same
+/// process exclude each other — unlike POSIX `fcntl` locks, which are per
+/// process (the oracle CLI can use `fcntl` because each invocation is its
+/// own process). Sustained contention yields `Error::Io` with kind
+/// `WouldBlock` and the oracle's message; any other failure (including
+/// `EINTR`) propagates as the raw OS error and the caller may retry the
+/// whole operation.
+fn flock_exclusive(fd: c_int) -> Result<(), Error> {
+    let start = std::time::Instant::now();
+    loop {
+        // SAFETY: `fd` is a live file descriptor owned by the caller (or,
+        // in tests, an invalid descriptor expected to fail with EBADF);
+        // `flock` only reads the descriptor and the flags, and mutates no
+        // memory.
+        let rc = unsafe { flock(fd, LOCK_EX | LOCK_NB) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::WouldBlock {
+            return Err(err.into());
+        }
+        if start.elapsed() >= LOCK_GRACE {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "could not lock RRD",
+            )));
+        }
+        std::thread::sleep(LOCK_RETRY_STEP);
+    }
+}
+
+/// Sidecar lock path for `path`: `<resolved target>.lock` (ADR-038). An
+/// existing symlink is followed through [`resolve_target`], so locks taken
+/// through different links to the same file still exclude each other.
+fn lock_path_for(path: &Path) -> Result<PathBuf, Error> {
+    let (resolved, _meta) = resolve_target(path)?;
+    // Same contract as `temp_path_for`: a path without a file name (e.g.
+    // "/") is an invalid target, rejected before touching the filesystem.
+    if resolved.file_name().is_none() {
+        return Err(Error::InvalidSpec(format!(
+            "invalid target path: {}",
+            path.display()
+        )));
+    }
+    let mut lock_path = resolved.into_os_string();
+    lock_path.push(".lock");
+    Ok(PathBuf::from(lock_path))
+}
+
+/// Acquires the per-file writer lock for `path`, creating the sidecar
+/// `<path>.lock` file if needed (P108, ADR-038).
+///
+/// The returned file is the guard: the exclusive try-lock is held until it
+/// is dropped (close releases it, including on process death). The sidecar
+/// file itself is intentionally never removed — unlinking it would let two
+/// processes lock different inodes under the same name. It is opened
+/// write+create; if that is refused for permission reasons, an existing
+/// sidecar is reopened read-only (`flock` LOCK_EX works on a read-only
+/// fd), so a sidecar created by another user stays usable.
+///
+/// shortcut: try-lock only (oracle default) plus the bounded fork-artifact
+/// grace window of [`flock_exclusive`]; blocking or `RRD_LOCKING`-style
+/// modes are added only when a caller needs waiting instead of retrying.
+pub(crate) fn lock_target(path: &Path) -> Result<std::fs::File, Error> {
+    let lock_path = lock_path_for(path)?;
+    let file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        // Another user's sidecar (default mode 0644): reopen read-only —
+        // `flock` LOCK_EX works on a read-only fd. If that also fails,
+        // the original permission error propagates (it names the real
+        // cause, e.g. a read-only directory with no sidecar yet).
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            match std::fs::OpenOptions::new().read(true).open(&lock_path) {
+                Ok(file) => file,
+                Err(_) => return Err(e.into()),
+            }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    flock_exclusive(file.as_raw_fd())?;
+    Ok(file)
 }
 
 /// Publishes `tmp` at `path` without replacing an existing entry.
@@ -469,6 +580,113 @@ mod tests {
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
         // Only the two links remain: no temp file leak.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_target_excludes_second_acquisition_until_released() {
+        // Two separate opens in the same process must conflict: `flock`
+        // locks are per open-file description (ADR-038).
+        let dir = test_dir("lock_contention");
+        let path = dir.join("x.rrd");
+        std::fs::write(&path, b"data").unwrap();
+        let guard = lock_target(&path).unwrap();
+        let lock_file = dir.join("x.rrd.lock");
+        assert!(lock_file.exists(), "the sidecar lock file is created");
+
+        let err = lock_target(&path).unwrap_err();
+        match &err {
+            Error::Io(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                assert!(
+                    e.to_string().contains("could not lock RRD"),
+                    "unexpected lock error message: {e}"
+                );
+            }
+            other => panic!("expected Io(WouldBlock), got {other:?}"),
+        }
+
+        drop(guard);
+        let _guard2 = lock_target(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_target_retries_until_holder_releases() {
+        // The bounded grace window (ADR-038): a holder that releases
+        // quickly — the fork/exec artifact case — lets a contender in
+        // instead of failing it with `WouldBlock`.
+        let dir = test_dir("lock_grace");
+        let path = dir.join("x.rrd");
+        std::fs::write(&path, b"data").unwrap();
+        let guard = lock_target(&path).unwrap();
+        let releaser = std::thread::spawn(move || {
+            // 5 ms against the 100 ms grace budget (20× margin) so a loaded
+            // CI runner cannot starve this thread past the budget.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            drop(guard);
+        });
+        let _guard2 = lock_target(&path).unwrap();
+        releaser.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flock_exclusive_rejects_invalid_descriptor() {
+        // EBADF feeds the non-contention branch of `flock_exclusive`.
+        let err = flock_exclusive(-1).unwrap_err();
+        match &err {
+            Error::Io(e) => assert_ne!(
+                e.kind(),
+                io::ErrorKind::WouldBlock,
+                "EBADF must not masquerade as lock contention"
+            ),
+            other => panic!("expected Io, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lock_target_falls_back_to_readonly_open_without_write_permission() {
+        // A sidecar owned by another user (mode 0644) cannot be opened for
+        // writing by this caller; `lock_target` must reopen it read-only
+        // (flock LOCK_EX works on a read-only fd). Root bypasses permission
+        // checks, so detect that and skip the permission scenarios.
+        let dir = test_dir("lock_perm");
+        let path = dir.join("x.rrd");
+        std::fs::write(&path, b"data").unwrap();
+        let lock_file = dir.join("x.rrd.lock");
+        std::fs::write(&lock_file, b"").unwrap();
+        std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&lock_file)
+            .is_ok()
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let guard = lock_target(&path).unwrap();
+        drop(guard);
+
+        // Mode 0000: read-only reopen fails too and its error propagates.
+        std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = lock_target(&path).unwrap_err();
+        assert!(
+            matches!(&err, Error::Io(e) if e.kind() == io::ErrorKind::PermissionDenied),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_target_fails_when_lock_path_is_a_directory() {
+        let dir = test_dir("lock_is_dir");
+        let path = dir.join("x.rrd");
+        std::fs::write(&path, b"data").unwrap();
+        std::fs::create_dir(dir.join("x.rrd.lock")).unwrap();
+        let err = lock_target(&path).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
