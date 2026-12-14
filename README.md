@@ -16,7 +16,9 @@ cargo test
 ./scripts/generate-reports.sh   # HTML reports in reports/
 ```
 
-The toolchain is pinned in `rust-toolchain.toml`.
+The toolchain is pinned in `rust-toolchain.toml`. The same commands run in
+CI (`.github/workflows/ci.yml`, pinned environment) on every push and pull
+request; see `docs/run-tests.md`.
 
 ## HTML reports
 

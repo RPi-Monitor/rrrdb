@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Full mutation campaign, off the PR path (ADR-034): nightly at 03:23 UTC.
+    - cron: "23 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: fmt, clippy, tests
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install rrdtool (test oracle)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rrdtool
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install 1.97.1 --component rustfmt,clippy
+          rustup default 1.97.1
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (warnings denied)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+
+  coverage:
+    name: combined coverage (100% gate)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Dated nightly, same toolchain as the local 100 % branch-coverage
+      # measurements; the floating "nightly" name only exists locally.
+      RRRDB_NIGHTLY: nightly-2026-10-29
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install system prerequisites (oracle, 32-bit link files)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rrdtool python3 gcc-multilib
+      - name: Install pinned toolchains
+        run: |
+          rustup toolchain install 1.97.1
+          rustup default 1.97.1
+          rustup toolchain install nightly-2026-10-29 --component llvm-tools-preview
+      - name: Install pinned cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --version 0.9.1 --locked
+      - name: Combined x86_64 + i686 coverage
+        run: ./scripts/generate-reports.sh --coverage-only
+
+  mutants-targeted:
+    name: targeted mutants on changed src files
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Compute changed src/*.rs files
+        id: changed
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+              || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "changed=" >> "$GITHUB_OUTPUT"
+            echo "No usable base for the diff; targeted mutants skipped."
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$BASE"...HEAD -- 'src/*.rs' | paste -sd' ' -)
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Changed src files: ${CHANGED:-<none>}"
+      - name: Install pinned cargo-mutants
+        if: steps.changed.outputs.changed != ''
+        run: cargo install cargo-mutants --version 27.1.0 --locked
+      - name: Targeted mutants (ADR-034)
+        if: steps.changed.outputs.changed != ''
+        env:
+          CHANGED: ${{ steps.changed.outputs.changed }}
+        run: |
+          ARGS=()
+          for f in $CHANGED; do ARGS+=(-f "$f"); done
+          echo "cargo mutants ${ARGS[*]}"
+          rc=0
+          cargo mutants "${ARGS[@]}" --output /tmp/mutants-targeted || rc=$?
+          case "$rc" in
+            0) ;;
+            2|3) echo "  some mutants survived or timed out — checking triage in decisions.md" ;;
+            *) echo "cargo mutants failed (rc=$rc)" >&2; exit "$rc" ;;
+          esac
+          bash scripts/check-mutant-triage.sh /tmp/mutants-targeted/mutants.out
+
+  mutants-full:
+    name: full mutation campaign (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RRRDB_NIGHTLY: nightly-2026-10-29
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install system prerequisites (oracle, 32-bit link files)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rrdtool python3 gcc-multilib
+      - name: Install pinned toolchains
+        run: |
+          rustup toolchain install 1.97.1
+          rustup default 1.97.1
+          rustup toolchain install nightly-2026-10-29 --component llvm-tools-preview
+      - name: Install pinned cargo subcommands
+        run: |
+          cargo install cargo-llvm-cov --version 0.9.1 --locked
+          cargo install cargo-mutants --version 27.1.0 --locked
+      - name: Combined coverage and full mutation campaign
+        run: ./scripts/generate-reports.sh

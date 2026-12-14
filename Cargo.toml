@@ -2,6 +2,7 @@
 name = "rrrdb"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.97.1"
 description = "Native Rust implementation of the RRD create/update operations used by RPi-Monitor"
 license = "MIT"
 # P71: the cargo-fuzz harness is a development-only crate (own workspace),

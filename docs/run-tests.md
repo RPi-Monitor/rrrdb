@@ -91,6 +91,31 @@ subcommands (including the 32-bit link files needed by the i686 coverage run).
 Reports are generated locally only, not inside the multi-arch Docker
 containers.
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
+(`ubuntu-24.04`, actions pinned by SHA). On every push and pull request:
+
+- **quality** job: pinned toolchain from `rust-toolchain.toml` (1.97.1) with
+  rustfmt/clippy, `rrdtool` from apt, then `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings` and `cargo test`;
+- **coverage** job: dated nightly (`nightly-2026-10-29`, passed to the script
+  as `RRRDB_NIGHTLY`), `cargo-llvm-cov 0.9.1` installed `--locked`, then
+  `./scripts/generate-reports.sh --coverage-only` — the combined x86_64 +
+  i686 coverage (100 % lines/branches gate);
+- **mutants-targeted** job: `cargo-mutants 27.1.0 --locked` runs only on the
+  `src/*.rs` files changed by the push/PR (skipped when there are none),
+  with the triage gate (`scripts/check-mutant-triage.sh`).
+
+The **full** mutation campaign is off the PR path: the `mutants-full` job
+runs the complete `./scripts/generate-reports.sh` nightly (cron, 03:23 UTC)
+and on manual `workflow_dispatch`, so a slow campaign never blocks a pull
+request. Targeted mutants in the PR still catch regressions in changed files.
+
+The multi-architecture Docker tests (`./run-tests.sh`) remain local for now.
+The Docker test image itself is pinned: `debian:bookworm` by digest and the
+1.97.1 toolchain (see `tests/docker/Dockerfile`).
+
 ## Local tests (x86_64) by hand
 
 ```sh
