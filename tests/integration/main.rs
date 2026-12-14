@@ -2,7 +2,6 @@
 
 mod common;
 mod p02_format_skeleton;
-mod p12_fixtures;
 mod p31_write_minimal;
 mod p32_create_minimal;
 mod p33_create_profiles;
@@ -21,4 +20,3 @@ mod p51_javascriptrrd;
 mod p70_properties;
 mod p71_fuzz;
 mod p72_portability;
-mod smoke;

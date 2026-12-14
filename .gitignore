@@ -1,4 +1,3 @@
 target/**
 reports/**
-tests/fixtures/rrd/**
 mutants.*/**
