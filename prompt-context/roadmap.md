@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P109 — CI absente et environnement non épinglé** : [plan P109](roadmap/01-ponytail-audit/P109-plan-reproducible-ci.md)
+- **P110 — Fixtures oracle vérifiées seulement par existence** : [plan P110](roadmap/01-ponytail-audit/P110-plan-exercise-fixtures.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P108 (2026-12-14).
+- **Dernière étape validée :** P109 (2026-12-14).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P109 | 10 | [CI absente et environnement non épinglé](roadmap/01-ponytail-audit/P109-plan-reproducible-ci.md) |
 | P110 | 11 | [Fixtures oracle vérifiées seulement par existence](roadmap/01-ponytail-audit/P110-plan-exercise-fixtures.md) |
 | P111 | 12 | [Fuzzing difficile à lancer et résolution temporelle non fuzzée](roadmap/01-ponytail-audit/P111-plan-fuzz-reader-time-resolution.md) |
 | P112 | 13 | [Erreurs d’invariant classées comme erreurs d’entrée](roadmap/01-ponytail-audit/P112-plan-internal-error-kinds.md) |
