@@ -18,10 +18,8 @@
 //! ACLs and extended attributes are not preserved — see
 //! `docs/update-integrity.md`.
 
-use std::ffi::c_int;
 use std::io::{self, Write};
 use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -114,14 +112,7 @@ fn resolve_target(path: &Path) -> Result<(PathBuf, Option<TargetMeta>), Error> {
     }
 }
 
-extern "C" {
-    fn flock(fd: c_int, operation: c_int) -> c_int;
-}
-
-const LOCK_EX: c_int = 2;
-const LOCK_NB: c_int = 4;
-
-/// Total grace window for re-trying a contended `flock` (P108, ADR-038
+/// Total grace window for re-trying a contended lock (P108, ADR-038, ADR-040
 /// amendment in the step report): a child forked from this process (e.g. a
 /// subprocess spawned by another thread of the calling application)
 /// transiently inherits the open file description — and its lock — until
@@ -132,37 +123,37 @@ const LOCK_NB: c_int = 4;
 const LOCK_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
 const LOCK_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(1);
 
-/// Takes an exclusive non-blocking `flock(2)` on `fd` (P108, ADR-038).
+/// Takes the exclusive non-blocking lock via `try_lock`, riding out the
+/// bounded fork-artifact grace window (P108, ADR-038 as revised by ADR-040).
 ///
-/// `flock` locks are per open-file description, so threads of the same
-/// process exclude each other — unlike POSIX `fcntl` locks, which are per
-/// process (the oracle CLI can use `fcntl` because each invocation is its
-/// own process). Sustained contention yields `Error::Io` with kind
-/// `WouldBlock` and the oracle's message; any other failure (including
-/// `EINTR`) propagates as the raw OS error and the caller may retry the
-/// whole operation.
-fn flock_exclusive(fd: c_int) -> Result<(), Error> {
+/// `std::fs::File::try_lock` is `flock(LOCK_EX | LOCK_NB)` on Linux, so
+/// locks stay per open-file description and threads of the same process
+/// exclude each other — unlike POSIX `fcntl` locks, which are per process
+/// (the oracle CLI can use `fcntl` because each invocation is its own
+/// process). Sustained contention yields `Error::Io` with kind
+/// `WouldBlock` and the oracle's message; any other failure propagates as
+/// the raw OS error and the caller may retry the whole operation.
+///
+/// The lock attempt is a closure so tests can inject failures without FFI
+/// (ADR-040): production passes `|| file.try_lock()`.
+fn lock_with_grace(
+    mut try_lock: impl FnMut() -> Result<(), std::fs::TryLockError>,
+) -> Result<(), Error> {
     let start = std::time::Instant::now();
     loop {
-        // SAFETY: `fd` is a live file descriptor owned by the caller (or,
-        // in tests, an invalid descriptor expected to fail with EBADF);
-        // `flock` only reads the descriptor and the flags, and mutates no
-        // memory.
-        let rc = unsafe { flock(fd, LOCK_EX | LOCK_NB) };
-        if rc == 0 {
-            return Ok(());
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if start.elapsed() >= LOCK_GRACE {
+                    return Err(Error::Io(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "could not lock RRD",
+                    )));
+                }
+                std::thread::sleep(LOCK_RETRY_STEP);
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::WouldBlock {
-            return Err(err.into());
-        }
-        if start.elapsed() >= LOCK_GRACE {
-            return Err(Error::Io(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "could not lock RRD",
-            )));
-        }
-        std::thread::sleep(LOCK_RETRY_STEP);
     }
 }
 
@@ -192,11 +183,11 @@ fn lock_path_for(path: &Path) -> Result<PathBuf, Error> {
 /// file itself is intentionally never removed — unlinking it would let two
 /// processes lock different inodes under the same name. It is opened
 /// write+create; if that is refused for permission reasons, an existing
-/// sidecar is reopened read-only (`flock` LOCK_EX works on a read-only
+/// sidecar is reopened read-only (an exclusive `try_lock` (flock LOCK_EX) works on a read-only
 /// fd), so a sidecar created by another user stays usable.
 ///
 /// shortcut: try-lock only (oracle default) plus the bounded fork-artifact
-/// grace window of [`flock_exclusive`]; blocking or `RRD_LOCKING`-style
+/// grace window of [`lock_with_grace`]; blocking or `RRD_LOCKING`-style
 /// modes are added only when a caller needs waiting instead of retrying.
 pub(crate) fn lock_target(path: &Path) -> Result<std::fs::File, Error> {
     let lock_path = lock_path_for(path)?;
@@ -208,7 +199,7 @@ pub(crate) fn lock_target(path: &Path) -> Result<std::fs::File, Error> {
     {
         Ok(file) => file,
         // Another user's sidecar (default mode 0644): reopen read-only —
-        // `flock` LOCK_EX works on a read-only fd. If that also fails,
+        // an exclusive `try_lock` (flock LOCK_EX) works on a read-only fd. If that also fails,
         // the original permission error propagates (it names the real
         // cause, e.g. a read-only directory with no sidecar yet).
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -219,7 +210,7 @@ pub(crate) fn lock_target(path: &Path) -> Result<std::fs::File, Error> {
         }
         Err(e) => return Err(e.into()),
     };
-    flock_exclusive(file.as_raw_fd())?;
+    lock_with_grace(|| file.try_lock())?;
     Ok(file)
 }
 
@@ -632,9 +623,15 @@ mod tests {
     }
 
     #[test]
-    fn flock_exclusive_rejects_invalid_descriptor() {
-        // EBADF feeds the non-contention branch of `flock_exclusive`.
-        let err = flock_exclusive(-1).unwrap_err();
+    fn lock_with_grace_propagates_non_contention_errors() {
+        // EBADF via closure injection feeds the non-WouldBlock branch of
+        // `lock_with_grace` (ADR-040: testable without FFI).
+        let err = lock_with_grace(|| {
+            Err(std::fs::TryLockError::Error(io::Error::from_raw_os_error(
+                9,
+            )))
+        })
+        .unwrap_err();
         match &err {
             Error::Io(e) => assert_ne!(
                 e.kind(),
@@ -642,6 +639,25 @@ mod tests {
                 "EBADF must not masquerade as lock contention"
             ),
             other => panic!("expected Io, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lock_with_grace_expires_after_the_grace_window_on_sustained_contention() {
+        // Always-WouldBlock closure: after the grace window (100 ms) the
+        // oracle-style WouldBlock error must be returned.
+        let start = std::time::Instant::now();
+        let err = lock_with_grace(|| Err(std::fs::TryLockError::WouldBlock)).unwrap_err();
+        assert!(start.elapsed() >= LOCK_GRACE);
+        match &err {
+            Error::Io(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                assert!(
+                    e.to_string().contains("could not lock RRD"),
+                    "unexpected lock error message: {e}"
+                );
+            }
+            other => panic!("expected Io(WouldBlock), got {other:?}"),
         }
     }
 

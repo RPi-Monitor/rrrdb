@@ -312,8 +312,10 @@ pub(crate) fn plan_update(
 
 /// Writes a native `unsigned long` into `buf` at `off` (little-endian).
 fn poke_ulong(buf: &mut [u8], off: usize, v: u64) -> Result<(), Error> {
+    // P112: the value is computed by the crate and pre-validated, so an encode
+    // failure is an internal invariant, not caller input.
     let bytes = format::encode_ulong(v, ULONG_SIZE).ok_or_else(|| {
-        Error::InvalidSpec(format!("value {v} does not fit in a native unsigned long"))
+        Error::InternalInvariant(format!("value {v} does not fit in a native unsigned long"))
     })?;
     buf[off..off + ULONG_SIZE].copy_from_slice(&bytes[..ULONG_SIZE]);
     Ok(())
@@ -321,8 +323,10 @@ fn poke_ulong(buf: &mut [u8], off: usize, v: u64) -> Result<(), Error> {
 
 /// Writes a native `time_t` into `buf` at `off` (little-endian).
 fn poke_time_t(buf: &mut [u8], off: usize, v: i64) -> Result<(), Error> {
+    // P112: resolve_update_time already checked fits_time_t; an encode failure
+    // here is an internal invariant.
     let bytes = format::encode_time_t(v, format::TIME_T_SIZE).ok_or_else(|| {
-        Error::InvalidSpec(format!("timestamp {v} does not fit in a native time_t"))
+        Error::InternalInvariant(format!("timestamp {v} does not fit in a native time_t"))
     })?;
     buf[off..off + format::TIME_T_SIZE].copy_from_slice(&bytes[..format::TIME_T_SIZE]);
     Ok(())
@@ -364,8 +368,11 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
     let pdp_scratch_off = format::align_up(LAST_DS_LEN, format::DOUBLE_ALIGN);
     for (i, pdp) in plan.pdp_preps.iter().enumerate() {
         let base = layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN;
+        // P112: last_ds is produced by the crate's own last_ds_text (length
+        // pre-validated by validate_derive_value), so too-long is an internal
+        // invariant, not caller input.
         let last_ds = FixedStr::<LAST_DS_LEN>::new(&pdp.last_ds)
-            .map_err(|e| Error::InvalidSpec(e.to_string()))?;
+            .map_err(|e| Error::InternalInvariant(e.to_string()))?;
         buf[base..base + LAST_DS_LEN].copy_from_slice(last_ds.as_bytes());
         poke_unival_cnt(
             buf,
@@ -461,7 +468,8 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// # Concurrency (P108, ADR-038)
 ///
 /// Writers are serialized per file: `update` (and `crate::create` with
-/// `overwrite`) holds an exclusive try-lock (`flock`) on a sidecar
+/// `overwrite`) holds an exclusive try-lock (`File::try_lock`, i.e. `flock(2)`
+/// on Linux — ADR-040) on a sidecar
 /// `<path>.lock` file for the whole read-plan-write, so a concurrent crate
 /// writer on the same file fails with [`Error::Io`] of kind `WouldBlock`
 /// ("could not lock RRD") instead of silently overwriting this update —
@@ -1074,7 +1082,7 @@ mod tests {
     fn poke_ulong_rejects_values_above_native_range_on_32_bit() {
         let mut buf = vec![0u8; 8];
         let err = poke_ulong(&mut buf, 0, u64::MAX).unwrap_err();
-        assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     // 32-bit only: same reasoning for poke_time_t.
@@ -1083,7 +1091,7 @@ mod tests {
     fn poke_time_t_rejects_values_above_native_range_on_32_bit() {
         let mut buf = vec![0u8; 8];
         let err = poke_time_t(&mut buf, 0, i64::MAX).unwrap_err();
-        assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     #[test]
@@ -1096,7 +1104,7 @@ mod tests {
         plan.pdp_preps[0].last_ds = "x".repeat(31); // > LAST_DS_LEN (30)
         let mut bytes = vec![0u8; st.layout.total_len];
         let err = apply_plan_to_bytes(&mut bytes, &st, &plan).unwrap_err();
-        assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     // --- P46: fault injection at each phase of the atomic write ---

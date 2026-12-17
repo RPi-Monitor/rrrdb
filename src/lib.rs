@@ -5,6 +5,9 @@
 //!
 //! The binary format itself is modeled by the private [`format`] module.
 
+// P112/ADR-040: the crate is 100 % safe Rust; forbid `unsafe` at compile time.
+#![forbid(unsafe_code)]
+
 // ADR-006: Linux little-endian targets only. The RRD layout written here is
 // little-endian (ADR-007); refuse to compile on big-endian hosts instead of
 // silently writing unreadable files.

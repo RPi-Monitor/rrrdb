@@ -16,6 +16,8 @@
 use std::fmt;
 use std::io::{self, Write};
 
+use crate::error::Error;
+
 /// RRD file magic (4 bytes: `RRD` + NUL).
 pub const RRD_MAGIC: [u8; 4] = *b"RRD\0";
 
@@ -302,41 +304,44 @@ impl<W: Write> AlignedWriter<W> {
 
     /// Writes a native `unsigned long` (little-endian, native size/alignment).
     ///
-    /// Fails with `InvalidInput` if `v` does not fit in a native `unsigned
-    /// long` on this target (e.g. > u32::MAX on 32-bit): silently truncating
-    /// would corrupt the file layout (ADR-007).
-    pub(crate) fn write_ulong(&mut self, v: u64) -> io::Result<()> {
+    /// Fails with [`Error::InternalInvariant`] if `v` does not fit in a native
+    /// `unsigned long` on this target (e.g. > u32::MAX on 32-bit): silently
+    /// truncating would corrupt the file layout (ADR-007). Underlying writer
+    /// errors propagate as [`Error::Io`].
+    pub(crate) fn write_ulong(&mut self, v: u64) -> Result<(), Error> {
         self.pad_to(ULONG_ALIGN)?;
         let bytes = encode_ulong(v, ULONG_SIZE).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"),
-            )
+            Error::InternalInvariant(format!(
+                "value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"
+            ))
         })?;
-        self.write_bytes(&bytes[..ULONG_SIZE])
+        self.write_bytes(&bytes[..ULONG_SIZE])?;
+        Ok(())
     }
 
     /// Writes a native `time_t` (little-endian, native size/alignment).
-    /// Fails with `InvalidInput` if `v` does not fit on this target.
-    pub(crate) fn write_time_t(&mut self, v: i64) -> io::Result<()> {
+    /// Fails with [`Error::InternalInvariant`] if `v` does not fit on this
+    /// target; underlying writer errors propagate as [`Error::Io`].
+    pub(crate) fn write_time_t(&mut self, v: i64) -> Result<(), Error> {
         self.pad_to(TIME_T_ALIGN)?;
         let bytes = encode_time_t(v, TIME_T_SIZE).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("value {v} does not fit in a {TIME_T_SIZE}-byte time_t"),
-            )
+            Error::InternalInvariant(format!(
+                "value {v} does not fit in a {TIME_T_SIZE}-byte time_t"
+            ))
         })?;
-        self.write_bytes(&bytes[..TIME_T_SIZE])
+        self.write_bytes(&bytes[..TIME_T_SIZE])?;
+        Ok(())
     }
 
     /// Writes a native `double` (little-endian, native alignment).
-    pub(crate) fn write_double(&mut self, v: f64) -> io::Result<()> {
+    pub(crate) fn write_double(&mut self, v: f64) -> Result<(), Error> {
         self.pad_to(DOUBLE_ALIGN)?;
-        self.write_bytes(&v.to_le_bytes())
+        self.write_bytes(&v.to_le_bytes())?;
+        Ok(())
     }
 
     /// Writes a `par[10]` array of doubles.
-    pub(crate) fn write_par(&mut self, par: &[f64; PAR_COUNT]) -> io::Result<()> {
+    pub(crate) fn write_par(&mut self, par: &[f64; PAR_COUNT]) -> Result<(), Error> {
         for v in par {
             self.write_double(*v)?;
         }
@@ -351,16 +356,15 @@ impl<W: Write> AlignedWriter<W> {
     /// `v` carries the integer count as an `f64` in memory (the in-memory
     /// scratch representation is `[f64; 10]`; only the on-disk encoding
     /// differs between `u_cnt` and `u_val` union members).
-    pub(crate) fn write_unival_cnt(&mut self, v: f64) -> io::Result<()> {
+    pub(crate) fn write_unival_cnt(&mut self, v: f64) -> Result<(), Error> {
         self.pad_to(ULONG_ALIGN)?;
         // Rust's `as` cast is saturating: NaN and negatives both become 0,
         // matching the oracle's u_cnt semantics.
         let n = v as u64;
         let bytes = encode_ulong(n, ULONG_SIZE).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"),
-            )
+            Error::InternalInvariant(format!(
+                "value {v} does not fit in a {ULONG_SIZE}-byte unsigned long"
+            ))
         })?;
         self.write_bytes(&bytes[..ULONG_SIZE])?;
         // Zero-pad the rest of the 8-byte union slot (32-bit only: on 64-bit
@@ -484,7 +488,7 @@ impl<'a> AlignedReader<'a> {
 }
 
 /// Writes the file prefix: magic, version and `float_cookie` (with alignment).
-pub(crate) fn write_magic<W: Write>(w: &mut AlignedWriter<W>) -> io::Result<()> {
+pub(crate) fn write_magic<W: Write>(w: &mut AlignedWriter<W>) -> Result<(), Error> {
     w.write_bytes(&RRD_MAGIC)?;
     w.write_bytes(&RRD_VERSION)?;
     w.write_double(FLOAT_COOKIE) // implicit padding before the double
@@ -511,8 +515,8 @@ pub(crate) fn read_magic(r: &mut AlignedReader) -> Result<(), FormatError> {
 
 #[cfg(test)]
 fn encode_with(
-    f: impl FnOnce(&mut AlignedWriter<Vec<u8>>) -> io::Result<()>,
-) -> io::Result<Vec<u8>> {
+    f: impl FnOnce(&mut AlignedWriter<Vec<u8>>) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
     let mut w = AlignedWriter::new(Vec::new());
     f(&mut w)?;
     Ok(w.into_inner())
@@ -544,7 +548,7 @@ impl StatHead {
     pub(crate) const ENCODED_LEN: usize =
         align_up(3 * ULONG_SIZE, DOUBLE_ALIGN) + PAR_COUNT * DOUBLE_SIZE;
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_ulong(self.ds_cnt)?;
         w.write_ulong(self.rra_cnt)?;
@@ -566,7 +570,7 @@ impl StatHead {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -616,7 +620,7 @@ impl DsDef {
         })
     }
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_bytes(self.name.as_bytes())?;
         w.write_bytes(self.dst.as_bytes())?;
@@ -653,7 +657,7 @@ impl DsDef {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -684,7 +688,7 @@ impl RraDef {
         DOUBLE_ALIGN,
     ) + PAR_COUNT * DOUBLE_SIZE;
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_bytes(self.cf.as_bytes())?;
         w.pad_to(ULONG_ALIGN)?;
@@ -709,7 +713,7 @@ impl RraDef {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -732,7 +736,7 @@ impl LiveHead {
     pub(crate) const ALIGN: usize = TIME_T_ALIGN;
     pub(crate) const ENCODED_LEN: usize = 2 * TIME_T_SIZE;
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_time_t(self.last_up)?;
         w.write_ulong(self.last_up_usec)
@@ -749,7 +753,7 @@ impl LiveHead {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -800,7 +804,7 @@ impl PdpPrep {
         Self { last_ds, scratch }
     }
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_bytes(self.last_ds.as_bytes())?;
         // scratch[0] is a u_cnt union member (native ulong + padding),
@@ -824,7 +828,7 @@ impl PdpPrep {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -862,7 +866,7 @@ impl CdpPrep {
         Self { scratch }
     }
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         // scratch[0] (CDP_val) and scratch[2..] are doubles; scratch[1]
         // (CDP_unkn_pdp_cnt) is a u_cnt union member (native ulong + padding).
@@ -886,7 +890,7 @@ impl CdpPrep {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -907,7 +911,7 @@ impl RraPtr {
     pub(crate) const ALIGN: usize = ULONG_ALIGN;
     pub(crate) const ENCODED_LEN: usize = ULONG_SIZE;
 
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_ulong(self.cur_row)
     }
@@ -919,7 +923,7 @@ impl RraPtr {
     }
 
     #[cfg(test)]
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, Error> {
         encode_with(|w| self.write_to(w))
     }
 
@@ -1037,11 +1041,12 @@ impl RrdFile<'_> {
         compute_layout(self.head.ds_cnt, self.head.rra_cnt, self.rows)
     }
 
-    /// Writes the whole file image. Fails with `InvalidInput` if the section
-    /// counts are inconsistent with the header or if the layout overflows;
-    /// propagates any underlying writer error. On success exactly
-    /// `layout().total_len` bytes have been written.
-    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> io::Result<()> {
+    /// Writes the whole file image. Fails with [`Error::InternalInvariant`] if the
+    /// section counts are inconsistent with the header or if the layout
+    /// overflows (a crate bug, not caller input); underlying writer errors
+    /// propagate as [`Error::Io`]. On success exactly `layout().total_len` bytes
+    /// have been written.
+    pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         let expected_cdp = self.head.ds_cnt.checked_mul(self.head.rra_cnt);
         let consistent = self.ds_defs.len() as u64 == self.head.ds_cnt
             && self.rra_defs.len() as u64 == self.head.rra_cnt
@@ -1050,14 +1055,14 @@ impl RrdFile<'_> {
             && self.rra_ptrs.len() as u64 == self.head.rra_cnt
             && self.rows.len() as u64 == self.head.rra_cnt;
         if !consistent {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "inconsistent RrdFile section counts",
+            // P112: internal invariant (build_image validates the spec first).
+            return Err(Error::InternalInvariant(
+                "inconsistent RrdFile section counts".into(),
             ));
         }
         let layout = self
             .layout()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file layout overflows"))?;
+            .ok_or_else(|| Error::InternalInvariant("file layout overflows".into()))?;
 
         write_magic(w)?;
         self.head.write_to(w)?;
@@ -1258,7 +1263,7 @@ mod tests {
     fn writer_write_ulong_rejects_values_above_the_native_range_on_32_bit() {
         let mut w = AlignedWriter::new(Vec::new());
         let err = w.write_ulong(u64::from(u32::MAX) + 1).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     #[cfg(target_pointer_width = "32")]
@@ -1266,9 +1271,9 @@ mod tests {
     fn writer_write_time_t_rejects_values_above_the_native_range_on_32_bit() {
         let mut w = AlignedWriter::new(Vec::new());
         let err = w.write_time_t(i64::from(i32::MAX) + 1).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
         let err = w.write_time_t(i64::from(i32::MIN) - 1).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     #[test]
@@ -1877,7 +1882,10 @@ mod tests {
         for limit in [0usize, 5, 100, 500, total - 1] {
             let mut w = AlignedWriter::new(FailingWriter { limit, written: 0 });
             let err = file.write_to(&mut w).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::WriteZero, "limit={limit}");
+            assert!(
+                matches!(err, Error::Io(ref e) if e.kind() == io::ErrorKind::WriteZero),
+                "limit={limit}: got {err:?}"
+            );
         }
     }
 
@@ -1905,7 +1913,7 @@ mod tests {
         let err = file
             .write_to(&mut AlignedWriter::new(Vec::new()))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
 
         let mut head = p.head.clone();
         head.rra_cnt = 3; // rra_defs/rows/ptrs too short
@@ -1922,7 +1930,7 @@ mod tests {
         let err = file
             .write_to(&mut AlignedWriter::new(Vec::new()))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
 
         // pdp_preps longer than ds_cnt
         let mut pdps = p.pdps.clone();
@@ -1943,7 +1951,7 @@ mod tests {
         let err = file
             .write_to(&mut AlignedWriter::new(Vec::new()))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
 
         // cdp_preps longer than ds_cnt * rra_cnt
         let mut cdps = p.cdps.clone();
@@ -1963,7 +1971,7 @@ mod tests {
         let err = file
             .write_to(&mut AlignedWriter::new(Vec::new()))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
 
         // rra_ptrs shorter than rra_cnt
         let ptrs = &p.ptrs[..1];
@@ -1980,7 +1988,7 @@ mod tests {
         let err = file
             .write_to(&mut AlignedWriter::new(Vec::new()))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
 
         // rows shorter than rra_cnt
         let short_rows = &rows[..1];
@@ -1997,7 +2005,7 @@ mod tests {
         let err = file
             .write_to(&mut AlignedWriter::new(Vec::new()))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     #[test]
@@ -2007,7 +2015,7 @@ mod tests {
         let file = sample_file(&p, &rows);
         let mut w = AlignedWriter::new(Vec::new());
         let err = file.write_to(&mut w).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     #[test]
