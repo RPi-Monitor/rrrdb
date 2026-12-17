@@ -234,3 +234,59 @@ fn fuzz_spec_validate_never_panics() {
         let _ = spec.validate();
     }
 }
+
+#[test]
+fn fuzz_time_resolve_time_never_panics_and_keeps_contract() {
+    // P111 regression replay of the `fuzz_time` cargo-fuzz target: temporal
+    // resolution on near-valid files with extreme timestamps must return a
+    // structured Result, never panic, and keep the ResolvedTime invariants.
+    let dir = temp_dir("p71", "time");
+    let base = valid_image(&dir.path().join("base.rrd"));
+    for case in 0..CASES {
+        let mut rng = Rng::new(case_seed(5, case));
+        let img = mutate(&mut rng, &base, 64);
+        let Ok(state) = RrdState::from_bytes(&img) else {
+            continue;
+        };
+        let at = match rng.below(4) {
+            0 => i64::MAX,
+            1 => i64::MIN,
+            2 => -(rng.next_u64() as i64), // pre-epoch timestamp
+            _ => rng.next_u64() as i64,
+        };
+        let ts = if rng.below(2) == 0 {
+            Timestamp::At(at)
+        } else {
+            Timestamp::Now
+        };
+        if let Ok(r) = state.resolve_time(ts) {
+            assert!(r.at > state.last_up, "case {case}: at <= last_up");
+            assert!(r.elapsed > 0, "case {case}: elapsed == 0");
+            assert_eq!(r.elapsed, (r.at - state.last_up) as u64, "case {case}");
+            assert_eq!(r.steps_elapsed, r.elapsed / state.pdp_step, "case {case}");
+            assert_eq!(
+                r.elapsed,
+                r.steps_elapsed * state.pdp_step + r.step_offset,
+                "case {case}"
+            );
+            assert!(r.step_offset < state.pdp_step, "case {case}");
+        }
+    }
+}
+
+#[test]
+fn fuzz_time_raw_bytes_never_panic() {
+    // Purely random input files through resolve_time as well.
+    for case in 0..CASES {
+        let mut rng = Rng::new(case_seed(6, case));
+        let len = rng.below(4096);
+        let mut buf = vec![0u8; len as usize];
+        for b in &mut buf {
+            *b = rng.next_u64() as u8;
+        }
+        if let Ok(state) = RrdState::from_bytes(&buf) {
+            let _ = state.resolve_time(Timestamp::At(rng.next_u64() as i64));
+            let _ = state.resolve_time(Timestamp::Now);
+        }
+    }
+}

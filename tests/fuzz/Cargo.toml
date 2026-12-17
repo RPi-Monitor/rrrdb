@@ -38,3 +38,9 @@ name = "fuzz_spec"
 path = "fuzz_targets/fuzz_spec.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_time"
+path = "fuzz_targets/fuzz_time.rs"
+test = false
+doc = false
