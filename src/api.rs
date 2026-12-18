@@ -136,29 +136,38 @@ pub struct DataSourceSpec {
     pub max: Option<f64>,
 }
 
+/// Returns why `name` is not a valid data source name, or `None` when it is.
+///
+/// The rule is shared with the file reader so that a file accepted by
+/// [`crate::RrdState`] cannot expose a DS name that `create` would reject.
+pub(crate) fn ds_name_error(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("data source name is empty".into());
+    }
+    if name.len() > DS_NAME_MAX_LEN {
+        return Some(format!(
+            "data source name too long ({} > {DS_NAME_MAX_LEN} bytes)",
+            name.len()
+        ));
+    }
+    // Character set observed on the rrdtool oracle: [a-zA-Z0-9_-] only
+    // (space, '.', ':', '/', '@', non-ASCII are rejected by rrdtool create).
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Some(format!(
+            "data source name '{name}' must use only [a-zA-Z0-9_-]"
+        ));
+    }
+    None
+}
+
 impl DataSourceSpec {
     /// Validates the invariants of a DS specification.
     pub fn validate(&self) -> Result<(), Error> {
-        if self.name.is_empty() {
-            return Err(Error::InvalidSpec("data source name is empty".into()));
-        }
-        if self.name.len() > DS_NAME_MAX_LEN {
-            return Err(Error::InvalidSpec(format!(
-                "data source name too long ({} > {DS_NAME_MAX_LEN} bytes)",
-                self.name.len()
-            )));
-        }
-        // Character set observed on the rrdtool oracle: [a-zA-Z0-9_-] only
-        // (space, '.', ':', '/', '@', non-ASCII are rejected by rrdtool create).
-        if !self
-            .name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Err(Error::InvalidSpec(format!(
-                "data source name '{}' must use only [a-zA-Z0-9_-]",
-                self.name
-            )));
+        if let Some(msg) = ds_name_error(&self.name) {
+            return Err(Error::InvalidSpec(msg));
         }
         if self.heartbeat == 0 {
             return Err(Error::InvalidSpec(format!(

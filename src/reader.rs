@@ -2,16 +2,17 @@
 //!
 //! [`RrdState::open`] loads a file from disk and [`RrdState::from_bytes`]
 //! parses an in-memory image. Both fully validate the structure — magic,
-//! version, `float_cookie`, section counts, every header structure, ring
-//! buffer indices and the exact input length against the computed layout —
-//! and reject anything inconsistent with [`Error::CorruptFile`] (read
-//! failures surface as [`Error::Io`]).
+//! version, `float_cookie`, section counts, every header structure, DS names
+//! (same rules as `create`), `last_up_usec` range, ring buffer indices and
+//! the exact input length against the computed layout — and reject anything
+//! inconsistent with [`Error::CorruptFile`] (read failures surface as
+//! [`Error::Io`]).
 
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
-use crate::api::{ConsolidationFunction, DsType, Timestamp, MAX_FILE_SIZE};
+use crate::api::{ds_name_error, ConsolidationFunction, DsType, Timestamp, MAX_FILE_SIZE};
 use crate::error::Error;
 use crate::format::{
     self, AlignedReader, CdpPrep, DsDef, FileLayout, LiveHead, PdpPrep, RraDef, RraPtr, StatHead,
@@ -21,10 +22,14 @@ use crate::time_seq::{resolve_update_time, ResolvedTime};
 /// Number of doubles in a `scratch[10]` / `par[10]` array of the RRD format.
 pub const SCRATCH_LEN: usize = format::PAR_COUNT;
 
+/// Microseconds in one second: upper bound (exclusive) of `last_up_usec`.
+const USEC_PER_SECOND: u64 = 1_000_000;
+
 /// One data source definition read from an RRD file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DsDefInfo {
-    /// DS name (`ds_nam[20]`).
+    /// DS name (`ds_nam[20]`), validated like `create`: 1..=19 bytes from
+    /// `[A-Za-z0-9_-]`.
     pub name: String,
     /// DS type. V1 reads only `GAUGE` and `DERIVE` (ADR-003); any other type
     /// stored in the file is rejected with [`Error::UnsupportedDsType`].
@@ -77,7 +82,8 @@ pub struct RrdState {
     pub pdp_step: u64,
     /// Timestamp of the last update, in seconds (`last_up`).
     pub last_up: i64,
-    /// Microsecond part of the last update (`last_up_usec`).
+    /// Microsecond part of the last update (`last_up_usec`), in
+    /// `0..USEC_PER_SECOND`.
     pub last_up_usec: u64,
     /// Data source definitions, in file order.
     pub ds_defs: Vec<DsDefInfo>,
@@ -181,9 +187,10 @@ impl RrdState {
     /// Parses and validates an in-memory RRD file image.
     ///
     /// The whole structure is checked: magic/version/`float_cookie`, section
-    /// counts, every header structure, ring buffer indices and the exact
-    /// input length against the computed layout. Any inconsistency is
-    /// rejected with [`Error::CorruptFile`].
+    /// counts, every header structure, DS names (non-empty, at most 19 bytes
+    /// of `[A-Za-z0-9_-]`, NUL-padded), `last_up_usec` below one second, ring
+    /// buffer indices and the exact input length against the computed layout.
+    /// Any inconsistency is rejected with [`Error::CorruptFile`].
     pub fn from_bytes(bytes: &[u8]) -> Result<RrdState, Error> {
         let mut r = AlignedReader::new(bytes);
         format::read_magic(&mut r).map_err(format_corrupt)?;
@@ -246,6 +253,12 @@ impl RrdState {
         }
 
         let live = LiveHead::read_from(&mut r).map_err(format_corrupt)?;
+        if live.last_up_usec >= USEC_PER_SECOND {
+            return Err(corrupt(format!(
+                "live_head: last_up_usec {} must be < {USEC_PER_SECOND}",
+                live.last_up_usec
+            )));
+        }
         let mut pdp_raw = Vec::with_capacity(ds_cnt);
         for _ in 0..ds_cnt {
             pdp_raw.push(PdpPrep::read_from(&mut r).map_err(format_corrupt)?);
@@ -274,11 +287,24 @@ impl RrdState {
         let mut names = HashSet::with_capacity(ds_cnt);
         let mut ds_defs = Vec::with_capacity(ds_cnt);
         for (i, d) in ds_raw.iter().enumerate() {
+            let name_bytes = d.name.as_bytes();
+            let name_end = name_bytes
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(name_bytes.len());
+            if name_bytes[name_end..].iter().any(|&b| b != 0) {
+                return Err(corrupt(format!(
+                    "ds_def[{i}]: name has non-zero bytes after NUL"
+                )));
+            }
             let name = d
                 .name
                 .as_str()
                 .ok_or_else(|| corrupt(format!("ds_def[{i}]: name is not valid UTF-8")))?
                 .to_string();
+            if let Some(msg) = ds_name_error(&name) {
+                return Err(corrupt(format!("ds_def[{i}]: {msg}")));
+            }
             if !names.insert(name.clone()) {
                 return Err(corrupt(format!(
                     "ds_def[{i}]: duplicate data source name '{name}'"
@@ -800,6 +826,89 @@ mod tests {
             matches!(err, Error::CorruptFile(ref m) if m.contains("duplicate")),
             "got {err:?}"
         );
+    }
+
+    fn fixed_name(content: &[u8]) -> FixedStr<DS_NAM_LEN> {
+        let mut bytes = [0u8; DS_NAM_LEN];
+        bytes[..content.len()].copy_from_slice(content);
+        FixedStr::from_bytes(bytes)
+    }
+
+    #[test]
+    fn from_bytes_rejects_empty_or_too_long_ds_names() {
+        let rows = vec![10u64];
+        for (content, expected) in [(&b""[..], "empty"), (&[b'a'; DS_NAM_LEN][..], "too long")] {
+            let mut p = build_parts(1, 1, &rows);
+            p.ds[0].name = fixed_name(content);
+            let buf = encode_file(&p, &rows);
+            let err = RrdState::from_bytes(&buf).unwrap_err();
+            assert!(
+                matches!(err, Error::CorruptFile(ref m) if m.contains(expected)),
+                "content={content:?}: got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_bytes_accepts_ds_name_at_max_length() {
+        let rows = vec![10u64];
+        let mut p = build_parts(1, 1, &rows);
+        let max_name = vec![b'a'; crate::DS_NAME_MAX_LEN];
+        p.ds[0].name = fixed_name(&max_name);
+        let buf = encode_file(&p, &rows);
+        let st = RrdState::from_bytes(&buf).unwrap();
+        assert_eq!(st.ds_defs[0].name.len(), crate::DS_NAME_MAX_LEN);
+    }
+
+    #[test]
+    fn from_bytes_rejects_ds_name_with_invalid_charset() {
+        let rows = vec![10u64];
+        for bad in ["a b", "a.b", "a:b", "a/b", "a@b", "é"] {
+            let mut p = build_parts(1, 1, &rows);
+            p.ds[0].name = fixed_name(bad.as_bytes());
+            let buf = encode_file(&p, &rows);
+            let err = RrdState::from_bytes(&buf).unwrap_err();
+            assert!(
+                matches!(err, Error::CorruptFile(ref m) if m.contains("must use only")),
+                "name={bad:?}: got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_bytes_rejects_ds_name_with_data_after_nul() {
+        let rows = vec![10u64];
+        let mut p = build_parts(1, 1, &rows);
+        p.ds[0].name = fixed_name(b"a\0b");
+        let buf = encode_file(&p, &rows);
+        let err = RrdState::from_bytes(&buf).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("after NUL")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_bytes_rejects_last_up_usec_at_or_above_one_second() {
+        let rows = vec![10u64];
+        let mut p = build_parts(1, 1, &rows);
+        p.live.last_up_usec = USEC_PER_SECOND;
+        let buf = encode_file(&p, &rows);
+        let err = RrdState::from_bytes(&buf).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("last_up_usec")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_bytes_accepts_last_up_usec_below_one_second() {
+        let rows = vec![10u64];
+        let mut p = build_parts(1, 1, &rows);
+        p.live.last_up_usec = USEC_PER_SECOND - 1;
+        let buf = encode_file(&p, &rows);
+        let st = RrdState::from_bytes(&buf).unwrap();
+        assert_eq!(st.last_up_usec, USEC_PER_SECOND - 1);
     }
 
     #[test]
