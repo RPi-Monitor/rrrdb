@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P114 — Validation des noms DS et de `last_up_usec`** : [plan P114](roadmap/01-ponytail-audit/P114-plan-validate-reader-ds-fields.md)
+- **P115 — Compteurs de préparation forgés** : [plan P115](roadmap/01-ponytail-audit/P115-plan-validate-prep-counters.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P113 (2026-12-18).
+- **Dernière étape validée :** P114 (2026-12-18).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P114 | 15 | [Validation des noms DS et de `last_up_usec`](roadmap/01-ponytail-audit/P114-plan-validate-reader-ds-fields.md) |
 | P115 | 16 | [Compteurs de préparation forgés](roadmap/01-ponytail-audit/P115-plan-validate-prep-counters.md) |
 | P116 | 17 | [Horodatages pré-epoch](roadmap/01-ponytail-audit/P116-plan-pre-epoch-updates.md) |
 | P117 | 18 | [Option `--skip-docker` et rapports](roadmap/01-ponytail-audit/P117-plan-skip-reports-flag.md) |
