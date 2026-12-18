@@ -70,6 +70,12 @@ before the failed call, and the update can simply be retried.
   remain in the directory. It is harmless: temp names are unique per
   process and per call, `update` never renames a foreign temp over the
   target, and the `.rrd` file itself is untouched.
+- Temp and `.lock` sidecar names are built from the raw (possibly
+  non-UTF-8) target name and capped at `NAME_MAX` (255 bytes) with a
+  hash of the full name, so any valid path works whatever its length
+  (P113). Cleanup only ever removes a temp file created by the current
+  call: on a name collision the write retries with a fresh name and
+  leaves the foreign file untouched.
 
 ## Concurrency
 

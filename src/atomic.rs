@@ -49,21 +49,71 @@ pub(crate) fn open_tmp_file(tmp: &Path) -> io::Result<std::fs::File> {
     OpenOptions::new().write(true).create_new(true).open(tmp)
 }
 
+/// Maximum length of a single file name on the supported filesystems
+/// (`NAME_MAX` on ext4/tmpfs/…): generated side names never exceed it.
+const NAME_MAX: usize = 255;
+
+/// Suffix of our temp files, appended after the (possibly capped) target
+/// name: `.{name}.rrrdb-tmp-{pid}-{counter}`.
+const TMP_SUFFIX: &str = ".rrrdb-tmp";
+
+/// Max attempts to find a free temp name: each attempt draws a fresh
+/// counter value, so a collision can only come from a foreign file (e.g. a
+/// stale temp of a crashed process whose pid was recycled).
+const MAX_TMP_ATTEMPTS: u32 = 8;
+
+/// Builds `head + tail` as an [`OsString`](std::ffi::OsString), capped at
+/// [`NAME_MAX`] bytes.
+///
+/// When the concatenation fits, the raw — possibly non-UTF-8 — `head` is
+/// kept verbatim. Otherwise `head` is replaced by a lossy prefix plus a
+/// 64-bit hash of its raw bytes, so the result stays a valid file name,
+/// unique per `head`, within the limit.
+fn fit_name(head: &std::ffi::OsStr, tail: &str) -> std::ffi::OsString {
+    let budget = NAME_MAX.saturating_sub(tail.len());
+    if head.len() <= budget {
+        let mut name = std::ffi::OsString::with_capacity(head.len() + tail.len());
+        name.push(head);
+        name.push(tail);
+        name
+    } else {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        head.hash(&mut hasher);
+        let hashed = format!("-{:016x}", hasher.finish());
+        let lossy = head.to_string_lossy();
+        // Back off to a char boundary so the slice stays valid UTF-8.
+        let end = lossy.floor_char_boundary(budget.saturating_sub(hashed.len()).min(lossy.len()));
+        let mut name = std::ffi::OsString::with_capacity(NAME_MAX);
+        name.push(&lossy[..end]);
+        name.push(&hashed);
+        name.push(tail);
+        name
+    }
+}
+
 /// Builds the temporary-file path used by the atomic write: same directory
 /// as `path` (same filesystem, so `rename` is atomic), hidden, and unique
 /// per process and per call.
+///
+/// The name is built from the raw [`OsStr`] bytes — any valid, possibly
+/// non-UTF-8, file name is accepted — and capped at `NAME_MAX` bytes (see
+/// [`fit_name`]); only a path without a file name (e.g. `/`) is rejected.
 pub(crate) fn temp_path_for(path: &Path) -> Result<PathBuf, Error> {
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
     let file_name = path
         .file_name()
-        .and_then(|n| n.to_str())
         .ok_or_else(|| Error::InvalidSpec(format!("invalid target path: {}", path.display())))?;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    Ok(dir.join(format!(
-        ".{file_name}.rrrdb-tmp-{}-{}",
+    let tail = format!(
+        "{TMP_SUFFIX}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
-    )))
+    );
+    let mut head = std::ffi::OsString::from(".");
+    head.push(file_name);
+    Ok(dir.join(fit_name(&head, &tail)))
 }
 
 /// Metadata of an existing target that the atomic replace must keep
@@ -164,15 +214,13 @@ fn lock_path_for(path: &Path) -> Result<PathBuf, Error> {
     let (resolved, _meta) = resolve_target(path)?;
     // Same contract as `temp_path_for`: a path without a file name (e.g.
     // "/") is an invalid target, rejected before touching the filesystem.
-    if resolved.file_name().is_none() {
-        return Err(Error::InvalidSpec(format!(
-            "invalid target path: {}",
-            path.display()
-        )));
-    }
-    let mut lock_path = resolved.into_os_string();
-    lock_path.push(".lock");
-    Ok(PathBuf::from(lock_path))
+    let file_name = resolved
+        .file_name()
+        .ok_or_else(|| Error::InvalidSpec(format!("invalid target path: {}", path.display())))?;
+    // The sidecar name is capped at NAME_MAX like the temp name, so a
+    // target near NAME_MAX stays lockable.
+    let dir = resolved.parent().unwrap_or_else(|| Path::new(""));
+    Ok(dir.join(fit_name(file_name, ".lock")))
 }
 
 /// Acquires the per-file writer lock for `path`, creating the sidecar
@@ -231,20 +279,25 @@ fn publish_no_replace(tmp: &Path, path: &Path) -> Result<(), Error> {
 /// Core of the atomic write, with an injectable temp-file opener so tests
 /// can fail each phase independently (P46 fault injection).
 ///
+/// The opener must create the temp with `create_new` semantics: an `Ok`
+/// return means the file was created by this call, and only such a file is
+/// ever removed by the cleanup below — a foreign file squatting on a temp
+/// name is never deleted. On `AlreadyExists` the write is retried with a
+/// fresh temp name, up to [`MAX_TMP_ATTEMPTS`] times.
+///
 /// When `replace` is `true`, an existing symlink is resolved and its target's
 /// metadata is carried over before `rename(2)` swaps the file. When `replace`
 /// is `false` (P104), the temp file is published via [`publish_no_replace`]
-/// (`hard_link`), so a concurrently created target is never overwritten. On
-/// completion or error, the temporary entry is removed.
+/// (`hard_link`), so a concurrently created target is never overwritten.
 pub(crate) fn write_atomic_with<W, F, G>(
     path: &Path,
     replace: bool,
-    open_tmp: F,
+    mut open_tmp: F,
     write: G,
 ) -> Result<(), Error>
 where
     W: SyncWrite,
-    F: FnOnce(&Path) -> io::Result<W>,
+    F: FnMut(&Path) -> io::Result<W>,
     G: FnOnce(&mut W) -> Result<(), Error>,
 {
     let (path, target) = if replace {
@@ -252,9 +305,29 @@ where
     } else {
         (path.to_path_buf(), None)
     };
-    let tmp = temp_path_for(&path)?;
+    let mut tmp = PathBuf::new();
+    let mut created = false;
     let result = (|| -> Result<(), Error> {
-        let mut file = open_tmp(&tmp)?;
+        let mut file = None;
+        for _ in 0..MAX_TMP_ATTEMPTS {
+            tmp = temp_path_for(&path)?;
+            match open_tmp(&tmp) {
+                Ok(f) => {
+                    created = true;
+                    file = Some(f);
+                    break;
+                }
+                // Name taken by a foreign file: retry with a fresh name.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut file = file.ok_or_else(|| {
+            Error::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "could not create a unique temporary file",
+            ))
+        })?;
         if let Some(meta) = &target {
             meta.apply(&tmp)?;
         }
@@ -267,9 +340,12 @@ where
         }
         Ok(())
     })();
-    // Best-effort cleanup: `hard_link` keeps `tmp` on success and any error
-    // before `rename` may leave `tmp` behind; after `rename` this is a no-op.
-    let _ = std::fs::remove_file(&tmp);
+    // Best-effort cleanup, only of a temp file this call created: after
+    // `rename` this is a no-op, after `hard_link` the temp is unlinked, and
+    // a foreign file at a colliding name was never touched.
+    if created {
+        let _ = std::fs::remove_file(&tmp);
+    }
     result
 }
 
@@ -282,7 +358,7 @@ pub(crate) fn write_bytes_atomic_with<W, F>(
 ) -> Result<(), Error>
 where
     W: SyncWrite,
-    F: FnOnce(&Path) -> io::Result<W>,
+    F: FnMut(&Path) -> io::Result<W>,
 {
     write_atomic_with(path, true, open_tmp, |file| {
         file.write_all(bytes)?;
@@ -341,7 +417,7 @@ pub(crate) mod testkit {
     pub(crate) fn open_real_then_inject(
         fail_write: bool,
         fail_sync: bool,
-    ) -> impl FnOnce(&Path) -> io::Result<InjectSink> {
+    ) -> impl FnMut(&Path) -> io::Result<InjectSink> {
         move |tmp| {
             let file = std::fs::OpenOptions::new()
                 .write(true)
@@ -388,6 +464,211 @@ mod tests {
     fn temp_path_for_rejects_path_without_file_name() {
         let err = temp_path_for(Path::new("/")).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn temp_path_for_accepts_non_utf8_file_name() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"caf\xE9.rrd");
+        let p = temp_path_for(&Path::new("/some/dir").join(raw)).unwrap();
+        assert_eq!(p.parent().unwrap(), Path::new("/some/dir"));
+        let name = p.file_name().unwrap().as_encoded_bytes();
+        assert!(
+            name.starts_with(b".caf\xE9.rrd.rrrdb-tmp-"),
+            "raw non-UTF-8 bytes must be preserved: {name:?}"
+        );
+    }
+
+    #[test]
+    fn fit_name_keeps_short_and_boundary_names_verbatim() {
+        use std::ffi::{OsStr, OsString};
+        let tail = ".rrrdb-tmp-1-0"; // 14 bytes → budget = 255 - 14 = 241
+        let short = fit_name(OsStr::new(".x.rrd"), tail);
+        assert_eq!(short, OsString::from(".x.rrd.rrrdb-tmp-1-0"));
+        // Exactly at the boundary (head of 241 bytes): kept verbatim,
+        // total == NAME_MAX.
+        let exact = format!(".{}", "n".repeat(240));
+        let name = fit_name(OsStr::new(&exact), tail);
+        assert_eq!(name, OsString::from(format!("{exact}{tail}")));
+        assert_eq!(name.len(), NAME_MAX);
+    }
+
+    #[test]
+    fn fit_name_caps_long_names_with_prefix_and_hash() {
+        use std::ffi::OsStr;
+        let tail = ".rrrdb-tmp-1-0";
+        // One byte over the boundary: truncated to a prefix + hash.
+        let over = format!(".{}", "n".repeat(241));
+        let name = fit_name(OsStr::new(&over), tail);
+        assert!(name.len() <= NAME_MAX, "temp name too long: {}", name.len());
+        let s = name.to_str().unwrap();
+        assert!(s.starts_with(".nnn"), "keeps a prefix of the target name");
+        assert!(s.ends_with(tail), "keeps the unique tail");
+        // The hash keeps distinct long names distinct.
+        let a = fit_name(OsStr::new(&"a".repeat(300)), tail);
+        let b = fit_name(OsStr::new(&"b".repeat(300)), tail);
+        assert!(a.len() <= NAME_MAX && b.len() <= NAME_MAX);
+        assert_ne!(a, b, "hash must distinguish different long names");
+    }
+
+    #[test]
+    fn fit_name_truncates_multibyte_and_non_utf8_names_safely() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        // tail is 15 bytes → budget 240, cut at 240-17=223: an odd offset,
+        // mid-char for "é" (2 bytes) — the cut must back off to a char
+        // boundary, keeping the result valid UTF-8.
+        let tail = ".rrrdb-tmp-12-3";
+        let name = fit_name(OsStr::new(&"é".repeat(200)), tail);
+        assert!(name.len() <= NAME_MAX);
+        assert!(name.to_str().is_some(), "truncation must stay valid UTF-8");
+        // Non-UTF-8 long name: lossy prefix + hash, still a valid file name.
+        let bytes = [b'x', 0xE9, b'y'].repeat(100);
+        let raw = OsStr::from_bytes(&bytes);
+        let name = fit_name(raw, tail);
+        assert!(name.len() <= NAME_MAX);
+        assert!(name.to_str().is_some(), "lossy prefix must be valid UTF-8");
+    }
+
+    #[test]
+    fn lock_path_for_caps_sidecar_name_at_name_max() {
+        let p = lock_path_for(Path::new("/some/dir/x.rrd")).unwrap();
+        assert_eq!(p, Path::new("/some/dir/x.rrd.lock"));
+        let long = "a".repeat(250);
+        let p = lock_path_for(&Path::new("/some/dir").join(&long)).unwrap();
+        let name = p.file_name().unwrap();
+        assert!(name.len() <= NAME_MAX, "lock name too long: {}", name.len());
+        assert!(name.as_encoded_bytes().ends_with(b".lock"));
+    }
+
+    #[test]
+    fn write_bytes_atomic_accepts_non_utf8_target_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = test_dir("non_utf8");
+        let path = dir.join(std::ffi::OsStr::from_bytes(b"ba\xF0.rrd"));
+        write_bytes_atomic(&path, b"data").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"data");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp leak");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_accepts_target_name_near_name_max() {
+        let dir = test_dir("long_name");
+        // 250 chars: valid file name, but the raw temp name would exceed
+        // NAME_MAX without the capping in `fit_name`.
+        let path = dir.join("a".repeat(250));
+        write_bytes_atomic(&path, b"data").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"data");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp leak");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_with_retries_on_temp_name_collision_and_keeps_foreign_file() {
+        let dir = test_dir("collision");
+        let path = dir.join("x.bin");
+        let mut squatted = None;
+        let mut first = true;
+        write_atomic_with(
+            &path,
+            true,
+            |tmp| {
+                if first {
+                    first = false;
+                    squatted = Some(tmp.to_path_buf());
+                    // A foreign file already occupies this temp name (e.g.
+                    // a stale temp from a crashed process with a recycled
+                    // pid): `create_new` then fails with EEXIST.
+                    std::fs::write(tmp, b"foreign")?;
+                }
+                open_tmp_file(tmp)
+            },
+            |file| {
+                file.write_all(b"ours")?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        let squatted = squatted.unwrap();
+        assert_eq!(
+            std::fs::read(&squatted).unwrap(),
+            b"foreign",
+            "the foreign file at the colliding temp name must survive"
+        );
+        // Target + the foreign squatter: no temp of ours left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_with_never_removes_a_file_it_did_not_create() {
+        let dir = test_dir("no_delete_foreign");
+        let path = dir.join("x.bin");
+        let mut squatted = None;
+        let err = write_atomic_with::<std::fs::File, _, _>(
+            &path,
+            true,
+            |tmp| {
+                squatted = Some(tmp.to_path_buf());
+                std::fs::write(tmp, b"foreign")?;
+                // EACCES: the open fails after the foreign file was created.
+                Err(io::Error::from_raw_os_error(13))
+            },
+            |_file| Ok(()),
+        )
+        .unwrap_err();
+        match &err {
+            // The original EACCES must propagate — not a retry-then-
+            // AlreadyExists rewrite of the failure.
+            Error::Io(e) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "got {e:?}"),
+            other => panic!("expected Io(PermissionDenied), got {other:?}"),
+        }
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(squatted.unwrap()).unwrap(),
+            b"foreign",
+            "cleanup must not delete a file this call did not create"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_with_fails_cleanly_when_all_temp_names_are_taken() {
+        let dir = test_dir("all_collide");
+        let path = dir.join("x.bin");
+        let mut squatters = Vec::new();
+        let err = write_atomic_with::<std::fs::File, _, _>(
+            &path,
+            true,
+            |tmp| {
+                squatters.push(tmp.to_path_buf());
+                std::fs::write(tmp, b"foreign")?;
+                open_tmp_file(tmp) // always EEXIST: the squatter is there
+            },
+            |_file| Ok(()),
+        )
+        .unwrap_err();
+        match &err {
+            Error::Io(e) => assert_eq!(e.kind(), io::ErrorKind::AlreadyExists),
+            other => panic!("expected Io(AlreadyExists), got {other:?}"),
+        }
+        assert!(!path.exists());
+        assert_eq!(squatters.len(), MAX_TMP_ATTEMPTS as usize);
+        for s in &squatters {
+            assert_eq!(
+                std::fs::read(s).unwrap(),
+                b"foreign",
+                "foreign file must survive"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            MAX_TMP_ATTEMPTS as usize
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

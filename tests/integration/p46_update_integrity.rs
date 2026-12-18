@@ -158,12 +158,11 @@ fn update_in_readonly_directory_fails_cleanly_then_recovers() {
 
 #[test]
 #[cfg(unix)]
-fn update_with_overlong_temp_name_fails_cleanly() {
-    // Root-proof create-phase injection through the public API: the temp
-    // name is ".{file}.rrrdb-tmp-{pid}-{n}". With a 254-char file name
-    // (still <= NAME_MAX, so the file itself is creatable/readable) the
-    // temp name exceeds NAME_MAX (255), so creating the temp file fails
-    // with ENAMETOOLONG even when running as root (docker CI images).
+fn update_with_long_file_name_succeeds() {
+    // P113: a file name near NAME_MAX (254 chars, still a valid file name)
+    // must not be rejected because of its name — the temp name and the
+    // `.lock` sidecar name are capped at NAME_MAX (prefix + hash of the
+    // target name), and non-UTF-8 names are accepted as-is.
     let dir = temp_dir("p46_it", "longname");
     let short = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
@@ -175,39 +174,30 @@ fn update_with_overlong_temp_name_fails_cleanly() {
     )
     .unwrap();
 
-    // Rename to a 254-char name: `create`/`update` can no longer make a
-    // temp file, but the file itself stays readable.
+    // Rename to a 254-char name: the file itself stays valid, and the
+    // capped temp/lock sidecar names keep `update` working.
     let long_name = format!("{}.rrd", "x".repeat(250));
     assert_eq!(long_name.len(), 254);
     let path = dir.path().join(&long_name);
     std::fs::rename(&short, &path).unwrap();
-    let before = std::fs::read(&path).unwrap();
 
-    let err = update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(7.0)]).unwrap_err();
-    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+    update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(7.0)]).unwrap();
 
-    // Invariants: file byte-identical, still valid, no temp leak.
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        before,
-        "file must be untouched"
-    );
     let st = RrdState::open(&path).unwrap();
-    assert_eq!(st.last_up, base + 10, "file must still be a valid RRD");
-    assert!(
-        temp_leaks(dir.path()).is_empty(),
-        "no temp file must remain"
-    );
-
-    // Recovery: with a normal name again, the same update applies.
-    std::fs::rename(&path, &short).unwrap();
-    update(&short, Timestamp::At(base + 20), &[UpdateValue::Value(7.0)]).unwrap();
-    let st = RrdState::open(&short).unwrap();
-    assert_eq!(st.last_up, base + 20);
+    assert_eq!(st.last_up, base + 20, "file must be updated in place");
     // post_int = (base+20) % 10 = 0 → PDP_val = 0; last_ds carries the value.
     assert_eq!(st.pdp_preps[0].last_ds, "7");
     assert_eq!(st.pdp_preps[0].scratch[1], 0.0);
     assert_eq!(st.rra_ptrs, vec![2]);
+    // No temp leak, and no generated name exceeds NAME_MAX.
+    assert!(
+        temp_leaks(dir.path()).is_empty(),
+        "no temp file must remain"
+    );
+    for e in std::fs::read_dir(dir.path()).unwrap() {
+        let n = e.unwrap().file_name();
+        assert!(n.len() <= 255, "no name may exceed NAME_MAX: {n:?}");
+    }
 }
 
 // ============================================================================

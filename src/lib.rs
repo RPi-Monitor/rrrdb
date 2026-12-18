@@ -347,7 +347,7 @@ fn write_image_atomic_with<W, F>(
 ) -> Result<(), Error>
 where
     W: atomic::SyncWrite,
-    F: FnOnce(&Path) -> io::Result<W>,
+    F: FnMut(&Path) -> io::Result<W>,
 {
     atomic::write_atomic_with(path, replace, open_tmp, |file| write_image_to(file, image))
 }

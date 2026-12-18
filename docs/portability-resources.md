@@ -46,7 +46,7 @@ i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
 | Nested existing subdirectory | Works |
 | Missing parent directory | `Error::Io` (no implicit `mkdir -p`) |
 | Parent is a regular file | `Error::Io` (NotADirectory) |
-| File name near `NAME_MAX` (254 chars) | File works; temp-name creation may fail with `Error::Io` if the temp name exceeds 255 chars (P46) |
+| File name near `NAME_MAX` (254 chars) | Works: the temp-file and `.lock` sidecar names are capped at 255 bytes (prefix + hash of the target name), and non-UTF-8 names are accepted (P113) |
 
 ## File sizes
 
