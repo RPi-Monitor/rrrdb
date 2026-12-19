@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P120 — Décider du fsync du répertoire parent** : [plan P120](roadmap/01-ponytail-audit/P120-plan-parent-directory-fsync.md)
+- **P121 — Exécuter les branches 32 bits en CI** : [plan P121](roadmap/01-ponytail-audit/P121-plan-32-bit-tests-in-ci.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P119 (2026-12-19).
+- **Dernière étape validée :** P120 (2026-12-19).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P120 | 21 | [Fsync du répertoire parent](roadmap/01-ponytail-audit/P120-plan-parent-directory-fsync.md) |
 | P121 | 22 | [Branches de tests 32 bits et CI](roadmap/01-ponytail-audit/P121-plan-32-bit-tests-in-ci.md) |
 | P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
 | P123 | — | [Imposer mécaniquement le seuil de couverture combinée à 100 %](roadmap/01-ponytail-audit/P123-plan-coverage-gate.md) |
