@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P121 — Exécuter les branches 32 bits en CI** : [plan P121](roadmap/01-ponytail-audit/P121-plan-32-bit-tests-in-ci.md)
+- **P123 — Imposer mécaniquement le seuil de couverture combinée à 100 %** : [plan P123](roadmap/01-ponytail-audit/P123-plan-coverage-gate.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P120 (2026-12-19).
+- **Dernière étape validée :** P120 (2026-12-19) ; P121 classée sans action le 2026-12-19.
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P121 | 22 | [Branches de tests 32 bits et CI](roadmap/01-ponytail-audit/P121-plan-32-bit-tests-in-ci.md) |
 | P123 | — | [Imposer mécaniquement le seuil de couverture combinée à 100 %](roadmap/01-ponytail-audit/P123-plan-coverage-gate.md) |
 | P124 | — | [Balayage d’hygiène : commentaires périmés et micro-nettoyages](roadmap/01-ponytail-audit/P124-plan-comment-hygiene.md) |
 | P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
