@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P117 — Option `--skip-docker` et rapports** : [plan P117](roadmap/01-ponytail-audit/P117-plan-skip-reports-flag.md)
+- **P118 — Helpers de tests dupliqués et répertoires temporaires** : [plan P118](roadmap/01-ponytail-audit/P118-plan-consolidate-test-helpers.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P116 (2026-12-19).
+- **Dernière étape validée :** P117 (2026-12-19).
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P117 | 18 | [Option `--skip-docker` et rapports](roadmap/01-ponytail-audit/P117-plan-skip-reports-flag.md) |
 | P118 | 19 | [Helpers de tests dupliqués et répertoires temporaires](roadmap/01-ponytail-audit/P118-plan-consolidate-test-helpers.md) |
 | P119 | 20 | [Plage native de `heartbeat` sur 32 bits](roadmap/01-ponytail-audit/P119-plan-heartbeat-native-range.md) |
 | P120 | 21 | [Fsync du répertoire parent](roadmap/01-ponytail-audit/P120-plan-parent-directory-fsync.md) |
