@@ -23,6 +23,8 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 | P123 | — | [Imposer mécaniquement le seuil de couverture combinée à 100 %](roadmap/01-ponytail-audit/P123-plan-coverage-gate.md) |
 | P124 | — | [Balayage d’hygiène : commentaires périmés et micro-nettoyages](roadmap/01-ponytail-audit/P124-plan-comment-hygiene.md) |
 
+**Mutation testing :** la campagne complète sur tout le crate n’est lancée qu’à la fin de la phase (P122) et avant release, jamais à chaque modification. À chaque étape, seuls les fichiers `src/*.rs` modifiés peuvent être ciblés (`cargo mutants -f <fichiers modifiés>`), afin de garder les itérations rapides.
+
 ## 2. Formats DS manquants
 
 Les plans P200–P241 définissent l’extension des formats DS. Leur contexte commun et le contrat P22 sont résumés dans le [README de phase](roadmap/02-formats-ds/README.md).
