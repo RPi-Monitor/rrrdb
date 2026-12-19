@@ -17,11 +17,11 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 | Étape | Point | Plan |
 |---|---:|---|
 | P121 | 22 | [Branches de tests 32 bits et CI](roadmap/01-ponytail-audit/P121-plan-32-bit-tests-in-ci.md) |
-| P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
 | P123 | — | [Imposer mécaniquement le seuil de couverture combinée à 100 %](roadmap/01-ponytail-audit/P123-plan-coverage-gate.md) |
 | P124 | — | [Balayage d’hygiène : commentaires périmés et micro-nettoyages](roadmap/01-ponytail-audit/P124-plan-comment-hygiene.md) |
+| P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
 
-**Mutation testing :** la campagne complète sur tout le crate n’est lancée qu’à la fin de la phase (P122) et avant release, jamais à chaque modification. À chaque étape, seuls les fichiers `src/*.rs` modifiés peuvent être ciblés (`cargo mutants -f <fichiers modifiés>`), afin de garder les itérations rapides.
+**Mutation testing :** à chaque étape, seuls les fichiers `src/*.rs` modifiés peuvent être ciblés (`cargo mutants -f <fichiers modifiés>`), afin de garder les itérations rapides. La campagne complète sur tout le crate et la porte de triage sont lancées à la fin de chaque grande phase : en P122, dernière étape de la phase 1 (après P124) ; en P240, avant la clôture documentaire P241, pour la phase 2 ; en P82, avant la livraison P90, pour la phase 3.
 
 ## 2. Formats DS manquants
 
