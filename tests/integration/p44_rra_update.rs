@@ -4,7 +4,9 @@
 //! mixed known/unknown values. Includes differential tests against the
 //! `rrdtool` oracle.
 
-use crate::common::{assert_approx_eq, create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
+use crate::common::{assert_approx_eq, create_det, spec_with_rras, temp_dir};
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+use crate::common::{assert_fetch_eq, differential_fetch};
 use rrrdb::{ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue};
 
 // --- start_pdp_offset / rra_step_cnt / update_cdp / set_bulk_values ---
@@ -155,111 +157,12 @@ fn e2e_multi_ds_multi_rra_rra_major_cdp() {
 // subsumed by the systematic P50 suite (p50_differential.rs); they are kept
 // as P44-step regression tests.
 
-/// Parsed `rrdtool fetch` rows: (timestamp, value) pairs.
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-type FetchRows = Vec<(i64, f64)>;
-
-/// Creates the same file with rrdtool and rrrdb, applies the same updates
-/// to both, and compares the parsed fetch rows.
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn differential_fetch(
-    tag: &str,
-    base: i64,
-    step: u64,
-    rra_defs: &[&str],
-    updates: &[(i64, &str)],
-    cf: &str,
-    resolution: u64,
-) -> (FetchRows, FetchRows) {
-    let dir = temp_dir("p44_it", tag);
-    let oracle = dir.path().join("oracle.rrd");
-    let ours = dir.path().join("ours.rrd");
-    let base_s = base.to_string();
-    let step_s = step.to_string();
-    let mut args = vec![
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        &step_s,
-        "--start",
-        &base_s,
-        "DS:v:GAUGE:600:U:U",
-    ];
-    for r in rra_defs {
-        args.push(r);
-    }
-    rrdtool(&args);
-    let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = rra_defs
-        .iter()
-        .map(|s| {
-            let parts: Vec<&str> = s.split(':').collect();
-            let cf = match parts[1] {
-                "AVERAGE" => ConsolidationFunction::Average,
-                "MAX" => ConsolidationFunction::Maximum,
-                "MIN" => ConsolidationFunction::Minimum,
-                "LAST" => ConsolidationFunction::Last,
-                other => panic!("unknown CF {other}"),
-            };
-            (
-                cf,
-                parts[2].parse().unwrap(),
-                parts[3].parse().unwrap(),
-                parts[4].parse().unwrap(),
-            )
-        })
-        .collect();
-    create_det(&spec_with_rras(&ours, base, step, rras)).unwrap();
-    for (ts, val) in updates {
-        rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
-        let uv = if *val == "U" {
-            UpdateValue::Unknown
-        } else {
-            UpdateValue::Value(val.parse().unwrap())
-        };
-        rrrdb::update(&ours, Timestamp::At(*ts), &[uv]).unwrap();
-    }
-    let end = base + (updates.len() as i64 + 2) * step as i64;
-    let end_s = end.to_string();
-    let res_s = resolution.to_string();
-    let of = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        cf,
-        "--start",
-        &base_s,
-        "--end",
-        &end_s,
-        "--resolution",
-        &res_s,
-    ]);
-    let mf = rrdtool(&[
-        "fetch",
-        ours.to_str().unwrap(),
-        cf,
-        "--start",
-        &base_s,
-        "--end",
-        &end_s,
-        "--resolution",
-        &res_s,
-    ]);
-    (parse_fetch(&of), parse_fetch(&mf))
-}
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn assert_fetch_eq(oracle: &[(i64, f64)], ours: &[(i64, f64)], ctx: &str) {
-    assert_eq!(oracle.len(), ours.len(), "{ctx}: row count mismatch");
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts, "{ctx}: timestamp mismatch");
-        assert_approx_eq(*ov, *mv, &format!("{ctx} ts={ots}"));
-    }
-}
-
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_pdp_cnt_3_average() {
     let base = 1_699_999_980i64; // multiple of 30 → CDP windows align on base+30, +60, ...
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_pdp3",
         base,
         10,
@@ -283,6 +186,7 @@ fn differential_pdp_cnt_3_average() {
 fn differential_max_cf() {
     let base = 1_699_999_980i64;
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_max",
         base,
         10,
@@ -307,6 +211,7 @@ fn differential_min_and_last_cf() {
     let base = 1_699_999_980i64;
     for cf in ["MIN", "LAST"] {
         let (o, m) = differential_fetch(
+            "p44_it",
             &format!("diff_{cf}"),
             base,
             10,
@@ -332,6 +237,7 @@ fn differential_unknown_mixed_with_known() {
     // base must be a multiple of 40 (pdp_cnt=4 × step=10) for CDP alignment.
     let base = 1_699_999_920i64;
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_xff",
         base,
         10,
@@ -357,6 +263,7 @@ fn differential_unknown_mixed_with_known() {
 fn differential_time_jump_gap() {
     let base = 1_699_999_980i64;
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_jump",
         base,
         10,
@@ -373,6 +280,7 @@ fn differential_time_jump_gap() {
 fn differential_ring_wraparound() {
     let base = 1_699_999_980i64;
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_wrap",
         base,
         10,
@@ -395,6 +303,7 @@ fn differential_ring_wraparound() {
 fn differential_multi_rra() {
     let base = 1_699_999_980i64;
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_multi",
         base,
         10,
@@ -411,6 +320,7 @@ fn differential_multi_rra() {
     assert_fetch_eq(&o, &m, "multi-RRA (fetch at step resolution)");
     // Also compare at the second RRA's resolution.
     let (o, m) = differential_fetch(
+        "p44_it",
         "diff_multi30",
         base,
         10,

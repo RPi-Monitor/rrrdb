@@ -510,16 +510,12 @@ pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), 
 mod tests {
     use super::*;
     use crate::api::{ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, MAX_FILE_SIZE};
-    use crate::atomic::testkit::open_real_then_inject;
+    use crate::atomic::testkit::{open_real_then_inject, TempDir};
     use crate::atomic::{temp_path_for, write_bytes_atomic_with};
     use crate::format::{CDP_UNKN_PDP_CNT, CDP_VAL};
 
-    fn test_dir(tag: &str) -> std::path::PathBuf {
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
-        let dir = base.join(format!("rrrdb_p45_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn test_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("p45_{tag}"))
     }
 
     fn minimal_spec(path: &Path) -> CreateSpec {
@@ -558,9 +554,7 @@ mod tests {
         ));
         let path = dir.join("s.rrd");
         crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
-        let st = RrdState::open(&path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        st
+        RrdState::open(&path).unwrap()
     }
 
     /// Same as [`minimal_state`] but with a DERIVE data source.
@@ -575,9 +569,7 @@ mod tests {
         let mut spec = minimal_spec(&path);
         spec.data_sources[0].ds_type = DsType::Derive;
         crate::create_with_cur_row(&spec, &[0]).unwrap();
-        let st = RrdState::open(&path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        st
+        RrdState::open(&path).unwrap()
     }
 
     // --- plan_update: value count validation ---
@@ -716,7 +708,6 @@ mod tests {
         // cur_row starts at 0, advances before each write: 1,2,0
         assert_eq!(rows, vec![1, 2, 0]);
         assert_eq!(plan.rra_ptrs, vec![0]); // (0 + 3) % 3 = 0
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- plan_update: pdp_cnt > 1 (accumulation across steps) ---
@@ -756,7 +747,6 @@ mod tests {
         assert_eq!(plan2.rra_ptrs, vec![1]);
         // carry-over: (3-2)%3 = 1 → AVERAGE → 20*1 = 20.
         assert_eq!(plan2.cdp_preps[0].scratch[CDP_VAL], 20.0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -773,7 +763,6 @@ mod tests {
         let plan = plan_update(&st, &res, &[UpdateValue::Value(10.0)]).unwrap();
         assert!(plan.ring_runs.is_empty());
         assert_eq!(plan.rra_ptrs, vec![0]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- plan_update: multi-DS, multi-RRA ---
@@ -822,7 +811,6 @@ mod tests {
         // (primary values of the single written row).
         assert_eq!(rra1[0].values[0].0, 10.0);
         assert_eq!(rra1[0].values[1].0, 99.0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- apply_plan_to_bytes: patch correctness ---
@@ -850,7 +838,6 @@ mod tests {
         let off = st2.layout.data_off + 8;
         let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
         assert_eq!(v, 42.0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -889,7 +876,6 @@ mod tests {
             st2.pdp_preps[1].scratch[1], 110.0,
             "DS 1 pdp_prep must be patched"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- update: end-to-end on a real file ---
@@ -908,7 +894,6 @@ mod tests {
         assert_eq!(st.pdp_preps[0].last_ds, "42");
         assert_eq!(st.pdp_preps[0].scratch[1], 210.0);
         assert_eq!(st.rra_ptrs, vec![2]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -926,7 +911,6 @@ mod tests {
         assert_eq!(st.pdp_preps[0].last_ds, "U");
         assert!(st.pdp_preps[0].scratch[1].is_nan());
         assert_eq!(st.rra_ptrs, vec![3]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -942,7 +926,6 @@ mod tests {
         // File must be unchanged
         let st = RrdState::open(&path).unwrap();
         assert_eq!(st.last_up, 1000);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -952,7 +935,6 @@ mod tests {
         crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         let err = update(&path, Timestamp::At(1010), &[]).unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -961,7 +943,6 @@ mod tests {
         let path = dir.join("nope.rrd");
         let err = update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -971,7 +952,6 @@ mod tests {
         std::fs::write(&path, b"not an rrd file").unwrap();
         let err = update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap_err();
         assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1005,7 +985,6 @@ mod tests {
             4,
             "only sub/, huge.rrd and their .lock sidecars must remain"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1029,7 +1008,6 @@ mod tests {
                 std::ffi::OsString::from("n.rrd.lock")
             ]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1050,7 +1028,6 @@ mod tests {
             let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
             assert_eq!(v, 5.0, "row {row}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- poke helpers ---
@@ -1144,7 +1121,6 @@ mod tests {
         })
         .unwrap_err();
         assert_write_failure_invariants(&dir, &path, &before, err);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1158,7 +1134,6 @@ mod tests {
             write_bytes_atomic_with(&path, b"new content", open_real_then_inject(true, false))
                 .unwrap_err();
         assert_write_failure_invariants(&dir, &path, &before, err);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1172,7 +1147,6 @@ mod tests {
             write_bytes_atomic_with(&path, b"new content", open_real_then_inject(false, true))
                 .unwrap_err();
         assert_write_failure_invariants(&dir, &path, &before, err);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1188,7 +1162,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
         let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(entries.len(), 1, "no temp file must remain");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1214,7 +1187,6 @@ mod tests {
         // post_int = 1020 % 10 = 0 → PDP_val = 0.
         assert_eq!(st.pdp_preps[0].scratch[1], 0.0);
         assert_eq!(st.rra_ptrs, vec![2], "row 1 kept 42, row 2 gets 7");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

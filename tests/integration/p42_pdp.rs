@@ -11,9 +11,9 @@
 //! - PDP steps are aligned to absolute epoch multiples of `step`, so a
 //!   non-aligned `last_up` splits the update (pre_int/post_int).
 
-use crate::common::{
-    assert_approx_eq, derive, gauge, parse_fetch, rrdtool, spec_single_ds, temp_dir,
-};
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+use crate::common::{assert_fetch_eq, FetchRows};
+use crate::common::{derive, gauge, parse_fetch, rrdtool, spec_single_ds, temp_dir};
 use rrrdb::{DataSourceSpec, RrdState, Timestamp, UpdateValue};
 
 // --- compute_pdp_new / process_pdp_st / simple_update ---
@@ -71,10 +71,6 @@ fn e2e_pdp_prep_after_non_aligned_update() {
 // P64 A10/TA-4 (marked, not trimmed): these per-step differentials are
 // subsumed by the systematic P50 suite (p50_differential.rs); they are kept
 // as P42-step regression tests.
-
-/// Parsed `rrdtool fetch` rows: (timestamp, value) pairs.
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-type FetchRows = Vec<(i64, f64)>;
 
 /// Creates the same file with rrdtool and rrrdb, applies the same updates
 /// to both, and returns the parsed fetch rows of each.
@@ -142,15 +138,6 @@ fn differential_fetch(
         &res_s,
     ]);
     (parse_fetch(&of), parse_fetch(&mf))
-}
-
-#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
-fn assert_fetch_eq(oracle: &[(i64, f64)], ours: &[(i64, f64)], ctx: &str) {
-    assert_eq!(oracle.len(), ours.len(), "{ctx}: row count mismatch");
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts, "{ctx}: timestamp mismatch");
-        assert_approx_eq(*ov, *mv, &format!("{ctx} ts={ots}"));
-    }
 }
 
 #[test]

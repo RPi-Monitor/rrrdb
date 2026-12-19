@@ -311,6 +311,151 @@ pub fn parse_fetch(s: &str) -> Vec<(i64, f64)> {
         .collect()
 }
 
+/// Deterministic std-only xorshift64* PRNG, identical on all targets.
+pub struct Rng(u64);
+
+impl Rng {
+    /// Creates a PRNG from `seed` (forced odd so a zero state cannot stick).
+    pub fn new(seed: u64) -> Self {
+        Rng(seed | 1)
+    }
+
+    /// Next raw 64-bit value.
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform in `[0, n)`.
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n
+    }
+
+    /// Uniform in `[lo, hi]`, inclusive.
+    pub fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.below(hi - lo + 1)
+    }
+
+    /// True with probability `pct / 100`.
+    pub fn chance(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
+}
+
+/// Per-case seed derived from a campaign-wide base seed and its tags.
+pub fn case_seed(base_seed: u64, prop_tag: u64, case: u64) -> u64 {
+    base_seed
+        ^ prop_tag.wrapping_mul(0xA076_1D64_78BD_642F)
+        ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Parsed single-DS `rrdtool fetch` rows: (timestamp, value) pairs.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+pub type FetchRows = Vec<(i64, f64)>;
+
+/// Compares two parsed single-DS fetch row lists.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+pub fn assert_fetch_eq(oracle: &[(i64, f64)], ours: &[(i64, f64)], ctx: &str) {
+    assert_eq!(oracle.len(), ours.len(), "{ctx}: row count mismatch");
+    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
+        assert_eq!(ots, mts, "{ctx}: timestamp mismatch");
+        assert_approx_eq(*ov, *mv, &format!("{ctx} ts={ots}"));
+    }
+}
+
+/// Creates the same file with rrdtool and rrrdb, applies the same updates
+/// to both, and returns the parsed fetch rows of each.
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+#[allow(clippy::too_many_arguments)]
+pub fn differential_fetch(
+    prefix: &str,
+    tag: &str,
+    base: i64,
+    step: u64,
+    rra_defs: &[&str],
+    updates: &[(i64, &str)],
+    cf: &str,
+    resolution: u64,
+) -> (FetchRows, FetchRows) {
+    let dir = temp_dir(prefix, tag);
+    let oracle = dir.path().join("oracle.rrd");
+    let ours = dir.path().join("ours.rrd");
+    let base_s = base.to_string();
+    let step_s = step.to_string();
+    let mut args = vec![
+        "create",
+        oracle.to_str().unwrap(),
+        "--step",
+        &step_s,
+        "--start",
+        &base_s,
+        "DS:v:GAUGE:600:U:U",
+    ];
+    for r in rra_defs {
+        args.push(r);
+    }
+    rrdtool(&args);
+    let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = rra_defs
+        .iter()
+        .map(|s| {
+            let parts: Vec<&str> = s.split(':').collect();
+            let cf = match parts[1] {
+                "AVERAGE" => ConsolidationFunction::Average,
+                "MAX" => ConsolidationFunction::Maximum,
+                "MIN" => ConsolidationFunction::Minimum,
+                "LAST" => ConsolidationFunction::Last,
+                other => panic!("unknown CF {other}"),
+            };
+            (
+                cf,
+                parts[2].parse().unwrap(),
+                parts[3].parse().unwrap(),
+                parts[4].parse().unwrap(),
+            )
+        })
+        .collect();
+    create_det(&spec_with_rras(&ours, base, step, rras)).unwrap();
+    for (ts, val) in updates {
+        rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
+        let uv = if *val == "U" {
+            rrrdb::UpdateValue::Unknown
+        } else {
+            rrrdb::UpdateValue::Value(val.parse().unwrap())
+        };
+        rrrdb::update(&ours, Timestamp::At(*ts), &[uv]).unwrap();
+    }
+    let end = base + (updates.len() as i64 + 2) * step as i64;
+    let end_s = end.to_string();
+    let res_s = resolution.to_string();
+    let of = rrdtool(&[
+        "fetch",
+        oracle.to_str().unwrap(),
+        cf,
+        "--start",
+        &base_s,
+        "--end",
+        &end_s,
+        "--resolution",
+        &res_s,
+    ]);
+    let mf = rrdtool(&[
+        "fetch",
+        ours.to_str().unwrap(),
+        cf,
+        "--start",
+        &base_s,
+        "--end",
+        &end_s,
+        "--resolution",
+        &res_s,
+    ]);
+    (parse_fetch(&of), parse_fetch(&mf))
+}
+
 /// Compares two f64 values with NaN equality and a relative epsilon.
 pub fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
     if a.is_nan() && b.is_nan() {

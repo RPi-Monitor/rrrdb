@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-use crate::common::{create_det, minimal_spec, temp_dir};
+use crate::common::{case_seed, create_det, minimal_spec, temp_dir, Rng};
 use rrrdb::{update, CreateSpec, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue};
 
 /// Number of generated cases per property.
@@ -26,41 +26,6 @@ const CASES: u64 = 300;
 
 /// Base seed; each property mixes in its own tag (same scheme as P70).
 const BASE_SEED: u64 = 0xC0FF_EE42_1337_0001;
-
-/// xorshift64* PRNG: deterministic, std-only, identical on all targets.
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Rng(seed | 1) // a zero state would stay zero forever
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    /// Uniform in `[0, n)`.
-    fn below(&mut self, n: u64) -> u64 {
-        self.next_u64() % n
-    }
-
-    /// Uniform in `[lo, hi]`, inclusive.
-    fn range(&mut self, lo: u64, hi: u64) -> u64 {
-        lo + self.below(hi - lo + 1)
-    }
-}
-
-/// Per-case seed: stable across runs and target widths.
-fn case_seed(prop_tag: u64, case: u64) -> u64 {
-    BASE_SEED
-        ^ prop_tag.wrapping_mul(0xA076_1D64_78BD_642F)
-        ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-}
 
 /// Applies between 1 and `max_mutations` mutations to `base`, driven by
 /// `rng`: byte flips, byte stores, zero stores and truncations.
@@ -111,7 +76,7 @@ fn valid_image(path: &Path) -> Vec<u8> {
 #[test]
 fn fuzz_reader_raw_bytes_never_panic() {
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(1, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 1, case));
         let len = rng.below(4096);
         let mut buf = vec![0u8; len as usize];
         for b in &mut buf {
@@ -128,7 +93,7 @@ fn fuzz_reader_mutated_valid_image_keeps_contract() {
     let dir = temp_dir("p71", "reader_mut");
     let base = valid_image(&dir.path().join("base.rrd"));
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(2, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 2, case));
         let img = mutate(&mut rng, &base, 64);
         if let Ok(state) = RrdState::from_bytes(&img) {
             assert_reader_contract(&state, img.len());
@@ -141,7 +106,7 @@ fn fuzz_update_on_mutated_file_is_atomic_or_keeps_valid_file() {
     let dir = temp_dir("p71", "update_mut");
     let base = valid_image(&dir.path().join("base.rrd"));
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(3, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 3, case));
         let img = mutate(&mut rng, &base, 32);
         let path = dir.path().join(format!("case_{case}.rrd"));
         std::fs::write(&path, &img).unwrap();
@@ -185,7 +150,7 @@ fn fuzz_spec_validate_never_panics() {
         ConsolidationFunction::Last,
     ];
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(4, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 4, case));
         let ds_cnt = rng.range(1, 3);
         let mut data_sources = Vec::with_capacity(ds_cnt as usize);
         for _ in 0..ds_cnt {
@@ -243,7 +208,7 @@ fn fuzz_time_resolve_time_never_panics_and_keeps_contract() {
     let dir = temp_dir("p71", "time");
     let base = valid_image(&dir.path().join("base.rrd"));
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(5, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 5, case));
         let img = mutate(&mut rng, &base, 64);
         let Ok(state) = RrdState::from_bytes(&img) else {
             continue;
@@ -278,7 +243,7 @@ fn fuzz_time_resolve_time_never_panics_and_keeps_contract() {
 fn fuzz_time_raw_bytes_never_panic() {
     // Purely random input files through resolve_time as well.
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(6, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 6, case));
         let len = rng.below(4096);
         let mut buf = vec![0u8; len as usize];
         for b in &mut buf {

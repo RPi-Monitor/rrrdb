@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use crate::common::{create_det, temp_dir};
+use crate::common::{case_seed, create_det, temp_dir, Rng};
 use rrrdb::{
     create, update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error,
     RrdState, Timestamp, UpdateValue,
@@ -22,46 +22,6 @@ const CASES: u64 = 200;
 /// Base seed; each property mixes in its own tag so every property gets an
 /// independent stream.
 const BASE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
-
-/// xorshift64* PRNG: deterministic, std-only, identical on all targets.
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Rng(seed | 1) // a zero state would stay zero forever
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    /// Uniform in `[0, n)`.
-    fn below(&mut self, n: u64) -> u64 {
-        self.next_u64() % n
-    }
-
-    /// Uniform in `[lo, hi]`, inclusive.
-    fn range(&mut self, lo: u64, hi: u64) -> u64 {
-        lo + self.below(hi - lo + 1)
-    }
-
-    /// True with probability `pct / 100`.
-    fn chance(&mut self, pct: u64) -> bool {
-        self.below(100) < pct
-    }
-}
-
-/// Per-case seed: stable across runs and target widths.
-fn case_seed(prop_tag: u64, case: u64) -> u64 {
-    BASE_SEED
-        ^ prop_tag.wrapping_mul(0xA076_1D64_78BD_642F)
-        ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-}
 
 const CFS: [ConsolidationFunction; 4] = [
     ConsolidationFunction::Average,
@@ -175,7 +135,7 @@ fn read_data_cells(bytes: &[u8], state: &RrdState) -> Vec<f64> {
 fn prop_create_then_read_preserves_structure() {
     let dir = temp_dir("p70_prop1", "cases");
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(1, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 1, case));
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (spec, start) = gen_spec(&mut rng, &path);
         // Release path: random cur_row per RRA (ADR-023).
@@ -224,7 +184,7 @@ fn prop_create_then_read_preserves_structure() {
 fn prop_rra_ptrs_stay_in_bounds_after_random_updates() {
     let dir = temp_dir("p70_prop2", "cases");
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(2, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 2, case));
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (spec, start) = gen_spec(&mut rng, &path);
         let ds_cnt = spec.data_sources.len();
@@ -257,7 +217,7 @@ fn prop_rra_ptrs_stay_in_bounds_after_random_updates() {
 fn prop_updates_preserve_row_counts_and_file_size() {
     let dir = temp_dir("p70_prop3", "cases");
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(3, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 3, case));
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (spec, start) = gen_spec(&mut rng, &path);
         create_det(&spec).unwrap();
@@ -292,7 +252,7 @@ fn prop_updates_preserve_row_counts_and_file_size() {
 fn prop_last_up_is_monotonic_and_stale_updates_are_rejected() {
     let dir = temp_dir("p70_prop4", "cases");
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(4, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 4, case));
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (spec, start) = gen_spec(&mut rng, &path);
         create_det(&spec).unwrap();
@@ -332,7 +292,7 @@ fn prop_last_up_is_monotonic_and_stale_updates_are_rejected() {
 fn prop_unknown_never_becomes_zero_in_ring_data() {
     let dir = temp_dir("p70_prop5", "cases");
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(5, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 5, case));
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (mut spec, start) = gen_spec(&mut rng, &path);
         // Single GAUGE DS: the ring cells map 1:1 to the submitted values.
@@ -369,7 +329,7 @@ fn prop_unknown_never_becomes_zero_in_ring_data() {
 fn prop_layout_offsets_are_ordered_and_sizes_consistent() {
     let dir = temp_dir("p70_prop6", "cases");
     for case in 0..CASES {
-        let mut rng = Rng::new(case_seed(6, case));
+        let mut rng = Rng::new(case_seed(BASE_SEED, 6, case));
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (spec, _start) = gen_spec(&mut rng, &path);
         create_det(&spec).unwrap();

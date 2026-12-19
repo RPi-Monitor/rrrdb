@@ -4,7 +4,9 @@
 //! the `rrdtool` oracle (same create + update sequence on both sides,
 //! compared via `rrdtool fetch`).
 
-use crate::common::{assert_approx_eq, create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
+#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
+use crate::common::{assert_fetch_eq, differential_fetch};
+use crate::common::{create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
 use rrrdb::{update, ConsolidationFunction, RrdState, Timestamp, UpdateValue};
 
 // ============================================================================
@@ -187,113 +189,12 @@ fn error_no_temp_file_leak_after_rejected_update() {
 // conservés comme tests de régression de l'étape P45.
 // ============================================================================
 
-/// Creates the same file with rrdtool and with rrrdb, applies the same
-/// update sequence to both, then compares `rrdtool fetch` output.
-type FetchRows = Vec<(i64, f64)>;
-
-fn differential_fetch(
-    tag: &str,
-    base: i64,
-    step: u64,
-    rra_defs: &[&str],
-    updates: &[(i64, &str)],
-    cf: &str,
-    resolution: u64,
-) -> (FetchRows, FetchRows) {
-    let dir = temp_dir("p45_it", tag);
-    let oracle = dir.path().join("oracle.rrd");
-    let ours = dir.path().join("ours.rrd");
-
-    // Oracle create
-    let step_s = step.to_string();
-    let base_s = base.to_string();
-    let mut args = vec![
-        "create",
-        oracle.to_str().unwrap(),
-        "--step",
-        &step_s,
-        "--start",
-        &base_s,
-        "DS:v:GAUGE:600:U:U",
-    ];
-    for r in rra_defs {
-        args.push(r);
-    }
-    rrdtool(&args);
-
-    // Our create
-    let rras: Vec<(ConsolidationFunction, f64, u64, u64)> = rra_defs
-        .iter()
-        .map(|s| {
-            // Parse "RRA:CF:xff:pdp_cnt:rows"
-            let parts: Vec<&str> = s.split(':').collect();
-            let cf = match parts[1] {
-                "AVERAGE" => ConsolidationFunction::Average,
-                "MAX" => ConsolidationFunction::Maximum,
-                "MIN" => ConsolidationFunction::Minimum,
-                "LAST" => ConsolidationFunction::Last,
-                other => panic!("unknown CF {other}"),
-            };
-            (
-                cf,
-                parts[2].parse().unwrap(),
-                parts[3].parse().unwrap(),
-                parts[4].parse().unwrap(),
-            )
-        })
-        .collect();
-    create_det(&spec_with_rras(&ours, base, step, rras)).unwrap();
-
-    // Apply the same updates to both
-    for (ts, val) in updates {
-        rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{val}")]);
-        let uv = if *val == "U" {
-            UpdateValue::Unknown
-        } else {
-            UpdateValue::Value(val.parse().unwrap())
-        };
-        update(&ours, Timestamp::At(*ts), &[uv]).unwrap();
-    }
-
-    // Fetch from oracle
-    let end = base + (updates.len() as i64 + 2) * step as i64;
-    let end_s = end.to_string();
-    let res_s = resolution.to_string();
-    let oracle_fetch = rrdtool(&[
-        "fetch",
-        oracle.to_str().unwrap(),
-        cf,
-        "--start",
-        &base_s,
-        "--end",
-        &end_s,
-        "--resolution",
-        &res_s,
-    ]);
-    let oracle_rows = parse_fetch(&oracle_fetch);
-
-    // Fetch from ours (via rrdtool, since our file must be readable by rrdtool)
-    let our_fetch = rrdtool(&[
-        "fetch",
-        ours.to_str().unwrap(),
-        cf,
-        "--start",
-        &base_s,
-        "--end",
-        &end_s,
-        "--resolution",
-        &res_s,
-    ]);
-    let our_rows = parse_fetch(&our_fetch);
-
-    (oracle_rows, our_rows)
-}
-
 #[test]
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn differential_single_update_pdp_cnt_1() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_single",
         base,
         10,
@@ -302,11 +203,7 @@ fn differential_single_update_pdp_cnt_1() {
         "AVERAGE",
         10,
     );
-    assert_eq!(oracle.len(), ours.len(), "row count mismatch");
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts, "timestamp mismatch");
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -314,6 +211,7 @@ fn differential_single_update_pdp_cnt_1() {
 fn differential_sequence_of_updates() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_seq",
         base,
         10,
@@ -327,11 +225,7 @@ fn differential_sequence_of_updates() {
         "AVERAGE",
         10,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -339,6 +233,7 @@ fn differential_sequence_of_updates() {
 fn differential_unknown_value() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_u",
         base,
         10,
@@ -347,11 +242,7 @@ fn differential_unknown_value() {
         "AVERAGE",
         10,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -359,6 +250,7 @@ fn differential_unknown_value() {
 fn differential_time_jump() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_jump",
         base,
         10,
@@ -367,11 +259,7 @@ fn differential_time_jump() {
         "AVERAGE",
         10,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -379,6 +267,7 @@ fn differential_time_jump() {
 fn differential_pdp_cnt_3() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_pdp3",
         base,
         10,
@@ -394,11 +283,7 @@ fn differential_pdp_cnt_3() {
         "AVERAGE",
         30,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -406,6 +291,7 @@ fn differential_pdp_cnt_3() {
 fn differential_max_cf() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_max",
         base,
         10,
@@ -421,11 +307,7 @@ fn differential_max_cf() {
         "MAX",
         30,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -433,6 +315,7 @@ fn differential_max_cf() {
 fn differential_ring_wraparound() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_wrap",
         base,
         10,
@@ -447,11 +330,7 @@ fn differential_ring_wraparound() {
         "AVERAGE",
         10,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -459,6 +338,7 @@ fn differential_ring_wraparound() {
 fn differential_multi_rra() {
     let base = 1_699_999_980i64;
     let (oracle, ours) = differential_fetch(
+        "p45_it",
         "diff_multi",
         base,
         10,
@@ -472,11 +352,7 @@ fn differential_multi_rra() {
         "AVERAGE",
         10,
     );
-    assert_eq!(oracle.len(), ours.len());
-    for ((ots, ov), (mts, mv)) in oracle.iter().zip(ours.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&oracle, &ours, "differential");
 }
 
 #[test]
@@ -551,11 +427,7 @@ fn differential_heartbeat_exceeded() {
     ]);
     let orows = parse_fetch(&of);
     let mrows = parse_fetch(&mf);
-    assert_eq!(orows.len(), mrows.len());
-    for ((ots, ov), (mts, mv)) in orows.iter().zip(mrows.iter()) {
-        assert_eq!(ots, mts);
-        assert_approx_eq(*ov, *mv, &format!("ts={ots}"));
-    }
+    assert_fetch_eq(&orows, &mrows, "heartbeat");
 }
 
 #[test]

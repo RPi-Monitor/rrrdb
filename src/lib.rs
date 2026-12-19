@@ -355,34 +355,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Base directory for test artifacts: `target/tmp` on the main disk
-    /// (not `/tmp`, which is a size-limited tmpfs on some hosts).
-    fn test_tmp_base() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp")
-    }
-
-    /// RAII temporary directory: removed on drop, even on panic.
-    struct TestDir(std::path::PathBuf);
-
-    impl TestDir {
-        fn new(tag: &str) -> Self {
-            let dir = test_tmp_base().join(format!("rrrdb_{tag}_{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            TestDir(dir)
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::atomic::testkit::TempDir;
 
     #[test]
     fn created_file_has_valid_magic_version_and_float_cookie() {
@@ -436,8 +409,8 @@ mod tests {
     }
 
     /// Unique temporary directory for one test; removed automatically on drop.
-    fn test_dir(tag: &str) -> TestDir {
-        TestDir::new(&format!("p32_{tag}"))
+    fn test_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("p32_{tag}"))
     }
 
     fn read_last_up(path: &Path, rows: u64) -> i64 {

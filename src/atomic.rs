@@ -379,7 +379,45 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error>
 #[cfg(test)]
 pub(crate) mod testkit {
     use super::{io, SyncWrite, Write};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    /// RAII temporary directory under `target/tmp`, removed on drop (even on
+    /// panic) so a failing test never leaks its artifacts.
+    pub(crate) struct TempDir(PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(tag: &str) -> Self {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("target/tmp")
+                .join(format!("rrrdb_{tag}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for TempDir {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     /// Test sink wrapping a real temp file, able to fail at the write or
     /// sync phase on demand.
@@ -434,17 +472,12 @@ pub(crate) mod testkit {
 
 #[cfg(test)]
 mod tests {
-    use super::testkit::open_real_then_inject;
+    use super::testkit::{open_real_then_inject, TempDir};
     use super::*;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
-    fn test_dir(tag: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!("rrrdb_atomic_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn test_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("atomic_{tag}"))
     }
 
     #[test]
@@ -550,7 +583,6 @@ mod tests {
         write_bytes_atomic(&path, b"data").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"data");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp leak");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -562,7 +594,6 @@ mod tests {
         write_bytes_atomic(&path, b"data").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"data");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp leak");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -600,7 +631,6 @@ mod tests {
         );
         // Target + the foreign squatter: no temp of ours left behind.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -632,7 +662,6 @@ mod tests {
             b"foreign",
             "cleanup must not delete a file this call did not create"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -668,7 +697,6 @@ mod tests {
             std::fs::read_dir(&dir).unwrap().count(),
             MAX_TMP_ATTEMPTS as usize
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -690,7 +718,6 @@ mod tests {
         let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(entries.len(), 1, "no temp file must remain");
         assert_eq!(entries[0].as_ref().unwrap().file_name(), "occupied");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -706,7 +733,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"hello world");
         // Only the target file remains: no temp file left.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -724,7 +750,6 @@ mod tests {
             0,
             "no temp file must remain"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -738,7 +763,6 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"fresh");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -765,7 +789,6 @@ mod tests {
         assert!(matches!(err, Error::FileExists(_)), "got {err:?}");
         assert_eq!(std::fs::read(&path).unwrap(), b"concurrent-winner");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -773,7 +796,6 @@ mod tests {
         let dir = test_dir("no_replace_io_err");
         let err = publish_no_replace(&dir.join("missing_tmp"), &dir.join("target")).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -787,7 +809,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
         // Only the original file remains: no temp file leak.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -804,7 +825,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(after.permissions().mode() & 0o777, 0o600);
         assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -818,7 +838,6 @@ mod tests {
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o755, "privilege bits must not propagate");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -836,7 +855,6 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -852,7 +870,6 @@ mod tests {
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
         // Only the two links remain: no temp file leak.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -880,7 +897,6 @@ mod tests {
 
         drop(guard);
         let _guard2 = lock_target(&path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -900,7 +916,6 @@ mod tests {
         });
         let _guard2 = lock_target(&path).unwrap();
         releaser.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -959,7 +974,6 @@ mod tests {
             .open(&lock_file)
             .is_ok()
         {
-            let _ = std::fs::remove_dir_all(&dir);
             return;
         }
 
@@ -973,7 +987,6 @@ mod tests {
             matches!(&err, Error::Io(e) if e.kind() == io::ErrorKind::PermissionDenied),
             "got {err:?}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -984,6 +997,5 @@ mod tests {
         std::fs::create_dir(dir.join("x.rrd.lock")).unwrap();
         let err = lock_target(&path).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

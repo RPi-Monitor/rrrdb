@@ -402,6 +402,7 @@ impl RrdState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atomic::testkit::TempDir;
     use crate::format::{
         align_up, AlignedWriter, FixedStr, RrdFile, CF_NAM_LEN, DOUBLE_ALIGN, DST_LEN, DS_NAM_LEN,
         LAST_DS_LEN, NAN_UNKNOWN, RRD_MAGIC, RRD_VERSION, ULONG_SIZE,
@@ -980,10 +981,7 @@ mod tests {
 
     #[test]
     fn open_reads_a_real_file_from_disk() {
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
-        let dir = base.join(format!("rrrdb_p40_open_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("p40_open");
         let path = dir.join("x.rrd");
         let spec = crate::CreateSpec {
             path: path.clone(),
@@ -1019,49 +1017,35 @@ mod tests {
             st.layout.total_len,
             std::fs::metadata(&path).unwrap().len() as usize
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn open_missing_file_is_an_io_error() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!(
-                "rrrdb_p40_missing_{}_{}.rrd",
-                std::process::id(),
-                "nope"
-            ));
-        let _ = std::fs::remove_file(&path);
+        let dir = test_dir("p40_missing");
+        let path = dir.join("nope.rrd");
         let err = RrdState::open(&path).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
     }
 
     // --- P101: bounded reads for `open` / `update` ---
 
-    fn p101_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!("rrrdb_p101_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn test_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("reader_{tag}"))
     }
 
     #[test]
     fn read_bounded_with_limit_accepts_below_and_exactly_at_the_limit() {
-        let dir = p101_dir("exact");
+        let dir = test_dir("p101_exact");
         for (name, content) in [("empty.rrd", &b""[..]), ("exact.rrd", &b"12345678"[..])] {
             let path = dir.join(name);
             std::fs::write(&path, content).unwrap();
             assert_eq!(read_bounded_with_limit(&path, 8).unwrap(), content);
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn read_bounded_with_limit_rejects_above_the_limit() {
-        let dir = p101_dir("over");
+        let dir = test_dir("p101_over");
         let path = dir.join("big.rrd");
         std::fs::write(&path, b"123456789").unwrap();
         let err = read_bounded_with_limit(&path, 8).unwrap_err();
@@ -1069,7 +1053,6 @@ mod tests {
             matches!(err, Error::CorruptFile(ref m) if m.contains("file size 9 exceeds maximum allowed (8 bytes)")),
             "got {err:?}"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1110,7 +1093,7 @@ mod tests {
 
     #[test]
     fn open_rejects_non_regular_and_oversized_files() {
-        let dir = p101_dir("special");
+        let dir = test_dir("p101_special");
         // Directory: Io/InvalidInput, rejected from metadata, never opened.
         let err = RrdState::open(&dir).unwrap_err();
         assert!(
@@ -1128,7 +1111,6 @@ mod tests {
             matches!(err, Error::CorruptFile(ref m) if m.contains("exceeds maximum allowed")),
             "got {err:?}"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // Opening must fail (not be skipped) when the file lacks read permission.
@@ -1138,7 +1120,7 @@ mod tests {
     #[test]
     fn read_bounded_with_limit_unreadable_file_is_an_io_error() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = p101_dir("unreadable");
+        let dir = test_dir("p101_unreadable");
         let path = dir.join("nope.rrd");
         std::fs::write(&path, b"1234").unwrap();
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -1149,7 +1131,6 @@ mod tests {
             let mut perms = std::fs::metadata(&path).unwrap().permissions();
             PermissionsExt::set_mode(&mut perms, 0o644);
             std::fs::set_permissions(&path, perms).unwrap();
-            std::fs::remove_dir_all(&dir).unwrap();
             return;
         }
         let err = read_bounded_with_limit(&path, 8).unwrap_err();
@@ -1160,18 +1141,13 @@ mod tests {
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
         PermissionsExt::set_mode(&mut perms, 0o644);
         std::fs::set_permissions(&path, perms).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // --- P41: temporal sequence validation via RrdState::resolve_time ---
 
     #[test]
     fn resolve_time_accepts_a_time_after_last_up() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!("rrrdb_p41_rt_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
+        let dir = test_dir("p41_rt");
         let path = dir.join("x.rrd");
         let spec = crate::CreateSpec {
             path: path.clone(),
@@ -1213,7 +1189,5 @@ mod tests {
         // Now: accepted (current time is way past 1000).
         let r = st.resolve_time(Timestamp::Now).unwrap();
         assert!(r.at > 1_000);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
