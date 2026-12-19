@@ -175,6 +175,12 @@ impl DataSourceSpec {
                 self.name
             )));
         }
+        if !crate::fits_ulong(self.heartbeat, crate::ULONG_SIZE) {
+            return Err(Error::InvalidSpec(format!(
+                "heartbeat ({}) exceeds the native unsigned long range for data source '{}'",
+                self.heartbeat, self.name
+            )));
+        }
         for v in [self.min, self.max].into_iter().flatten() {
             if v.is_nan() {
                 return Err(Error::InvalidSpec(format!(
@@ -476,6 +482,20 @@ mod tests {
         let mut spec = ds("value");
         spec.heartbeat = 0;
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "32")]
+    fn heartbeat_above_the_native_ulong_range_is_rejected_on_32_bit() {
+        let mut spec = ds("value");
+        spec.heartbeat = u64::from(u32::MAX) + 1;
+        let err = spec.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref msg) if msg.contains("heartbeat") && msg.contains("native unsigned long")),
+            "got {err:?}"
+        );
+        spec.heartbeat = u64::from(u32::MAX);
+        assert!(spec.validate().is_ok());
     }
 
     #[test]
