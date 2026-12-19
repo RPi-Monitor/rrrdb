@@ -22,7 +22,7 @@ request; see `docs/run-tests.md`.
 
 ## HTML reports
 
-`./scripts/generate-reports.sh` (also run by `./run-tests.sh`) generates in
+`./scripts/generate-reports.sh` (also run by `./run-tests.sh` in full mode) generates in
 `reports/` (excluded from version control):
 
 - `reports/index.html` — entry page;

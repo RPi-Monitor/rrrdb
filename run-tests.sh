@@ -2,8 +2,8 @@
 # run-tests.sh — run all rrrdb tests and print the report to stdout.
 #
 # Usage:
-#   ./run-tests.sh                 # local tests + multi-arch Docker tests (amd64, arm64, arm/v7)
-#   ./run-tests.sh --skip-docker   # local tests only (fast)
+#   ./run-tests.sh                 # local tests + HTML reports + multi-arch Docker tests
+#   ./run-tests.sh --skip-docker   # local tests only (fast, no reports, no Docker)
 #   ./run-tests.sh --help
 #
 # The report is printed to stdout only; the HTML coverage and mutation
@@ -86,7 +86,10 @@ echo
 run_step "cargo fmt --check" cargo fmt --check
 run_step "cargo clippy --all-targets -- -D warnings" cargo clippy --all-targets -- -D warnings
 run_step "cargo test (local)" cargo test
-run_step "HTML reports (coverage + mutation)" ./scripts/generate-reports.sh
+
+if [ "$SKIP_DOCKER" -eq 0 ]; then
+    run_step "HTML reports (coverage + mutation)" ./scripts/generate-reports.sh
+fi
 
 if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then
     HASH="$(env_hash)"

@@ -61,13 +61,14 @@ sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
 ## All tests in one command
 
 ```sh
-./run-tests.sh                # local tests + multi-arch Docker tests
-./run-tests.sh --skip-docker  # local tests only (fast)
+./run-tests.sh                # local tests + HTML reports + multi-arch Docker tests
+./run-tests.sh --skip-docker  # local tests only (fast, no reports, no Docker)
 ```
 
 The script runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test`, then the multi-architecture Docker tests (amd64, arm64, arm/v7),
-and **prints the report to stdout only** (no `.md` file is saved in `reports/`;
+`cargo test`, then the HTML coverage/mutation reports and the multi-architecture
+Docker tests (amd64, arm64, arm/v7); `--skip-docker` skips both the expensive
+reports and Docker. It **prints the report to stdout only** (no `.md` file is saved in `reports/`;
 the HTML coverage/mutation reports are written there instead). Exit code: 0 if
 everything passes, 1 otherwise.
 
@@ -78,7 +79,8 @@ code changes**.
 
 ## HTML reports (coverage & mutation)
 
-`./run-tests.sh` also generates the HTML reports in `reports/` (git-ignored):
+`./run-tests.sh` (full mode, without `--skip-docker`) also generates the HTML
+reports in `reports/` (git-ignored):
 
 - `reports/index.html` — entry page;
 - `reports/coverage/html/index.html` — code coverage (cargo-llvm-cov);
