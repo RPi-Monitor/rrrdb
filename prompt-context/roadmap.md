@@ -12,14 +12,15 @@ Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son pl
 
 ## 1. Revue des points de l’audit Ponytail
 
-Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’audit Ponytail ; P122 clôture la phase par la campagne complète de mutation (ADR-034) ; P123 et P124 ajoutent deux constats restants de la revue 20291127 (porte de couverture mécanique, balayage d’hygiène). Chaque plan contient le résumé utile du constat et les vérifications à faire; les observations secondaires sont rattachées aux plans concernés.
+Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’audit Ponytail ; P122 clôture la phase par la campagne complète de mutation (ADR-034) ; P123 et P124 ajoutent deux constats restants de la revue 20291127 (porte de couverture mécanique, balayage d’hygiène) ; P125 consacre une étape dédiée à la correction de l’incohérence de `compute_layout` relevée en P124. Chaque plan contient le résumé utile du constat et les vérifications à faire; les observations secondaires sont rattachées aux plans concernés.
 
 | Étape | Point | Plan |
 |---|---:|---|
 | P124 | — | [Balayage d’hygiène : commentaires périmés et micro-nettoyages](roadmap/01-ponytail-audit/P124-plan-comment-hygiene.md) |
+| P125 | — | [Correction de l’incohérence de `compute_layout`](roadmap/01-ponytail-audit/P125-plan-compute-layout.md) |
 | P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
 
-**Mutation testing :** à chaque étape, seuls les fichiers `src/*.rs` modifiés peuvent être ciblés (`cargo mutants -f <fichiers modifiés>`), afin de garder les itérations rapides. La campagne complète sur tout le crate et la porte de triage sont lancées à la fin de chaque grande phase : en P122, dernière étape de la phase 1 (après P124) ; en P240, avant la clôture documentaire P241, pour la phase 2 ; en P82, avant la livraison P90, pour la phase 3.
+**Mutation testing :** à chaque étape, seuls les fichiers `src/*.rs` modifiés peuvent être ciblés (`cargo mutants -f <fichiers modifiés>`), afin de garder les itérations rapides. La campagne complète sur tout le crate et la porte de triage sont lancées à la fin de chaque grande phase : en P122, dernière étape de la phase 1 (après P125) ; en P240, avant la clôture documentaire P241, pour la phase 2 ; en P82, avant la livraison P90, pour la phase 3.
 
 ## 2. Formats DS manquants
 
