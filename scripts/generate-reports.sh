@@ -16,6 +16,9 @@
 #   reports/mutation/index.html               cargo-mutants campaign summary
 #   reports/mutation/mutants.out/             raw cargo-mutants output (json, logs, diffs)
 #
+# The combined coverage gate (P123, scripts/check_coverage_gate.py) fails the
+# script when production src/ coverage is below 100% lines/branches.
+#
 # Prerequisites: pinned toolchain (rust-toolchain.toml), nightly toolchain
 # (branch coverage), cargo-llvm-cov, cargo-mutants, python3, and the
 # i686-unknown-linux-gnu target installed for both toolchains (added below
@@ -57,6 +60,12 @@ cargo +"$NIGHTLY" llvm-cov --branch --all-targets --target i686-unknown-linux-gn
 awk -F: -f scripts/merge-lcov.awk \
     reports/coverage/lcov.x86_64.info reports/coverage/lcov.i686.info \
     > reports/coverage/lcov.info
+
+# Coverage gate (P123): the combined reference metric must be 100% on
+# production src/ lines/branches, #[cfg(test)] code excluded
+# (STRATEGIE_TESTS.md §2). Any gap fails both modes — including the CI
+# "combined coverage (100% gate)" job, which previously only ran the script.
+python3 scripts/check_coverage_gate.py reports/coverage/lcov.info
 
 if [ "$COVERAGE_ONLY" -eq 1 ]; then
     echo "==> OK (coverage only)"

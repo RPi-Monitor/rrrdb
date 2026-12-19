@@ -2,6 +2,7 @@
 
 mod common;
 mod p02_format_skeleton;
+mod p123_coverage_gate;
 mod p31_write_minimal;
 mod p32_create_minimal;
 mod p33_create_profiles;
