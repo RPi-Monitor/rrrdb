@@ -17,7 +17,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::api::Timestamp;
 use crate::error::Error;
-use crate::format::{fits_time_t, TIME_T_SIZE};
+use crate::format::{fits_time_t, fits_ulong, TIME_T_SIZE, ULONG_SIZE};
+
+/// Reinterprets a native unsigned value as the matching signed C `long`
+/// (sign-extended to `i64`).
+fn native_signed(v: usize) -> i64 {
+    v as isize as i64
+}
 
 /// A validated update time, resolved against a file's `last_up` and `step`.
 ///
@@ -35,20 +41,23 @@ pub struct ResolvedTime {
     pub steps_elapsed: u64,
     /// Offset in seconds inside the current step (`elapsed % step`, in `0..step`).
     pub step_offset: u64,
-    /// Start of the step containing `last_up` (`last_up - last_up % step`).
+    /// Step boundary containing `last_up` (oracle unsigned `proc_pdp_st`,
+    /// reinterpreted as C `(long)`; negative for most pre-epoch values).
     pub proc_pdp_st: i64,
-    /// Start of the step containing `at` (`at - at % step`).
+    /// Step boundary containing `at` (oracle unsigned `occu_pdp_st`,
+    /// reinterpreted as C `(long)`; negative for most pre-epoch values).
     pub occu_pdp_st: i64,
     /// Seconds of the interval `[last_up, at)` falling before the last step
-    /// boundary (`occu_pdp_st - last_up`), or the whole `elapsed` when no
-    /// boundary was crossed. As `f64` like the oracle (usec support).
+    /// boundary (`(long) occu_pdp_st - last_up`), or the whole `elapsed` when
+    /// no boundary was crossed. As `f64` like the oracle (usec support).
     pub pre_int: f64,
     /// Seconds of the interval falling after the last step boundary
-    /// (`at % step`), or 0 when no boundary was crossed.
+    /// (oracle unsigned `occu_pdp_age`), or 0 when no boundary was crossed.
     pub post_int: f64,
-    /// Number of step boundaries crossed: `(occu_pdp_st - proc_pdp_st) / step`.
+    /// Number of step boundaries crossed: unsigned
+    /// `(occu_pdp_st - proc_pdp_st) / step` (wrapping subtraction).
     pub elapsed_pdp_st: u64,
-    /// Absolute step index of the step containing `last_up`
+    /// Absolute unsigned step index of the step containing `last_up`
     /// (`proc_pdp_st / step`).
     pub proc_pdp_cnt: u64,
 }
@@ -122,51 +131,53 @@ pub fn resolve_update_time(
             "base step (pdp_step) is zero".into(),
         ));
     }
-    let step_i = i64::try_from(pdp_step).map_err(|_| {
-        Error::InvalidTimestamp(format!("base step (pdp_step) {pdp_step} exceeds i64::MAX"))
-    })?;
+    if pdp_step > i64::MAX as u64 {
+        return Err(Error::InvalidTimestamp(format!(
+            "base step (pdp_step) {pdp_step} exceeds i64::MAX"
+        )));
+    }
+    if !fits_ulong(pdp_step, ULONG_SIZE) {
+        return Err(Error::InvalidTimestamp(format!(
+            "base step (pdp_step) {pdp_step} exceeds the native unsigned long range"
+        )));
+    }
+    let step_native = pdp_step as usize;
 
     let steps_elapsed = elapsed / pdp_step;
     let step_offset = elapsed % pdp_step;
 
     // Absolute step boundaries (rrdtool 1.11.0 calculate_elapsed_steps).
-    // Rust's `%` on i64 is truncated like C's, so the formulas match the
-    // oracle for negative timestamps too.
-    // Plain subtraction (checked_sub removed, P101b): step_i > 0 was
-    // enforced above and the truncated remainder takes the operand's sign
-    // with |r| <= |operand|, so x - x % step_i rounds x toward zero to a
-    // multiple of step_i and always lies between 0 and x - it cannot
-    // overflow for any i64 x (ADR-026 invariant policy).
-    let proc_pdp_st = last_up - last_up % step_i;
-    debug_assert_eq!(proc_pdp_st % step_i, 0);
-    let occu_pdp_st = at - at % step_i;
-    debug_assert_eq!(occu_pdp_st % step_i, 0);
-    let (pre_int, post_int) = if occu_pdp_st > proc_pdp_st {
-        let pre = occu_pdp_st.checked_sub(last_up).ok_or_else(|| {
-            Error::InvalidTimestamp(format!("elapsed before boundary from {last_up} overflows"))
-        })?;
-        (pre as f64, (at % step_i) as f64)
+    // The oracle mixes time_t with unsigned long: C's usual arithmetic
+    // conversions turn `last_up % pdp_step` and the boundary subtraction into
+    // native unsigned wrapping arithmetic. `usize` has the native unsigned
+    // long width on the supported targets, so pre-epoch (negative) timestamps
+    // reproduce the oracle instead of Rust signed remainders.
+    let last_up_unsigned = last_up as usize;
+    let at_unsigned = at as usize;
+    let proc_pdp_age = last_up_unsigned % step_native;
+    let proc_pdp_st_unsigned = last_up_unsigned - proc_pdp_age;
+    let occu_pdp_age = at_unsigned % step_native;
+    let occu_pdp_st_unsigned = at_unsigned - occu_pdp_age;
+
+    let (pre_int, post_int) = if occu_pdp_st_unsigned > proc_pdp_st_unsigned {
+        // C: `(long) occu_pdp_st - last_up`. Both signed native values; the
+        // result cannot overflow for a validated increasing time pair.
+        let occu_signed = native_signed(occu_pdp_st_unsigned);
+        ((occu_signed - last_up) as f64, occu_pdp_age as f64)
     } else {
         (elapsed as f64, 0.0)
     };
-    // Cannot overflow either (P101b): when occu_pdp_st > proc_pdp_st the
-    // gap is <= occu_pdp_st if proc_pdp_st >= 0, or <= the checked pre
-    // above if proc_pdp_st < 0 (then last_up < 0, so its remainder is
-    // non-positive); otherwise both boundaries round toward zero and the
-    // elapsed check above bounds their gap.
-    let elapsed_diff = occu_pdp_st - proc_pdp_st;
-    let elapsed_pdp_st = (elapsed_diff / step_i) as u64;
-    // C unsigned arithmetic wraps a negative absolute PDP index into u64.
-    // This keeps pre-epoch foreign files from panicking or failing to write.
-    let proc_pdp_cnt = (proc_pdp_st / step_i) as u64;
+    let elapsed_diff = occu_pdp_st_unsigned.wrapping_sub(proc_pdp_st_unsigned);
+    let elapsed_pdp_st = (elapsed_diff / step_native) as u64;
+    let proc_pdp_cnt = (proc_pdp_st_unsigned / step_native) as u64;
 
     Ok(ResolvedTime {
         at,
         elapsed,
         steps_elapsed,
         step_offset,
-        proc_pdp_st,
-        occu_pdp_st,
+        proc_pdp_st: native_signed(proc_pdp_st_unsigned),
+        occu_pdp_st: native_signed(occu_pdp_st_unsigned),
         pre_int,
         post_int,
         elapsed_pdp_st,
@@ -316,19 +327,97 @@ mod tests {
     // Only reachable on 64-bit: on 32-bit both at and last_up fit in i32, so
     // their difference always fits in i64.
 
+    // --- Pre-epoch native unsigned arithmetic (P116) ---
+
+    /// `proc_pdp_st` for `last_up = -15` or `-10`, step 10: the unsigned
+    /// value is `2^N - 16`, whose quotient by 10 depends on the native width.
+    #[cfg(target_pointer_width = "64")]
+    const PRE_EPOCH_PROC_PDP_CNT: u64 = 1_844_674_407_370_955_160;
+    #[cfg(target_pointer_width = "32")]
+    const PRE_EPOCH_PROC_PDP_CNT: u64 = 429_496_728;
+
     #[test]
-    fn negative_last_up_uses_wrapping_unsigned_step_index() {
+    fn negative_last_up_uses_oracle_unsigned_step_index() {
+        // Oracle calculate_elapsed_steps: last_up = -10 is 2^N - 10, whose
+        // unsigned remainder modulo 10 is 6, so proc_pdp_st = 2^N - 16.
         let r = resolve_update_time(-10, 10, Timestamp::At(10)).unwrap();
         assert_eq!(r.elapsed, 20);
-        assert_eq!(r.proc_pdp_cnt, u64::MAX);
+        assert_eq!(r.proc_pdp_st, -16);
+        assert_eq!(r.occu_pdp_st, 10);
+        assert_eq!(r.pre_int, 20.0);
+        assert_eq!(r.post_int, 0.0);
+        assert_eq!(r.elapsed_pdp_st, 2);
+        assert_eq!(r.proc_pdp_cnt, PRE_EPOCH_PROC_PDP_CNT);
     }
 
-    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn pre_epoch_update_crossing_epoch_uses_oracle_unsigned_arithmetic() {
+        // last_up = -15, at = -5, step = 10: oracle gives proc_pdp_st = -16
+        // (signed view), occu_pdp_st = -6, pre_int = 9, post_int = 1 and
+        // elapsed_pdp_st = 1 (empirically verified against RRDtool 1.11.0).
+        let r = resolve_update_time(-15, 10, Timestamp::At(-5)).unwrap();
+        assert_eq!(r.elapsed, 10);
+        assert_eq!(r.steps_elapsed, 1);
+        assert_eq!(r.step_offset, 0);
+        assert_eq!(r.proc_pdp_st, -16);
+        assert_eq!(r.occu_pdp_st, -6);
+        assert_eq!(r.pre_int, 9.0);
+        assert_eq!(r.post_int, 1.0);
+        assert_eq!(r.elapsed_pdp_st, 1);
+        assert_eq!(r.proc_pdp_cnt, PRE_EPOCH_PROC_PDP_CNT);
+    }
+
+    #[test]
+    fn pre_epoch_update_to_positive_uses_oracle_unsigned_arithmetic() {
+        // last_up = -15, at = 5, step = 10: occu_pdp_st = 0 is unsigned-less
+        // than proc_pdp_st (2^N - 16), so the whole interval goes to pre_int
+        // and the wrapped boundary gap (16) yields elapsed_pdp_st = 1.
+        let r = resolve_update_time(-15, 10, Timestamp::At(5)).unwrap();
+        assert_eq!(r.elapsed, 20);
+        assert_eq!(r.proc_pdp_st, -16);
+        assert_eq!(r.occu_pdp_st, 0);
+        assert_eq!(r.pre_int, 20.0);
+        assert_eq!(r.post_int, 0.0);
+        assert_eq!(r.elapsed_pdp_st, 1);
+        assert_eq!(r.proc_pdp_cnt, PRE_EPOCH_PROC_PDP_CNT);
+    }
+
     #[test]
     fn pdp_step_above_i64_max_is_rejected() {
         let err = resolve_update_time(0, i64::MAX as u64 + 1, Timestamp::At(1)).unwrap_err();
         assert!(
             matches!(err, Error::InvalidTimestamp(ref m) if m.contains("i64::MAX")),
+            "got {err:?}"
+        );
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn pdp_step_at_i64_max_is_rejected_as_ulong_on_32_bit() {
+        // On 32-bit, i64::MAX exceeds the native unsigned long, so the
+        // unsigned-long validation must answer rather than the redundant
+        // i64::MAX check.
+        let err = resolve_update_time(0, i64::MAX as u64, Timestamp::At(1)).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidTimestamp(ref m) if m.contains("unsigned long")),
+            "got {err:?}"
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn pdp_step_at_i64_max_is_accepted() {
+        let r = resolve_update_time(0, i64::MAX as u64, Timestamp::At(1)).unwrap();
+        assert_eq!(r.steps_elapsed, 0);
+        assert_eq!(r.step_offset, 1);
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn pdp_step_above_native_ulong_is_rejected_on_32_bit() {
+        let err = resolve_update_time(0, u64::from(u32::MAX) + 1, Timestamp::At(1)).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidTimestamp(ref m) if m.contains("unsigned long")),
             "got {err:?}"
         );
     }
@@ -346,15 +435,18 @@ mod tests {
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn step_boundary_before_last_up_overflow_is_rejected() {
-        // last_up = i64::MIN, step = 10, at = -1: elapsed = i64::MAX fits,
-        // occu_pdp_st = 0 and proc_pdp_st = i64::MIN + 8, but
-        // pre = occu_pdp_st - last_up = 0 - i64::MIN overflows.
-        let err = resolve_update_time(i64::MIN, 10, Timestamp::At(-1)).unwrap_err();
-        assert!(
-            matches!(err, Error::InvalidTimestamp(ref m) if m.contains("overflows")),
-            "got {err:?}"
-        );
+    fn pre_epoch_min_last_up_uses_oracle_unsigned_arithmetic() {
+        // last_up = i64::MIN, step = 10, at = -1: unsigned proc_pdp_st is
+        // 2^63 - 8 (signed positive), occu_pdp_st is 2^64 - 6 (signed -6),
+        // so pre_int = -6 - i64::MIN = 2^63 - 6 (fits signed long).
+        let r = resolve_update_time(i64::MIN, 10, Timestamp::At(-1)).unwrap();
+        assert_eq!(r.elapsed, i64::MAX as u64);
+        assert_eq!(r.proc_pdp_st, 9_223_372_036_854_775_800);
+        assert_eq!(r.occu_pdp_st, -6);
+        assert_eq!(r.pre_int, 9_223_372_036_854_775_802_u64 as f64);
+        assert_eq!(r.post_int, 5.0);
+        assert_eq!(r.elapsed_pdp_st, 922_337_203_685_477_581);
+        assert_eq!(r.proc_pdp_cnt, 922_337_203_685_477_580);
     }
 
     #[cfg(target_pointer_width = "32")]

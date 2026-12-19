@@ -118,6 +118,18 @@ and the CDP/ring write semantics (`rra_step_cnt` capped at `row_cnt`,
 `CDP_secondary_val`, `pdp_cnt == 1` handled via `reset_cdp` /
 `update_aberrant_cdps`).
 
+`calculate_elapsed_steps` uses native `unsigned long` arithmetic (C usual
+conversions): `last_up % pdp_step`, the boundary subtraction and the step
+index therefore wrap modulo 2^N for pre-epoch (negative) `last_up` values,
+while `(long) occu_pdp_st - last_up` is evaluated as signed native `long`.
+The crate reproduces these semantics on both 64-bit and 32-bit targets,
+verified by `pre_epoch_foreign_last_up_matches_oracle` on seeded foreign
+files (`last_up = -15`, updates at `-5` and `+5`). In the test protocol,
+absolute pre-epoch CLI updates use at-style calendar expressions
+(`00:00 01.01.70-5s@42` / `00:00 01.01.70+5s@42`) with `TZ=UTC`, because
+numeric negative CLI timestamps are relative to `now` and calendar parsing
+depends on the local timezone.
+
 The `last_ds` parser mirrors the oracle's `rrd_diff` (`rrd_diff.c`, re-read
 in P102): it reads the first contiguous digit run as a signed integer (`x42`
 → 42, `.5` → 5, `1.5` → 1, `0x1p3` → 0, `x-3` → -3) and maps a digit-less

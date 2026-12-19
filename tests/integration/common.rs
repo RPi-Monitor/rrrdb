@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rrrdb::{
-    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, Timestamp,
+    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, RrdState,
+    Timestamp,
 };
 
 /// A temporary directory that is removed automatically when dropped.
@@ -138,6 +139,32 @@ pub fn spec_with_rras(
             .collect(),
         overwrite: false,
     }
+}
+
+/// Overwrites `last_up` in `path` with a native `time_t` value, simulating a
+/// foreign RRD file whose live head predates the Unix epoch.
+pub fn seed_last_up(path: &Path, last_up: i64) {
+    let state = RrdState::open(path).unwrap();
+    let off = state.layout.live_head_off;
+    let size = std::mem::size_of::<isize>();
+    let mut buf = std::fs::read(path).unwrap();
+    buf[off..off + size].copy_from_slice(&last_up.to_le_bytes()[..size]);
+    std::fs::write(path, buf).unwrap();
+}
+
+/// Reads one ring-buffer cell (RRA `rra_idx`, DS `ds_idx`) at each ring's
+/// current row.
+pub fn ring_value(path: &Path, rra_idx: usize, ds_idx: usize) -> f64 {
+    let state = RrdState::open(path).unwrap();
+    let ds_cnt = state.ds_cnt as usize;
+    let mut base = state.layout.data_off;
+    for rra in &state.rra_defs[..rra_idx] {
+        base += rra.row_cnt as usize * ds_cnt * std::mem::size_of::<f64>();
+    }
+    let row = state.rra_ptrs[rra_idx] as usize;
+    let off = base + (row * ds_cnt + ds_idx) * std::mem::size_of::<f64>();
+    let buf = std::fs::read(path).unwrap();
+    f64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
 }
 
 /// Builds a `DataSourceSpec` from its fields.

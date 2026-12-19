@@ -6,10 +6,10 @@
 
 use std::path::Path;
 
-use crate::common::temp_dir;
+use crate::common::{assert_approx_eq, ring_value, seed_last_up, temp_dir};
 use rrrdb::{
-    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error, RrdState,
-    Timestamp,
+    create_with_cur_row, update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec,
+    DsType, Error, RrdState, Timestamp, UpdateValue,
 };
 
 fn spec_with_start(path: &Path, start: i64, step: u64) -> CreateSpec {
@@ -91,6 +91,40 @@ fn rrd_state_resolve_time_step_offset_within_step() {
     let r = st.resolve_time(Timestamp::At(1_000_000_301)).unwrap();
     assert_eq!(r.steps_elapsed, 1);
     assert_eq!(r.step_offset, 1);
+}
+
+#[test]
+fn update_pre_epoch_foreign_file_matches_oracle_arithmetic() {
+    // Foreign file with last_up = -15 on step 10, updated at -5 and +5.
+    // Values verified against RRDtool 1.11.0 (P116): unsigned native
+    // arithmetic gives pre_int = 9/post_int = 1 at -5 (PDP value 42, CDP
+    // 37.8) and pre_int = 20/post_int = 0 with elapsed_pdp_st = 1 at +5
+    // (PDP value 0, CDP 84).
+    for (i, (at, expected_pdp_val, expected_ring)) in [(-5_i64, 42.0, 37.8), (5_i64, 0.0, 84.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = temp_dir("p41_it", &format!("pre_epoch_{i}"));
+        let path = dir.path().join("pre.rrd");
+        create_with_cur_row(&spec_with_start(&path, 1_000, 10), &[0]).unwrap();
+        seed_last_up(&path, -15);
+
+        update(&path, Timestamp::At(at), &[UpdateValue::Value(42.0)]).unwrap();
+
+        let st = RrdState::open(&path).unwrap();
+        assert_eq!(st.last_up, at);
+        assert_eq!(st.pdp_preps[0].last_ds, "42");
+        assert_approx_eq(
+            st.pdp_preps[0].scratch[1],
+            expected_pdp_val,
+            &format!("PDP value at {at}"),
+        );
+        assert_approx_eq(
+            ring_value(&path, 0, 0),
+            expected_ring,
+            &format!("ring value at {at}"),
+        );
+    }
 }
 
 #[test]

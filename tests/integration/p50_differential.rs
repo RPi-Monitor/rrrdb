@@ -25,10 +25,11 @@
 //! - `Timestamp::Now` uses whole seconds (usec = 0).
 
 use std::path::Path;
+use std::process::Command;
 
 use crate::common::{
-    assert_approx_eq, ds_spec, gauge, normalize_info, normalize_locale, parse_fetch_multi, rrdtool,
-    rrdtool_status, temp_dir, TempDir, BASE, RPI_MONITOR_RRAS,
+    assert_approx_eq, ds_spec, gauge, normalize_info, normalize_locale, parse_fetch_multi,
+    ring_value, rrdtool, rrdtool_status, seed_last_up, temp_dir, TempDir, BASE, RPI_MONITOR_RRAS,
 };
 use rrrdb::{
     update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error,
@@ -1142,6 +1143,63 @@ fn derive_non_integer_values_rejected_by_both() {
             matches!(err, Error::InvalidSpec(ref m) if m.contains("DERIVE")),
             "{raw}: got {err:?}"
         );
+    }
+}
+
+/// Applies an oracle update with an at-style absolute timestamp. The oracle
+/// parses the calendar expression in local time, so force UTC; plain negative
+/// numeric timestamps in the CLI are relative to `now`.
+fn oracle_update_at_style(path: &Path, at_style: &str, value: &str) {
+    let update_arg = format!("{at_style}@{value}");
+    let out = Command::new("rrdtool")
+        .env("TZ", "UTC")
+        .args(["update", path.to_str().unwrap(), &update_arg])
+        .output()
+        .expect("failed to run rrdtool");
+    assert!(
+        out.status.success(),
+        "rrdtool update {update_arg:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Foreign pre-epoch `last_up = -15` updated at -5 and +5: the crate must
+/// reproduce RRDtool 1.11.0's unsigned native `calculate_elapsed_steps`
+/// arithmetic (P116), including the values written to the info and ring.
+#[test]
+fn pre_epoch_foreign_last_up_matches_oracle() {
+    for (i, (at_style, at, expected_ds_value, expected_ring)) in [
+        ("00:00 01.01.70-5s", -5_i64, 42.0, 37.8),
+        ("00:00 01.01.70+5s", 5_i64, 0.0, 84.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = temp_dir("p50", &format!("pre_epoch_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "pre",
+            BASE,
+            10,
+            &[gauge("value", 600, None, None)],
+            &[(ConsolidationFunction::Average, 0.5, 1, 10)],
+        );
+        seed_last_up(&oracle, -15);
+        seed_last_up(&ours, -15);
+
+        oracle_update_at_style(&oracle, at_style, "42");
+        update(&ours, Timestamp::At(at), &[UpdateValue::Value(42.0)]).unwrap();
+
+        let ctx = format!("pre-epoch at={at}");
+        assert_info_eq(&oracle, &ours, &ctx);
+
+        let st = RrdState::open(&ours).unwrap();
+        assert_approx_eq(st.pdp_preps[0].scratch[1], expected_ds_value, &ctx);
+        let oracle_ring = ring_value(&oracle, 0, 0);
+        let ours_ring = ring_value(&ours, 0, 0);
+        assert_approx_eq(oracle_ring, expected_ring, &format!("{ctx} oracle ring"));
+        assert_approx_eq(ours_ring, expected_ring, &format!("{ctx} ours ring"));
+        assert_approx_eq(oracle_ring, ours_ring, &format!("{ctx} ring parity"));
     }
 }
 
