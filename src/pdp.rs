@@ -386,7 +386,8 @@ mod tests {
     fn derive_at_heartbeat_limit_is_known() {
         // interval == heartbeat: NOT exceeded (strict <). The oracle keeps
         // last_ds (does not force "U"), so the diff is computed. Kills the
-        // `mrhb < interval` → `==` / `<=` mutants in compute_pdp_new.
+        // `mrhb < interval` → `==` / `<=` mutants in `unknown::decide_pdp`
+        // (reached through `compute_pdp_new`).
         let ds = derive_ds(20, None, None);
         let r = compute_pdp_new(
             &ds,

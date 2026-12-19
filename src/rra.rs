@@ -1,6 +1,6 @@
 //! Round Robin Archive (RRA) consolidation logic (P44), matching the
-//! rrdtool 1.11.0 oracle (`update_all_cdp_prep`, `update_cdp_prep`,
-//! `update_cdp`, `initialize_cdp_val`, `initialize_carry_over`,
+//! rrdtool 1.11.0 oracle (`update_all_cdp_prep`, `update_cdp`,
+//! `initialize_cdp_val`, `initialize_carry_over`,
 //! `calculate_cdp_val`, `reset_cdp`, `write_to_rras` in `rrd_update.c`).
 //!
 //! `cdp_prep` scratch layout (rrdtool 1.11.0 `cdp_par_en`):
@@ -165,7 +165,7 @@ fn calculate_cdp_val(
 /// that crossed `elapsed_pdp_st` steps and writes `rra_step_cnt` rows.
 ///
 /// Only called for RRAs with `pdp_cnt > 1` (for `pdp_cnt == 1` the oracle
-/// uses `reset_cdp` / `update_aberrant_CF`, see [`set_bulk_values`]).
+/// uses `reset_cdp` / `update_aberrant_cdps`, see [`set_bulk_values`]).
 /// Reads the `CDP_unkn_pdp_cnt` union member as an unsigned count
 /// (NaN encodes 0). Invariant (ADR-026, audit action A6): the slot is
 /// decoded as `unsigned long as f64` (always >= 0, whatever the file bits)
@@ -220,7 +220,10 @@ pub fn update_cdp(
 /// Sets the bulk-write values (`CDP_primary_val` / `CDP_secondary_val`) for
 /// an RRA with `pdp_cnt == 1`, mirroring the oracle's `reset_cdp` (when
 /// `elapsed_pdp_st > 2`) and `update_aberrant_cdps` (when `elapsed_pdp_st`
-/// is 1 or 2): for the four supported CFs, primary = secondary = `pdp_temp`.
+/// is 1 or 2): for the four supported CFs, `primary = pdp_temp`, and
+/// `secondary = pdp_temp` as well when `elapsed_pdp_st == 2` (and on the
+/// `reset_cdp` path `> 2`); at `elapsed_pdp_st == 1` the secondary is left
+/// untouched.
 pub fn set_bulk_values(scratch: &mut [f64; SCRATCH_LEN], pdp_temp: f64, elapsed_pdp_st: u64) {
     if elapsed_pdp_st > 2 {
         // reset_cdp (AVERAGE and the other supported CFs): both = pdp_temp.

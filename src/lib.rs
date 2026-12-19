@@ -8,12 +8,11 @@
 // P112/ADR-040: the crate is 100 % safe Rust; forbid `unsafe` at compile time.
 #![forbid(unsafe_code)]
 
-// ADR-006: Linux little-endian targets only. The RRD layout written here is
-// little-endian (ADR-007); refuse to compile on big-endian hosts instead of
-// silently writing unreadable files.
+// Target architectures are all little-endian (ADR-007); refuse to compile on
+// big-endian hosts instead of silently writing unreadable files.
 #[cfg(target_endian = "big")]
 compile_error!(
-    "rrrdb writes little-endian RRD files and only supports little-endian targets (ADR-006)"
+    "rrrdb writes little-endian RRD files and only supports little-endian targets (ADR-007)"
 );
 
 pub mod api;
@@ -166,8 +165,8 @@ fn draw_cur_rows(rows: &[u64]) -> Vec<u64> {
     static DRAW: AtomicU64 = AtomicU64::new(0);
     let pid = u64::from(std::process::id());
     // Invariant policy (ADR-026, audit action A6): same pre-epoch-clock
-    // fallback as create_inner's now_secs; the u64::MAX arm needs ~584 years
-    // of uptime, so it never fires in practice.
+    // fallback as create_inner's now_secs; the u64::MAX arm needs a clock
+    // ~584 years past the Unix epoch, so it never fires in practice.
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
@@ -567,9 +566,10 @@ mod tests {
 
     #[test]
     fn create_no_overwrite_refuses_existing_long_name_before_temp_creation() {
-        // P104: an existing target near NAME_MAX (250 chars) would fail in
-        // temp_path_for/open_tmp with ENAMETOOLONG (Error::Io) if create_inner
-        // did not check existence early before building/writing the image.
+        // P104: the early existence check avoids building the image for an
+        // existing target; without it, publication would still fail with
+        // FileExists at the non-replacing hard_link step (temp names are
+        // capped at NAME_MAX since P113, so no ENAMETOOLONG).
         let dir = test_dir("p104_early_check");
         let path = dir.path().join("a".repeat(250));
         std::fs::write(&path, b"existing").unwrap();
@@ -761,7 +761,7 @@ mod tests {
         );
     }
 
-    // --- P34: sécurisation de la création ---
+    // --- P34: securing creation ---
 
     #[test]
     fn create_rejects_spec_exceeding_max_file_size() {

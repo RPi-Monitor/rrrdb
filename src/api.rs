@@ -25,7 +25,9 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 ///
 /// The remaining documented RRDtool DS types are **not implemented in V1** and
 /// are rejected by [`std::str::FromStr`] with [`Error::UnsupportedDsType`] (never treated
-/// as `GAUGE`). Their documented PDP semantics (rrdcreate documentation):
+/// as `GAUGE`). Their documented PDP semantics (rrdcreate documentation) are
+/// **indicative**, pending the P200 probes — the upstream documentation and the
+/// oracle prevail over this table:
 ///
 /// | Type | PDP semantics |
 /// |---|---|
@@ -290,9 +292,9 @@ impl CreateSpec {
                 self.step
             )));
         }
-        // The update math uses pdp_step as a signed long (`pdp_step as i64`
-        // in time_seq::resolve_update_time would silently wrap above
-        // i64::MAX), so bound step to the oracle's signed-long range (CA-13).
+        // The oracle treats pdp_step within a signed-long range; bound step
+        // accordingly (CA-13). `time_seq::resolve_update_time` independently
+        // rejects `pdp_step > i64::MAX` with InvalidTimestamp.
         if self.step > i64::MAX as u64 {
             return Err(Error::InvalidSpec(format!(
                 "step ({}) exceeds i64::MAX (pdp_step is used as a signed long)",

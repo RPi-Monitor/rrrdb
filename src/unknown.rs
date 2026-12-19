@@ -41,7 +41,7 @@ pub enum UnknownReason {
     SubmittedUnknown,
     /// The elapsed time exceeded the DS heartbeat.
     HeartbeatExceeded,
-    /// The computed raw value is below `min` or above `max`.
+    /// The computed rate is NaN, below `min` or above `max`.
     OutOfBounds,
     /// `DERIVE` with no previous known value (`last_ds == "U"`).
     NoPreviousValue,
@@ -190,9 +190,9 @@ mod tests {
         assert!(!is_unknown(f64::NEG_INFINITY));
     }
 
-    // --- Table de décision exhaustive ---
+    // --- Exhaustive decision table ---
 
-    // 1. U soumis → SubmittedUnknown (quel que soit le type, heartbeat, bornes)
+    // 1. Submitted U → SubmittedUnknown (whatever the type, heartbeat, bounds)
 
     #[test]
     fn classify_submitted_unknown_gauge() {
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn classify_submitted_unknown_takes_precedence_over_heartbeat() {
-        // U soumis avec heartbeat dépassé → SubmittedUnknown (pas HeartbeatExceeded)
+        // Submitted U with exceeded heartbeat → SubmittedUnknown (not HeartbeatExceeded)
         let ds = gauge_ds(5, None, None);
         let pdp = fresh_pdp();
         let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1100, 100));
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
     }
 
-    // 2. Heartbeat dépassé → HeartbeatExceeded (valeur connue)
+    // 2. Heartbeat exceeded → HeartbeatExceeded (known value)
 
     #[test]
     fn classify_heartbeat_exceeded_gauge() {
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(r, Some(UnknownReason::HeartbeatExceeded));
     }
 
-    // 3. Première mise à jour DERIVE (last_ds == "U") → NoPreviousValue
+    // 3. First DERIVE update (last_ds == "U") → NoPreviousValue
 
     #[test]
     fn classify_derive_first_update_no_previous() {
@@ -274,14 +274,14 @@ mod tests {
 
     #[test]
     fn classify_derive_after_unknown_submission_no_previous() {
-        // Après un U soumis, last_ds = "U" → le DERIVE suivant n'a pas de previous.
+        // After a submitted U, last_ds = "U" → the next DERIVE has no previous.
         let ds = derive_ds(600);
         let pdp = pdp_with_last("U", 10.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(400.0), &resolved(1030, 10));
         assert_eq!(r, Some(UnknownReason::NoPreviousValue));
     }
 
-    // 4. last_ds sans chiffre (oracle, P64 A4) → NaN → rate NaN → OutOfBounds
+    // 4. last_ds without digits (oracle, P64 A4) → NaN → rate NaN → OutOfBounds
 
     #[test]
     fn classify_derive_unparseable_last_ds_is_unknown() {
@@ -322,14 +322,14 @@ mod tests {
         // The oracle parses "1.5" as 1 (no fraction support), probed in P64 A4.
         let ds = derive_ds(600);
         let pdp = pdp_with_last("1.5", 0.0);
-        // rate = (200 - 1) / 10 = 19.9, pas de bornes → connu
+        // rate = (200 - 1) / 10 = 19.9, no bounds → known
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
         assert_eq!(r, None);
         let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(200.0), 10.0);
         assert_eq!(pdp_new, 199.0);
     }
 
-    // 5. Hors bornes min/max → OutOfBounds
+    // 5. Outside min/max bounds → OutOfBounds
 
     #[test]
     fn classify_below_min_is_out_of_bounds() {
@@ -394,7 +394,8 @@ mod tests {
         assert_eq!(r, Some(UnknownReason::OutOfBounds));
     }
 
-    // Guards the arithmetic operators in classify_pdp against mutation:
+    // Guards the arithmetic operators in `decide_pdp` (reached through
+    // `classify_pdp`) against mutation:
     // with max=20, the correct rate 15 is within bounds (None), but the
     // mutated rates (250+100)/10=35 or (250-100)*10=1500 exceed max → the
     // assertion None fails under mutation, killing the mutant.
@@ -413,7 +414,7 @@ mod tests {
         assert_eq!(r, None, "rate 15 must be within [0,20]");
     }
 
-    // 6. Valeur connue dans les bornes → None (connu)
+    // 6. Known value within bounds → None (known)
 
     #[test]
     fn classify_gauge_known_value_is_none() {
@@ -435,12 +436,12 @@ mod tests {
     fn classify_derive_known_rate_is_none() {
         let ds = derive_ds(600);
         let pdp = pdp_with_last("100", 0.0);
-        // rate = (250-100)/10 = 15, pas de bornes → connu
+        // rate = (250-100)/10 = 15, no bounds → known
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
         assert_eq!(r, None);
     }
 
-    // NaN soumis comme valeur connue → raw is NaN → OutOfBounds
+    // NaN submitted as a known value → raw is NaN → OutOfBounds
     #[test]
     fn classify_nan_value_is_out_of_bounds() {
         let ds = gauge_ds(600, None, None);
@@ -458,23 +459,23 @@ mod tests {
         assert_eq!(r, Some(UnknownReason::OutOfBounds));
     }
 
-    // 7. Propagation de U : séquence connue → U → connue
+    // 7. U propagation: known sequence → U → known
 
     #[test]
     fn classify_propagation_sequence_known_unknown_known() {
         let ds = gauge_ds(600, None, None);
 
-        // Étape 1 : valeur connue 42 → None
+        // Step 1: known value 42 → None
         let pdp0 = fresh_pdp();
         let r1 = classify_pdp(&ds, &pdp0, UpdateValue::Value(42.0), &resolved(1010, 10));
         assert_eq!(r1, None);
 
-        // Étape 2 : U soumis → SubmittedUnknown, last_ds devient "U"
+        // Step 2: submitted U → SubmittedUnknown, last_ds becomes "U"
         let pdp1 = pdp_with_last("42", 0.0);
         let r2 = classify_pdp(&ds, &pdp1, UpdateValue::Unknown, &resolved(1020, 10));
         assert_eq!(r2, Some(UnknownReason::SubmittedUnknown));
 
-        // Étape 3 : valeur connue 84, last_ds = "U" (GAUGE ne dépend pas de last_ds) → None
+        // Step 3: known value 84, last_ds = "U" (GAUGE does not depend on last_ds) → None
         let pdp2 = pdp_with_last("U", 10.0);
         let r3 = classify_pdp(&ds, &pdp2, UpdateValue::Value(84.0), &resolved(1030, 10));
         assert_eq!(r3, None);
@@ -484,29 +485,30 @@ mod tests {
     fn classify_propagation_derive_known_unknown_known() {
         let ds = derive_ds(600);
 
-        // Étape 1 : 100, last_ds="U" → NoPreviousValue
+        // Step 1: 100, last_ds="U" → NoPreviousValue
         let pdp0 = fresh_pdp();
         let r1 = classify_pdp(&ds, &pdp0, UpdateValue::Value(100.0), &resolved(1010, 10));
         assert_eq!(r1, Some(UnknownReason::NoPreviousValue));
 
-        // Étape 2 : 250, last_ds="100" → rate 15, connu
+        // Step 2: 250, last_ds="100" → rate 15, known
         let pdp1 = pdp_with_last("100", 10.0);
         let r2 = classify_pdp(&ds, &pdp1, UpdateValue::Value(250.0), &resolved(1020, 10));
         assert_eq!(r2, None);
 
-        // Étape 3 : U soumis → SubmittedUnknown, last_ds redevient "U"
+        // Step 3: submitted U → SubmittedUnknown, last_ds becomes "U" again
         let pdp2 = pdp_with_last("250", 0.0);
         let r3 = classify_pdp(&ds, &pdp2, UpdateValue::Unknown, &resolved(1030, 10));
         assert_eq!(r3, Some(UnknownReason::SubmittedUnknown));
 
-        // Étape 4 : 400, last_ds="U" → NoPreviousValue (le U a cassé la chaîne)
+        // Step 4: 400, last_ds="U" → NoPreviousValue (the U broke the chain)
         let pdp3 = pdp_with_last("U", 10.0);
         let r4 = classify_pdp(&ds, &pdp3, UpdateValue::Value(400.0), &resolved(1040, 10));
         assert_eq!(r4, Some(UnknownReason::NoPreviousValue));
     }
 
-    // 8. Intervalles sans données : unknown_sec s'accumule (testé via compute_pdp,
-    //    ici on vérifie juste la classification sur plusieurs U consécutifs)
+    // 8. Intervals without data: unknown_sec accumulates (tested via
+    //    `simple_update`/`process_pdp_st`; here we only check the classification
+    //    on several consecutive `U`)
 
     #[test]
     fn classify_consecutive_unknowns_all_submitted_unknown() {
@@ -527,7 +529,7 @@ mod tests {
         }
     }
 
-    // 9. decide_pdp (table partagée) : la moitié pdp_new du tuple.
+    // 9. decide_pdp (shared table): the pdp_new half of the tuple.
 
     #[test]
     fn decide_pdp_known_gauge_returns_value_times_interval() {
@@ -553,8 +555,8 @@ mod tests {
         assert!(r.1.is_nan());
     }
 
-    // 10. Cohérence classify_pdp vs compute_pdp_new : classify_pdp retourne
-    //     Some exactement quand compute_pdp_new retourne un pdp_new NaN.
+    // 10. Consistency classify_pdp vs compute_pdp_new: classify_pdp returns
+    //     Some exactly when compute_pdp_new returns a NaN pdp_new.
 
     #[test]
     fn classify_matches_compute_pdp_new_nan() {

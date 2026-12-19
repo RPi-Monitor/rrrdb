@@ -11,7 +11,7 @@
 //!   at or before the last update is rejected with [`Error::InvalidTimestamp`]);
 //! - the resolved time must fit in a native `time_t` (ADR-007);
 //! - `Timestamp::Now` uses the system clock; a clock before the Unix epoch
-//!   is rejected.
+//!   resolves to 0 (defensive fallback, ADR-026).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,10 +49,14 @@ pub struct ResolvedTime {
     pub occu_pdp_st: i64,
     /// Seconds of the interval `[last_up, at)` falling before the last step
     /// boundary (`(long) occu_pdp_st - last_up`), or the whole `elapsed` when
-    /// no boundary was crossed. As `f64` like the oracle (usec support).
+    /// `occu_pdp_st <= proc_pdp_st` in native unsigned comparison (no boundary
+    /// crossed, or unsigned wraparound across the epoch, P116). As `f64` like
+    /// the oracle (usec support).
     pub pre_int: f64,
     /// Seconds of the interval falling after the last step boundary
-    /// (oracle unsigned `occu_pdp_age`), or 0 when no boundary was crossed.
+    /// (oracle unsigned `occu_pdp_age`), or 0 when `occu_pdp_st <= proc_pdp_st`
+    /// in native unsigned comparison (no boundary crossed, or unsigned
+    /// wraparound across the epoch, P116).
     pub post_int: f64,
     /// Number of step boundaries crossed: unsigned
     /// `(occu_pdp_st - proc_pdp_st) / step` (wrapping subtraction).
@@ -68,8 +72,11 @@ pub struct ResolvedTime {
 /// Returns [`Error::InvalidTimestamp`] when:
 /// - the resolved time does not fit in a native `time_t` (ADR-007);
 /// - the resolved time is not strictly greater than `last_up`;
+/// - `last_up` does not fit in a native `time_t`;
 /// - the elapsed time `at - last_up` overflows (both ends at the extremes of
-///   the `i64` range).
+///   the `i64` range);
+/// - `pdp_step` is zero, exceeds `i64::MAX`, or does not fit a native
+///   `unsigned long`.
 ///
 /// `Timestamp::Now` uses the system clock; a clock before the Unix epoch
 /// (never happens in practice) resolves to 0.

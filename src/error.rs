@@ -5,7 +5,7 @@ use std::fmt;
 /// Errors returned by the public API of rrrdb.
 ///
 /// Validation errors and I/O errors are separate variants so that callers can
-/// distinguish a bad specification from a filesystem problem (ADR-005).
+/// distinguish a bad specification from a filesystem problem.
 /// Caller-input validation (`InvalidSpec`) is kept separate from internal
 /// invariant violations (`InternalInvariant`, P64 A16/CA-4): the latter
 /// signal a bug in the crate, not bad caller input.
