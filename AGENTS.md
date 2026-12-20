@@ -31,8 +31,6 @@ Les guides de référence destinés aux utilisateurs restent dans `docs/`. Les r
 - Avant toute modification, lire `prompt-context/README.md`, `prompt-context/roadmap.md`, le plan détaillé de l’étape active, `prompt-context/RULES.md` et `prompt-context/decisions.md`.
 - Avant d’écrire des tests, lire `prompt-context/STRATEGIE_TESTS.md`.
 - Lire les documents de `docs/` cités par le plan actif.
-- Ne pas lire `VIBE_CODDING_REX.md`.
-- Les fichiers dont le nom contient des majuscules ne sont modifiés ou déplacés qu’avec l’accord explicite de l’utilisateur. **Exception limitée à R00 :** l’utilisateur a autorisé leur modification ou déplacement pour réaliser la réorganisation documentaire. Cette exception expire à la clôture de R00.
 
 ## 3. Roadmap et progression
 
@@ -75,4 +73,18 @@ Un accord sur le principe, ou les mots-clés `DEMARRE` / `COMMIT`, ne valent **p
 
 ## 7. Convention de commit
 
-Privilégier un commit atomique par unité logique, sans mélanger des étapes non liées. Aucun commit sans accord explicite préalable de l’utilisateur, sauf le commit de clôture autorisé par `VALIDÉ` comme décrit ci-dessus.
+Privilégier un commit atomique par unité logique, sans mélanger des étapes non liées. Aucun commit sans accord explicite préalable de l'utilisateur, sauf le commit de clôture autorisé par `VALIDÉ` comme décrit ci-dessus.
+
+## Agent skills
+
+### Issue tracker
+
+Les issues et specs vivent dans GitHub Issues (`XavierBerger/rrrdb`). Voir `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Vocabulaire par défaut des cinq rôles de triage (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). Voir `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Layout `single-context` (`GLOSSARY.md` et `docs/adr/` à la racine). Voir `docs/agents/domain.md`.
