@@ -76,7 +76,9 @@ run (ADR-0007, `docs/testing-strategy.md` §2 and §6).
 Writers are not serialized (ADR-0018): concurrent `update` or
 `create(overwrite=true)` calls on the same file can read the same state and
 then publish their temp files; the last `rename` wins and the other update
-is lost. Callers needing serialization must coordinate externally.
+is lost. Callers needing serialization must coordinate externally. No
+filesystem lock support (`flock(2)`) is required, so a directory on any
+local filesystem that supports `rename(2)` and `link(2)` works.
 
 Each call reads, plans, and patches the full image in memory, then performs
 a single atomic `rename` of a temp file in the same directory; the file at

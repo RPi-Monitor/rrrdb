@@ -82,7 +82,9 @@ Writers are not serialized (ADR-0018): two concurrent `update` calls, or
 `update` and `create(overwrite=true)`, can both read the same state and
 publish their temp files; the last `rename` wins and the other change is
 lost. Callers that need serialization must coordinate externally (for
-example with a process-level mutex or a dedicated writer).
+example with a process-level mutex or a dedicated writer). No lock is taken
+on the target or on a sidecar file: the operation needs no filesystem lock
+support, only `rename(2)` and `link(2)`.
 
 The file at `path` is always a complete, valid RRD: the atomic rename gives
 readers either the previous or the new image, never a partial mix. The
