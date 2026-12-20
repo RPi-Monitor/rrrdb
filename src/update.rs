@@ -225,12 +225,12 @@ pub(crate) fn plan_update(
                         if pn.is_nan() {
                             f64::NAN
                         } else {
-                            // Invariant (ADR-026, audit action A6): interval
+                            // Invariant (CODING_STANDARDS.md (guards policy)): interval
                             // = resolved.elapsed as f64 with elapsed > 0
                             // enforced by resolve_update_time, so interval
                             // <= 0.0 is impossible here (the old runtime check
                             // was already documented as an equivalent mutant,
-                            // ADR-021 n°6).
+                            // docs/mutation-triage.md).
                             debug_assert!(interval > 0.0);
                             pn * sec_open_pdp as f64 / interval
                         }
@@ -1053,7 +1053,7 @@ mod tests {
     }
 
     // 32-bit only: on 64-bit, u64::MAX fits in a native ulong, so the error
-    // path of poke_ulong is unreachable. Covered by the i686 proxy run (ADR-013).
+    // path of poke_ulong is unreachable. Covered by the i686 target run (docs/testing-strategy.md).
     #[cfg(target_pointer_width = "32")]
     #[test]
     fn poke_ulong_rejects_values_above_native_range_on_32_bit() {

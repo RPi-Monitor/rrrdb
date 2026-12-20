@@ -14,7 +14,7 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 /// Maximum total size of an RRD file produced by `create`, in bytes (1 GiB).
 ///
 /// Guard rail against absurd specifications (P34): the largest RPi-Monitor
-/// profile (INVENTAIRE_P00.md §3) is ~70 KiB of data; 1 GiB leaves four orders
+/// profile is ~70 KiB of data; 1 GiB leaves four orders
 /// of magnitude of headroom while preventing multi-exabyte allocations on
 /// 64-bit targets where the u64 overflow checks alone would not trigger.
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
@@ -642,7 +642,7 @@ mod tests {
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
-    // 32-bit-only path (ADR-013): covered by the armhf docker tests (P62).
+    // 32-bit-only path (docs/testing-strategy.md): covered by the armhf docker tests (P62).
     #[cfg(target_pointer_width = "32")]
     #[test]
     fn rows_above_the_native_ulong_range_are_rejected_on_32_bit() {
@@ -655,7 +655,7 @@ mod tests {
     // size checks, but the total file size (~34 GiB) exceeds the 32-bit
     // usize range, so compute_layout returns None and validate rejects with
     // InvalidSpec. This covers the ok_or_else branch of compute_layout in
-    // CreateSpec::validate on the 32-bit proxy (ADR-013).
+    // CreateSpec::validate on the 32-bit target (docs/testing-strategy.md).
     #[cfg(target_pointer_width = "32")]
     #[test]
     fn rows_at_native_max_overflows_layout_on_32_bit() {
@@ -668,7 +668,7 @@ mod tests {
         );
     }
 
-    // 32-bit-only paths (ADR-013): step/start/pdp_per_cdp above the native
+    // 32-bit-only paths (docs/testing-strategy.md): step/start/pdp_per_cdp above the native
     // range are rejected; covered by the i686/armhf coverage runs (P62).
     #[cfg(target_pointer_width = "32")]
     #[test]

@@ -1,7 +1,7 @@
 //! P123: positive and negative tests of the combined-coverage gate
 //! (`scripts/check_coverage_gate.py`) on synthetic lcov fixtures. The gate
 //! must fail when a production line or branch is uncovered, and must ignore
-//! #[cfg(test)] code and non-src records (STRATEGIE_TESTS.md §2).
+//! #[cfg(test)] code and non-src records (docs/testing-strategy.md §2).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

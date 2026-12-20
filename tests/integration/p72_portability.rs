@@ -5,7 +5,7 @@
 //!
 //! Guarantees under test:
 //! - a read-only target file can still be updated (atomic temp+rename in
-//!   the same directory, ADR-018/ADR-024 — the file itself is never opened
+//!   the same directory, ADR-018/ADR-0018 — the file itself is never opened
 //!   for writing);
 //! - an unreadable file yields a structured `Error::Io`, not a panic;
 //! - paths with spaces, Unicode, relative paths and nested directories

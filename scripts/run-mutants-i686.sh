@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-mutants-i686.sh — run a cargo-mutants campaign on the 32-bit proxy
+# run-mutants-i686.sh — run a cargo-mutants campaign on the 32-bit supported
 # target i686-unknown-linux-gnu (audit action A14 / MU-2).
 #
 # Usage:
@@ -11,22 +11,22 @@
 #   reports/mutation-i686-full/...         same, for --full
 #
 # Purpose: on the x86_64 mutation host, the two `<<`/`>>` mutants of
-# `read_time_t` (src/format.rs:433) are equivalent because TIME_T_SIZE == 8
-# (shift == 0; ADR-021 n°2, ADR-029); on a 32-bit target (shift == 32) they
+# `read_time_t` (`src/format.rs:446`) are equivalent because TIME_T_SIZE == 8
+# (shift == 0; docs/mutation-triage.md); on a 32-bit target (shift == 32) they
 # are killed directly by the unit tests. The scoped run mutates only
 # src/format.rs — the file holding those target-specific equivalents — so its
-# only possible survivor is the already-documented equivalent
-# src/format.rs:674 (ADR-021 n°3). A `--full` run additionally shows that
+# only possible survivor is the documented `RraDef::ENCODED_LEN` equivalent
+# in docs/mutation-triage.md. A `--full` run additionally shows that
 # mutants outside format.rs survive on i686 only because the oracle-gated
 # integration tests are cfg'd out on 32-bit hosts
 # (#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]); those
-# mutants are killed by the reference x86_64 campaign (ADR-029). See ADR-030
-# in prompt-context/decisions.md for the recorded full-run results.
+# mutants are killed by the reference x86_64 campaign. See docs/mutation-triage.md
+# for the recorded full-run results.
 #
-# i686 is a measurement proxy only, not a supported target (ADR-007/ADR-013).
+# i686 is a supported target (ADR-0006/ADR-0007) and the local 32-bit
+# measurement target (docs/testing-strategy.md §2).
 # On an x86_64 host the i686 test binaries run natively; on any other host use
-# QEMU (e.g. qemu-i386-static via binfmt), which is how the CI job for P81
-# will run it.
+# QEMU (e.g. qemu-i386-static via binfmt), which is how the CI job can run it.
 #
 # cargo-mutants 27.1.0 has no --target flag: the target is selected through the
 # CARGO_BUILD_TARGET environment variable, which cargo-mutants forwards to its
@@ -36,7 +36,7 @@
 # Prerequisites: pinned toolchain (rust-toolchain.toml), cargo-mutants, and the
 # i686-unknown-linux-gnu target installed (added below via rustup).
 # Exit code: 0 on success (every mutant killed, or survivors/timeouts all
-# triaged in prompt-context/decisions.md), 1 on untriaged survivors/timeouts
+# triaged in docs/mutation-triage.md), 1 on untriaged survivors/timeouts
 # or fatal error — same contract as scripts/generate-reports.sh.
 
 set -euo pipefail
@@ -64,13 +64,13 @@ rc=0
 CARGO_BUILD_TARGET=i686-unknown-linux-gnu cargo mutants "${SCOPE_ARGS[@]}" --output "$OUT_DIR" || rc=$?
 case "$rc" in
     0) ;;
-    2|3) echo "  some mutants survived or timed out — checking triage in decisions.md" ;;
+    2|3) echo "  some mutants survived or timed out — checking triage in docs/mutation-triage.md" ;;
     *) echo "cargo mutants (i686) failed (rc=$rc)" >&2; exit "$rc" ;;
 esac
 
 # Triage gate (shared with scripts/generate-reports.sh): the file:line of
 # every missed/timed-out mutant must be referenced in
-# prompt-context/decisions.md (ADR-030 style).
+# docs/mutation-triage.md.
 bash scripts/check-mutant-triage.sh "$OUT_DIR/mutants.out"
 
 echo "==> OK (i686 campaign)"

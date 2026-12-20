@@ -1,79 +1,83 @@
 # Directives de dépôt et d’architecture pour les agents IA
 
-Ce document décrit l’organisation du dépôt et les consignes applicables à toute IA intervenant sur cette crate Rust.
+Ce document décrit l’organisation du dépôt et les consignes applicables à toute IA intervenant sur le crate Rust `rrrdb`.
 
-## 1. Structure du dépôt
+## 1. Projet
+
+`rrrdb` est une bibliothèque Rust pure (std-only, sans FFI, sans `rrdtool` à l’exécution) qui crée et met à jour des fichiers RRD au format standard `0003`. Sur le périmètre supporté, un fichier produit par `rrrdb` ne doit pas pouvoir être distingué de celui produit par l’oracle RRDtool 1.11.0 par les mêmes opérations ; les différences acceptées sont documentées dans `docs/differential-tests.md`. Le portage Rust complet de RPi-Monitor est un projet séparé qui liera `rrrdb` statiquement ; `javascriptrrd` (RPi-Monitor 2.13) est le consommateur cible des fichiers.
+
+Objectifs permanents : couverture 100 % (lignes/régions/branches) et mutation testing 100 % sur les mutants éligibles non équivalents. Tous les types de sources de données RRDtool sont visés, ajoutés progressivement ; les plateformes supportées sont Linux x86_64, i686, arm64 et armhf.
+
+## 2. Structure du dépôt
 
 ```text
 rrrdb/
-├── .github/                     # CI/CD
-├── docs/                        # Documentation technique et utilisateur
-├── prompt-context/              # Pilotage, roadmap et décisions IA
-│   ├── roadmap.md               # Source unique de l’avancement
-│   ├── roadmap/                 # Un plan détaillé par étape, par phase
-│   ├── README.md                # Index du contexte projet
-│   ├── decisions.md             # Décisions d’architecture validées
-│   ├── RULES.md                 # Qualité du code et contrôles
-│   └── STRATEGIE_TESTS.md       # Couverture et mutation testing
+├── .github/workflows/ci.yml     # CI (gates PR + campagne complète nightly)
+├── docs/
+│   ├── adr/                     # Décisions d’architecture (0001-…)
+│   ├── agents/                  # Conventions des skills (issues, triage, domaine)
+│   ├── differential-tests.md    # Protocole différentiel et différences acceptées
+│   ├── javascriptrrd-compat.md  # Compatibilité javascriptrrd
+│   ├── mutation-triage.md       # Registre de triage des mutants
+│   ├── oracle-notes.md          # Faits vérifiés contre l’oracle RRDtool
+│   ├── implementation-notes.md  # Notes d’implémentation (bornes ressources)
+│   ├── portability-resources.md # Portabilité et ressources
+│   ├── run-tests.md             # Prérequis et commandes de test
+│   ├── testing-strategy.md      # Objectifs de tests, couverture et mutation
+│   └── update-integrity.md      # Garanties et limites d’intégrité
 ├── reports/                     # Rapports générés, ignorés par Git
+├── scripts/                     # Scripts de rapport, couverture, mutants, triage
 ├── src/                         # Code Rust
 ├── tests/                       # Tests unitaires et d’intégration
 ├── AGENTS.md                    # Présentes directives
-├── Cargo.toml
-├── Cargo.lock
-└── README.md
+├── CODING_STANDARDS.md          # Règles de code non négociables
+├── GLOSSARY.md                  # Vocabulaire du domaine
+├── README.md
+└── Cargo.toml
 ```
 
-Les guides de référence destinés aux utilisateurs restent dans `docs/`. Les rapports générés restent dans `reports/`.
+## 3. Prise de contexte obligatoire
 
-## 2. Prise de contexte obligatoire
+- Avant toute modification, lire `GLOSSARY.md`, les ADR de `docs/adr/` applicables, `CODING_STANDARDS.md` et `docs/testing-strategy.md`.
+- Avant d’écrire des tests, lire `docs/testing-strategy.md` et, si le format ou le moteur d’update est concerné, `docs/differential-tests.md` et `docs/oracle-notes.md`.
+- Le suivi du travail est dans GitHub Issues ; il n’existe plus de roadmap ni de plans locaux dans le dépôt.
 
-- Avant toute modification, lire `prompt-context/README.md`, `prompt-context/roadmap.md`, le plan détaillé de l’étape active, `prompt-context/RULES.md` et `prompt-context/decisions.md`.
-- Avant d’écrire des tests, lire `prompt-context/STRATEGIE_TESTS.md`.
-- Lire les documents de `docs/` cités par le plan actif.
+## 4. Travail piloté par les issues et les skills
 
-## 3. Roadmap et progression
-
-- `prompt-context/roadmap.md` est l’unique source de vérité pour l’étape en cours et les étapes restantes. Ne pas recréer de fichier `current-task.md` ni de copie du plan actif.
-- Les étapes se traitent dans l’ordre de la roadmap, une à la fois. Chaque plan détaillé se trouve sous `prompt-context/roadmap/<phase>/` et porte son identifiant au début de son nom (`Pxxx-...`).
-- Une entrée reste dans la roadmap jusqu’à sa validation explicite (`VALIDÉ`). Les plans détaillés restent en place comme définition et historique de l’étape; seule leur entrée de suivi est retirée de `roadmap.md`.
+- Le travail suit le modèle de Matt Pocock : les issues GitHub sont la source unique du suivi, et les skills s’invoquent par mention (`@implement`, `@code-review`, `@grill-with-docs`, etc.).
+- Traiter une issue à la fois, dans l’ordre de ses dépendances (`blocked-by`). Ne pas commencer une issue bloquée.
+- Ne pas créer de nouveaux identifiants `Pxxx` ; les mentions `Pxxx` encore présentes dans le code, les tests et les documents historiques sont conservées telles quelles (nettoyage opportuniste seulement).
 - Une recommandation d’audit ne vaut pas ordre de modifier le code : vérifier le constat, présenter les options et demander une décision lorsqu’un point est discutable ou hors périmètre.
+- Les simplifications de code déjà décidées sont hors du périmètre documentaire : elles font l’objet de tickets dédiés.
 
-## 4. Règles de code et de tests
+## 5. Règles de code, tests et validation
 
-- Les règles de code et les commandes de validation sont définies dans `prompt-context/RULES.md`.
-- Les objectifs de couverture et de mutation sont définis dans `prompt-context/STRATEGIE_TESTS.md`.
+- Les règles de code sont définies dans `CODING_STANDARDS.md`.
+- Les objectifs et la procédure de tests, de couverture et de mutation sont définis dans `docs/testing-strategy.md`.
 - Respecter les couches, interfaces, conventions et pratiques de test déjà présentes dans le dépôt.
+- Chaque ticket modifiant `src/*.rs` exécute au minimum `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, la couverture combinée (100 % production) et `cargo mutants` ciblé sur les fichiers modifiés, avec triage dans `docs/mutation-triage.md`.
+- La campagne complète de mutation est le dernier ticket de développement, juste avant la revue humaine finale et le build reproductible ; les campagnes complètes intermédiaires ne sont pas exigées.
 
-## 5. Langue et commandes shell
+## 6. Langue et commandes shell
 
-- Interaction avec l’utilisateur et documents de pilotage (`AGENTS.md`, `prompt-context/`) : français.
-- Commentaires de code, messages d’erreur et documentation utilisateur (`README.md`, `docs/`) : anglais.
+- Interaction avec l’utilisateur et documents de pilotage (`AGENTS.md`, consignes) : français.
+- Code, commentaires de code, messages d’erreur et documentation de référence (`README.md`, `docs/`, `GLOSSARY.md`, `CODING_STANDARDS.md`) : anglais.
 - Préfixer les commandes shell avec `rtk` lorsque c’est pertinent (ex. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`).
 
-## 6. Règle de conduite (PREPARE / DEMARRE / COMMIT / VALIDÉ)
+## 7. ADR avant rédaction
 
-Une étape se déroule en quatre points, toujours dans cet ordre.
+Toute décision d’architecture consignée dans `docs/adr/` suit deux validations distinctes :
 
-1. **`PREPARE`** — Présenter l’objectif, les fichiers prévus et les vérifications prévues. Demander `DEMARRE`. Ne rien modifier avant cette autorisation.
-2. **`DEMARRE`** — Réaliser uniquement l’étape annoncée. Lancer ensuite les vérifications applicables (tests, couverture et mutation selon `STRATEGIE_TESTS.md`), puis présenter les fichiers modifiés, les résultats et le diff au format de `STRATEGIE_TESTS.md` §8. Si une vérification échoue, corriger et reprendre ce point : l’étape reste ouverte et la suivante n’est pas abordée. Demander `COMMIT`. Aucun commit avant cet accord.
-3. **`COMMIT`** — Effectuer le commit autorisé. Ne plus modifier le code ensuite. Demander `VALIDÉ` et attendre la réponse, pour laisser l’utilisateur vérifier qu’il ne reste rien à faire.
-4. **`VALIDÉ`** — Mettre immédiatement à jour `prompt-context/roadmap.md` : retirer l’entrée validée et désigner la prochaine étape active. Ne modifier aucun autre fichier (code, tests, documentation utilisateur, autre document de pilotage). Créer un commit de clôture dédié ne portant que `prompt-context/roadmap.md`, avec le message `docs: close Pxxx in roadmap (Pxxx)`. La réponse `VALIDÉ` vaut accord explicite pour cette mise à jour et ce commit, et pour eux seuls.
+1. **Explication** : la décision est présentée en langage clair — problème posé, options comparées, choix retenu, pourquoi, conséquences et risques, alternative écartée. L’utilisateur doit pouvoir se faire un avis avant de décider.
+2. **Validation du texte** : le texte complet de l’ADR est présenté à l’utilisateur avant toute écriture dans `docs/adr/`. Aucune entrée n’est créée ou modifiée avant cette validation explicite du texte.
 
-Si un mot-clé est utilisé hors de l’ordre ci-dessus, demander confirmation à l’utilisateur avant d’agir (ex. : `DEMARRE` sans `PREPARE` signale probablement une erreur de mot-clé).
+Un accord sur le principe ne vaut pas validation du texte. Chaque décision occupe un fichier `docs/adr/NNNN-titre-court.md` (numéro à 4 chiffres, jamais renuméroté, une décision par fichier) au format bref des ADR existantes. Les preuves de triage de mutants vont dans `docs/mutation-triage.md`, les faits vérifiés contre l’oracle dans `docs/oracle-notes.md`, les règles de processus dans `CODING_STANDARDS.md` ou `docs/testing-strategy.md` : ce ne sont pas des ADR.
 
-Un changement de conception ou une action d’audit jugée inappropriée exige une décision explicite de l’utilisateur; toute décision d’architecture applicable est consignée dans `decisions.md` selon la procédure suivante.
+## 8. Commits
 
-**ADR avant rédaction.** Toute décision consignée dans `prompt-context/decisions.md` suit deux validations distinctes :
-
-1. **Explication** : chaque décision est présentée séparément, en langage clair — problème posé, options comparées, choix retenu, pourquoi, conséquences et risques, alternative écartée. L’utilisateur doit pouvoir se faire un avis avant de décider.
-2. **Validation du texte** : le texte complet de l’entrée ADR (contexte, décision, conséquences) est présenté à l’utilisateur avant toute écriture dans `decisions.md`. Aucune entrée n’est créée ou modifiée dans ce fichier avant cette validation explicite du texte.
-
-Un accord sur le principe, ou les mots-clés `DEMARRE` / `COMMIT`, ne valent **pas** validation du texte ADR, sauf phrase explicite les visant. Tant que le texte n’est pas validé, la décision proposée n’existe que dans le rapport d’étape. Après validation du texte, l’écriture dans `decisions.md` intervient dans le périmètre de l’étape, avant le `COMMIT` qui l’inclut. En cas de doute sur la portée d’un accord, l’agent demande confirmation avant d’écrire.
-
-## 7. Convention de commit
-
-Privilégier un commit atomique par unité logique, sans mélanger des étapes non liées. Aucun commit sans accord explicite préalable de l'utilisateur, sauf le commit de clôture autorisé par `VALIDÉ` comme décrit ci-dessus.
+- Un commit atomique par unité logique, sans mélanger des changements non liés.
+- Les commits font partie du travail d’implémentation (modèle Matt Pocock : `@implement` commit ses changements, la validation passe par `@code-review` / PR).
+- Un changement de conception ou une décision d’architecture hors du périmètre d’une issue exige un accord explicite de l’utilisateur, et l’ADR correspondante suit la procédure du §7.
 
 ## Agent skills
 

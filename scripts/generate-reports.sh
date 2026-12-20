@@ -5,14 +5,14 @@
 #   ./scripts/generate-reports.sh               coverage + full mutants + HTML
 #   ./scripts/generate-reports.sh --coverage-only  combined coverage only
 #       (CI pull-request gate; the full mutants campaign runs nightly, and
-#       targeted mutants on changed src files run in the PR job — ADR-034)
+#       targeted mutants on changed src files run in the PR job — see docs/testing-strategy.md)
 #
 # Outputs (reports/ is excluded from version control):
 #   reports/index.html                        report entry page
 #   reports/coverage/html/index.html          code coverage HTML (host run, x86_64)
 #   reports/coverage/lcov.x86_64.info         lcov, host run (x86_64)
 #   reports/coverage/lcov.i686.info           lcov, 32-bit proxy run (i686)
-#   reports/coverage/lcov.info                COMBINED lcov = reference metric (ADR-013)
+#   reports/coverage/lcov.info                COMBINED lcov = reference metric (docs/testing-strategy.md)
 #   reports/mutation/index.html               cargo-mutants campaign summary
 #   reports/mutation/mutants.out/             raw cargo-mutants output (json, logs, diffs)
 #
@@ -23,7 +23,7 @@
 # (branch coverage), cargo-llvm-cov, cargo-mutants, python3, and the
 # i686-unknown-linux-gnu target installed for both toolchains (added below
 # via rustup; i686 is a measurement proxy only, not a supported target —
-# ADR-007/ADR-013). Exit code: 0 on success, 1 otherwise.
+# ADR-007; docs/testing-strategy.md §2). Exit code: 0 on success, 1 otherwise.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -42,7 +42,7 @@ fi
 
 mkdir -p reports/coverage reports/mutation
 
-echo "==> cargo llvm-cov (combined multi-width coverage, ADR-013)"
+echo "==> cargo llvm-cov (combined multi-width coverage, docs/testing-strategy.md)"
 rustup target add i686-unknown-linux-gnu
 rustup target add --toolchain "$NIGHTLY" i686-unknown-linux-gnu
 
@@ -51,7 +51,7 @@ cargo +"$NIGHTLY" llvm-cov clean
 cargo +"$NIGHTLY" llvm-cov --branch --all-targets --html --output-dir reports/coverage
 cargo +"$NIGHTLY" llvm-cov report --branch --lcov --output-path reports/coverage/lcov.x86_64.info
 
-# 32-bit proxy run (i686; covers the same lines as armhf — ADR-013): lcov only.
+# i686 32-bit target run (covers the same lines as armhf — docs/testing-strategy.md): lcov only.
 cargo +"$NIGHTLY" llvm-cov clean
 cargo +"$NIGHTLY" llvm-cov --branch --all-targets --target i686-unknown-linux-gnu \
     --lcov --output-path reports/coverage/lcov.i686.info
@@ -63,7 +63,7 @@ awk -F: -f scripts/merge-lcov.awk \
 
 # Coverage gate (P123): the combined reference metric must be 100% on
 # production src/ lines/branches, #[cfg(test)] code excluded
-# (STRATEGIE_TESTS.md §2). Any gap fails both modes — including the CI
+# (docs/testing-strategy.md §2). Any gap fails both modes — including the CI
 # "combined coverage (100% gate)" job, which previously only ran the script.
 python3 scripts/check_coverage_gate.py reports/coverage/lcov.info
 
@@ -78,19 +78,19 @@ echo "==> cargo mutants"
 # cargo-mutants exit codes: rc=0 when every mutant is killed, rc=2 when some
 # mutants survived, rc=3 when some timed out (the report is still generated
 # and is authoritative), any other rc = fatal error. Survivors and timeouts
-# are acceptable only when each one is triaged in prompt-context/decisions.md
+# are acceptable only when each one is triaged in docs/mutation-triage.md
 # (equivalent mutant with proof, or killed by the test timeout) — the gate
-# below enforces it (STRATEGIE_TESTS.md §7).
+# below enforces it (docs/testing-strategy.md §7).
 rc=0
 cargo mutants --output reports/mutation || rc=$?
 case "$rc" in
     0) ;;
-    2|3) echo "  some mutants survived or timed out — checking triage in decisions.md" ;;
+    2|3) echo "  some mutants survived or timed out — checking triage in docs/mutation-triage.md" ;;
     *) echo "cargo mutants failed (rc=$rc)" >&2; exit "$rc" ;;
 esac
 
 # Triage gate (shared with scripts/run-mutants-i686.sh): the file:line of
-# every missed/timed-out mutant must be referenced in prompt-context/decisions.md.
+# every missed/timed-out mutant must be referenced in docs/mutation-triage.md.
 bash scripts/check-mutant-triage.sh reports/mutation/mutants.out
 
 echo "==> HTML summary pages"

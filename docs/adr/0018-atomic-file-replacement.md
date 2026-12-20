@@ -1,0 +1,3 @@
+# Atomic file replacement
+
+`create` and `update` write the complete new image to a temporary file in the same directory, `fsync` it, then publish it with a single `rename`. Any error before the rename leaves the target untouched and removes the temporary file; the parent directory is not fsynced, so a power loss may lose the last rename but never leaves a partial file. Concurrent writers are not serialized (last rename wins), and permissions, ownership, symlinks and hard links are not preserved across replacement; a sidecar lock and metadata-preservation logic were considered and dropped to keep replacement simple.

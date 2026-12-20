@@ -8,7 +8,7 @@
 //! left untouched, so the file at `path` is always either the complete
 //! previous state or the complete new state — never a partial mix.
 //!
-//! ADR-024 extends ADR-018: the pre-rename fsync applies to `create` as
+//! ADR-0018 extends ADR-018: the pre-rename fsync applies to `create` as
 //! well as to `update`, through this one shared helper.
 //!
 //! Metadata of an existing target is carried over to the replacement

@@ -240,7 +240,7 @@ fn create_full_rpi_monitor_profile_matches_oracle_info() {
 
 #[test]
 fn create_derive_with_min_matches_oracle_info() {
-    // DERIVE with min=0 (network-style profile, INVENTAIRE_P00.md §3).
+    // DERIVE with min=0 (network-style profile).
     let dir = temp_dir("p50", "create_derive");
     let ds = ds_spec("rx", DsType::Derive, 600, Some(0.0), None);
     let (oracle, ours) = create_both(

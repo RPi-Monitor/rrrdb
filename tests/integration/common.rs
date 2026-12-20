@@ -51,7 +51,7 @@ pub fn temp_dir(prefix: &str, tag: &str) -> TempDir {
 /// on step 10).
 pub const BASE: i64 = 1_699_999_980;
 
-/// The five RRA families of the RPi-Monitor profiles (INVENTAIRE_P00.md §3):
+/// The five RRA families of the RPi-Monitor profiles:
 /// `(pdp_per_cdp, rows)` for each `AVERAGE` archive, `xff = 0.5`.
 pub const RPI_MONITOR_RRAS: [(u64, u64); 5] = [
     (1, 8640),   // 1 day, step granularity

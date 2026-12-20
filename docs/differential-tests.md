@@ -9,7 +9,7 @@ the crate with the reference implementation.
 - **RRDtool 1.11.0** (Debian package `librrds-perl`, compiled 2026-08-08),
   driven through its CLI (`rrdtool create` / `update` / `info` / `fetch`).
 - The oracle is used **only in tests**, never in production code.
-- The suite is skipped on the i686 measurement proxy
+- The suite is skipped on the 32-bit i686 target
   (`#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]`),
   which has no `rrdtool` binary.
 
@@ -41,7 +41,7 @@ stripped before comparison:
 
 Decimal commas (FR locale) are normalized to dots before comparison.
 
-## Mandatory cases (PLAN.md P50)
+## Mandatory cases
 
 | Case | Test |
 | :--- | :--- |
@@ -60,8 +60,7 @@ The five RRA families are the RPi-Monitor profiles:
 ## Accepted differences
 
 Every remaining difference between the crate and the oracle is listed
-here; each one is an explicit, documented decision (see
-`prompt-context/decisions.md`):
+here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
 
 1. **`cur_row` at create time**: the oracle picks a random starting row
    (`rand() % rows`); the crate's `create` does the same since P64 A17
@@ -118,24 +117,15 @@ and the CDP/ring write semantics (`rra_step_cnt` capped at `row_cnt`,
 `CDP_secondary_val`, `pdp_cnt == 1` handled via `reset_cdp` /
 `update_aberrant_cdps`).
 
-`calculate_elapsed_steps` uses native `unsigned long` arithmetic (C usual
-conversions): `last_up % pdp_step`, the boundary subtraction and the step
-index therefore wrap modulo 2^N for pre-epoch (negative) `last_up` values,
-while `(long) occu_pdp_st - last_up` is evaluated as signed native `long`.
-The crate reproduces these semantics on both 64-bit and 32-bit targets,
-verified by `pre_epoch_foreign_last_up_matches_oracle` on seeded foreign
-files (`last_up = -15`, updates at `-5` and `+5`). In the test protocol,
-absolute pre-epoch CLI updates use at-style calendar expressions
-(`00:00 01.01.70-5s@42` / `00:00 01.01.70+5s@42`) with `TZ=UTC`, because
-numeric negative CLI timestamps are relative to `now` and calendar parsing
-depends on the local timezone.
+The native `unsigned long` arithmetic of `calculate_elapsed_steps` for
+pre-epoch `last_up` values is documented in
+[`oracle-notes.md`](oracle-notes.md), including the at-style UTC protocol
+used to seed foreign files. It is verified by
+`pre_epoch_foreign_last_up_matches_oracle`.
 
 The `last_ds` parser mirrors the oracle's `rrd_diff` (`rrd_diff.c`, re-read
-in P102): it reads the first contiguous digit run as a signed integer (`x42`
-→ 42, `.5` → 5, `1.5` → 1, `0x1p3` → 0, `x-3` → -3) and maps a digit-less
-string (`inf`, `nan`, `U`, garbage) to NaN. Two negative readings keep their
-sign (`-42` then `-10` → 32); readings of different signs yield NaN, exactly
-like `a_neg + b_neg == 1` in `rrd_diff`. Verified by
+in P102); its exact semantics are documented in
+[`oracle-notes.md`](oracle-notes.md). Verified by
 `derive_negative_value_then_update_matches_oracle`,
 `derive_negative_same_sign_matches_oracle`,
 `derive_mixed_signs_matches_oracle` and

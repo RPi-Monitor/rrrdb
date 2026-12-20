@@ -66,7 +66,7 @@ clean.
 - `node` and `rrdtool` are **test-only** tools (the Docker test image installs
   `nodejs`); the crate has no runtime dependency on them.
 - Like the P50 differential suite, the P51 suite shells out to host tools and
-  is skipped on the i686 measurement proxy
+  is skipped on the 32-bit i686 target
   (`#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]`),
   which has no `rrdtool` binary.
 - `BinaryFile.getDoubleAt` maps both NaN and Inf (exponent `0x7ff`) to

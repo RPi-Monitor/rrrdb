@@ -7,8 +7,11 @@ mid-operation, and the explicit limits of that guarantee. It covers the
 fsync'd, then published atomically — via `rename(2)` when replacing
 (`update`, `create(overwrite=true)`) or via non-replacing `hard_link` +
 temp removal when `create(overwrite=false)` (P104). The
-fsync-before-publish guarantee applies to `create` as well (ADR-024,
-extending ADR-018).
+fsync-before-publish guarantee applies to `create` as well (ADR-0018).
+
+> The metadata-preservation and sidecar-lock behaviour described below is
+> still present in the current code; ADR-0018 drops both and the first code
+> ticket after the documentation migration removes them and updates this page.
 
 ## Guarantee: whole-file atomic swap
 
@@ -32,7 +35,7 @@ are swapped together.
 ## Metadata and path semantics
 
 The rename replaces the inode, so the metadata that would otherwise be
-lost is carried over explicitly when the target already exists (ADR-033):
+lost is carried over explicitly when the target already exists (ADR-0018):
 
 | Property | Behavior |
 | :--- | :--- |
@@ -79,9 +82,9 @@ before the failed call, and the update can simply be retried.
 
 ## Concurrency
 
-Crate writers are serialized per file by a sidecar try-lock (P108,
-ADR-038): `update` and `create(overwrite=true)` hold an exclusive
-non-blocking `flock(2)` on `<path>.lock` (next to the target, derived from
+Crate writers are serialized per file by a sidecar try-lock (still present in
+the current code; ADR-0018 drops it): `update` and `create(overwrite=true)`
+hold an exclusive non-blocking `flock(2)` on `<path>.lock` (next to the target, derived from
 the resolved target path) from before reading the file until the atomic
 rename completes. A concurrent writer through this crate therefore fails
 with `Error::Io` of kind `WouldBlock` ("could not lock RRD", the oracle's
@@ -98,7 +101,7 @@ The target directory must be on a local filesystem supporting
 `flock(2)` (e.g. ext4); on a filesystem without it (e.g. FAT), the lock
 attempt fails with `Error::Io`. Serialization is per resolved path:
 hardlink aliases of one inode take different sidecars and are not
-serialized against each other (ADR-033).
+serialized against each other (ADR-0018).
 
 Limit: an `rrdtool` process ignores the sidecar — it locks the target
 inode itself with `fcntl` by default — so a crate writer and an oracle

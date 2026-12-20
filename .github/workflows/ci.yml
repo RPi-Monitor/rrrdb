@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Full mutation campaign, off the PR path (ADR-034): nightly at 03:23 UTC.
+    # Full mutation campaign, off the PR path (docs/testing-strategy.md §6): nightly at 03:23 UTC.
     - cron: "23 3 * * *"
 
 permissions:
@@ -99,7 +99,7 @@ jobs:
       - name: Install pinned cargo-mutants
         if: steps.changed.outputs.changed != ''
         run: cargo install cargo-mutants --version 27.1.0 --locked
-      - name: Targeted mutants (ADR-034)
+      - name: Targeted mutants (changed src files)
         if: steps.changed.outputs.changed != ''
         env:
           CHANGED: ${{ steps.changed.outputs.changed }}
@@ -111,7 +111,7 @@ jobs:
           cargo mutants "${ARGS[@]}" --output /tmp/mutants-targeted || rc=$?
           case "$rc" in
             0) ;;
-            2|3) echo "  some mutants survived or timed out — checking triage in decisions.md" ;;
+            2|3) echo "  some mutants survived or timed out — checking triage in docs/mutation-triage.md" ;;
             *) echo "cargo mutants failed (rc=$rc)" >&2; exit "$rc" ;;
           esac
           bash scripts/check-mutant-triage.sh /tmp/mutants-targeted/mutants.out

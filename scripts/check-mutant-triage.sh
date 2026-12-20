@@ -4,14 +4,14 @@
 # Usage: scripts/check-mutant-triage.sh <mutants.out directory>
 #
 # Every missed/timeout mutant reported by cargo-mutants must be referenced
-# (file:line) in prompt-context/decisions.md — equivalent mutant with proof,
-# or killed by timeout (STRATEGIE_TESTS.md §7). Run from the repository root.
+# (file:line) in docs/mutation-triage.md — equivalent mutant with proof,
+# or killed by timeout (docs/testing-strategy.md §7). Run from the repository root.
 # Exit code: 0 when every survivor/timeout is triaged, 1 otherwise.
 
 set -uo pipefail
 
 OUT_DIR="${1:?usage: check-mutant-triage.sh <mutants.out directory>}"
-DECISIONS="prompt-context/decisions.md"
+DECISIONS="docs/mutation-triage.md"
 
 UNTRIAGED=0
 for f in "$OUT_DIR/missed.txt" "$OUT_DIR/timeout.txt"; do

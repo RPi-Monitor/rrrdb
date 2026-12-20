@@ -1,8 +1,7 @@
 //! Private Rust model of the RRD file format, version `0003` (ADR-002).
 //!
-//! Layout reference: `prompt-context/INVENTAIRE_P00.md` §2 (the fields actually
-//! read by the target consumer `javascriptrrd`) and the `rrdcreate`
-//! documentation. The format reuses the native C memory layout (ADR-007):
+//! Layout reference: the `rrdcreate` documentation and the fields actually
+//! read by the target consumer `javascriptrrd`. The format reuses the native C memory layout (ADR-007):
 //! native `unsigned long` / `time_t` sizes, per-field alignment and
 //! little-endian byte order (big-endian hosts are rejected at compile time in
 //! `lib.rs`).
@@ -351,7 +350,7 @@ impl<W: Write> AlignedWriter<W> {
     /// Writes one `unival` union entry holding an **unsigned long** (`u_cnt`):
     /// a native `unsigned long` followed by zero padding up to `DOUBLE_SIZE`
     /// (the union occupies a full 8-byte slot even when the ulong is 4 bytes,
-    /// exactly like `ds_def.par[0]` heartbeat — ADR-014).
+    /// exactly like `ds_def.par[0]` heartbeat — docs/oracle-notes.md).
     ///
     /// `v` carries the integer count as an `f64` in memory (the in-memory
     /// scratch representation is `[f64; 10]`; only the on-disk encoding
@@ -795,9 +794,9 @@ impl PdpPrep {
         let mut scratch = [0.0; PAR_COUNT];
         scratch[PDP_UNKN_SEC_CNT] = unknown_sec as f64;
         scratch[PDP_VAL] = NAN_UNKNOWN;
-        // Invariant (ADR-026, audit action A6): the constant "U" always fits
+        // Invariant (CODING_STANDARDS.md (guards policy)): the constant "U" always fits
         // in last_ds[30], so the fallback branch is unreachable. It stays
-        // because unwrap/expect are forbidden in production code (RULES.md
+        // because unwrap/expect are forbidden in production code (CODING_STANDARDS.md
         // §1); the empty field is a safe placeholder, not an error path.
         let last_ds =
             FixedStr::new("U").unwrap_or_else(|_| FixedStr::from_bytes([0u8; LAST_DS_LEN]));
@@ -973,7 +972,7 @@ fn align_up_u64(v: u64, align: u64) -> Option<u64> {
 pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<FileLayout> {
     // All arithmetic in u64 with checked operations; conversion to usize at
     // the end (on 32-bit targets the `try_from` failure path is the guard
-    // against offsets that do not fit in a 32-bit usize, ADR-007/ADR-013).
+    // against offsets that do not fit in a 32-bit usize, ADR-007/docs/testing-strategy.md).
     let mut pos = 0u64;
     pos = pos.checked_add((RRD_MAGIC.len() + RRD_VERSION.len()) as u64)?;
     pos = align_up_u64(pos, DOUBLE_ALIGN as u64)?.checked_add(DOUBLE_SIZE as u64)?;
@@ -1260,7 +1259,7 @@ mod tests {
         assert_eq!(&buf[1 + pad..], &max.to_le_bytes()[..ULONG_SIZE]);
     }
 
-    // 32-bit-only paths (ADR-013/ADR-012): exercised on armhf by the
+    // 32-bit-only paths (docs/testing-strategy.md and docs/mutation-triage.md): exercised on armhf by the
     // multi-arch docker tests (P62), not runnable on a 64-bit host.
     #[cfg(target_pointer_width = "32")]
     #[test]
@@ -1674,7 +1673,7 @@ mod tests {
         assert_eq!(l.total_len, 636);
     }
 
-    // i686 is the 32-bit measurement proxy (ADR-007/ADR-013); its double
+    // i686 is a supported 32-bit target (ADR-007/docs/testing-strategy.md); its double
     // alignment (4) differs from armhf (8), so offsets are locked separately.
     #[cfg(all(target_pointer_width = "32", target_arch = "x86"))]
     #[test]

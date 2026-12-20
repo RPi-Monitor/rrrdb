@@ -1,10 +1,10 @@
 //! P70 — property-based tests over the public API (PLAN.md Jalon 7 —
-//! hardening; STRATEGIE_TESTS.md §4.D): structural invariants of the RRD
+//! hardening; docs/testing-strategy.md §4.D): structural invariants of the RRD
 //! model checked on generated inputs, not just "does not panic".
 //!
 //! Deterministic std-only PRNG (xorshift64*): the fixed seeds make every run
 //! generate exactly the same cases on every target width (including the
-//! i686 proxy of ADR-013) — no external crate, no wall-clock dependence, so
+//! i686 target of docs/testing-strategy.md) — no external crate, no wall-clock dependence, so
 //! a failure is always reproducible from the case number in the panic
 //! message.
 
@@ -129,7 +129,7 @@ fn read_data_cells(bytes: &[u8], state: &RrdState) -> Vec<f64> {
     cells
 }
 
-/// Property 1 (STRATEGIE_TESTS.md §4.D): a file encoded by `create` then
+/// Property 1 (docs/testing-strategy.md §4.D): a file encoded by `create` then
 /// decoded by `RrdState::open` preserves the whole representable structure.
 #[test]
 fn prop_create_then_read_preserves_structure() {
@@ -211,7 +211,7 @@ fn prop_rra_ptrs_stay_in_bounds_after_random_updates() {
     }
 }
 
-/// Property 3 (STRATEGIE_TESTS.md §4.D): a valid update never changes the
+/// Property 3 (docs/testing-strategy.md §4.D): a valid update never changes the
 /// number of rows of any RRA nor the total file size.
 #[test]
 fn prop_updates_preserve_row_counts_and_file_size() {
@@ -245,7 +245,7 @@ fn prop_updates_preserve_row_counts_and_file_size() {
     }
 }
 
-/// Property 4 (STRATEGIE_TESTS.md §4.D): `last_up` never regresses after a
+/// Property 4 (docs/testing-strategy.md §4.D): `last_up` never regresses after a
 /// valid update, and an update at or before `last_up` is rejected without
 /// modifying the file.
 #[test]
@@ -285,7 +285,7 @@ fn prop_last_up_is_monotonic_and_stale_updates_are_rejected() {
     }
 }
 
-/// Property 5 (STRATEGIE_TESTS.md §4.D): an `U` (unknown) never silently
+/// Property 5 (docs/testing-strategy.md §4.D): an `U` (unknown) never silently
 /// becomes zero — a file updated only with `Unknown` keeps every ring cell
 /// at NaN.
 #[test]
@@ -322,7 +322,7 @@ fn prop_unknown_never_becomes_zero_in_ring_data() {
     }
 }
 
-/// Property 6 (STRATEGIE_TESTS.md §4.D): the layout is consistent with the
+/// Property 6 (docs/testing-strategy.md §4.D): the layout is consistent with the
 /// actual file — section offsets strictly ordered, file size == `total_len`,
 /// and `data_off + Σ rows·ds_cnt·8 == total_len`.
 #[test]

@@ -64,7 +64,7 @@ fn initialize_cdp_val(
     start_pdp_offset: u64,
     pdp_cnt: u64,
 ) -> f64 {
-    // Invariant (ADR-026, audit action A6): CDP_unkn_pdp_cnt is a u_cnt slot
+    // Invariant (CODING_STANDARDS.md (guards policy)): CDP_unkn_pdp_cnt is a u_cnt slot
     // (>= 0 by construction, see read_unival_cnt); the saturating
     // `f64 as u64` cast makes the former `.max(0.0)` clamp redundant.
     let unkn = if scratch[CDP_UNKN_PDP_CNT].is_nan() {
@@ -167,7 +167,7 @@ fn calculate_cdp_val(
 /// Only called for RRAs with `pdp_cnt > 1` (for `pdp_cnt == 1` the oracle
 /// uses `reset_cdp` / `update_aberrant_cdps`, see [`set_bulk_values`]).
 /// Reads the `CDP_unkn_pdp_cnt` union member as an unsigned count
-/// (NaN encodes 0). Invariant (ADR-026, audit action A6): the slot is
+/// (NaN encodes 0). Invariant (CODING_STANDARDS.md (guards policy)): the slot is
 /// decoded as `unsigned long as f64` (always >= 0, whatever the file bits)
 /// and only assigned non-negative values; the saturating `f64 as u64` cast
 /// maps any stray negative to 0, so no explicit clamp is needed.

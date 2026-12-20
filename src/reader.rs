@@ -637,7 +637,7 @@ mod tests {
     // 64-bit only: on 32-bit targets pdp_step is a 4-byte native ulong, so
     // a value above i64::MAX cannot be encoded in a file at all (the check
     // in `from_bytes` is unreachable there). The combined coverage metric
-    // (ADR-013) covers the branch via the x86_64 run.
+    // (docs/testing-strategy.md) covers the branch via the x86_64 run.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn from_bytes_rejects_pdp_step_above_i64_max() {

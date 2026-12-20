@@ -1,4 +1,4 @@
-# merge-lcov.awk — merge several lcov.info files into one (ADR-013).
+# merge-lcov.awk — merge several lcov.info files into one (docs/testing-strategy.md §2).
 #
 # A line/branch is covered in the merged report if it is covered in at least
 # one input report (max of the counts). Usage:

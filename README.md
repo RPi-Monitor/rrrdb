@@ -1,13 +1,22 @@
 # Rust Round Robin DataBase - rrrdb
 
-Native Rust crate that writes RRD files in the standard `0003` format, readable by
-`javascriptrrd` (RPi-Monitor 2.13) and inspectable with `rrdtool`. Pure library:
-no runtime dependency, no FFI to `librrd`, and no `rrdtool` binary call at runtime
-(the `rrdtool` oracle is only used in tests).
+Native Rust library that creates and updates RRD files in the standard `0003`
+format. On the supported perimeter, a file produced by `rrrdb` cannot be
+distinguished from one produced by RRDtool 1.11.0 by the same operations;
+accepted differences are documented in [`docs/differential-tests.md`](docs/differential-tests.md).
+The crate currently supports the `GAUGE` and `DERIVE` data source types used by
+RPi-Monitor; the other RRDtool types are added progressively (ADR-0003).
+
+It is the foundation for a separate Rust port of RPi-Monitor, and its files are
+read by the `javascriptrrd` reader embedded in RPi-Monitor 2.13. The crate is a
+pure library: std-only, no FFI, no runtime dependency, and no `rrdtool` call at
+runtime (the `rrdtool` oracle is only used in tests).
 
 ## Development
 
-Validation commands (reference: `prompt-context/RULES.md` §4):
+Coding rules are in [`CODING_STANDARDS.md`](CODING_STANDARDS.md); test and
+mutation goals are in [`docs/testing-strategy.md`](docs/testing-strategy.md);
+architecture decisions are in [`docs/adr/`](docs/adr/). Validation commands:
 
 ```sh
 cargo fmt --check

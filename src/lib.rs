@@ -58,7 +58,7 @@ use format::{
 /// (P104). The image is then built in memory and written **atomically**
 /// through a shared internal helper: a temporary file is created in the
 /// target directory, fully written, and fsync'd before publication
-/// (ADR-024 extends ADR-018 to `create`). When `spec.overwrite` is `true`,
+/// (ADR-0018 extends ADR-018 to `create`). When `spec.overwrite` is `true`,
 /// `rename(2)` swaps the target atomically; when `spec.overwrite` is
 /// `false`, publication uses an atomic non-replacing `hard_link` so a
 /// concurrent creator can never be silently overwritten (P104). When
@@ -132,7 +132,7 @@ fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
         None
     };
 
-    // Invariant policy (ADR-026, audit action A6): a pre-epoch system clock
+    // Invariant policy (CODING_STANDARDS.md (guards policy)): a pre-epoch system clock
     // is not impossible (misconfigured host), so the fallback to 0 stays as
     // ordinary defensive code; the write path re-checks the native time_t
     // range. The `i64::try_from` failure arm needs as_secs > i64::MAX
@@ -164,7 +164,7 @@ fn draw_cur_rows(rows: &[u64]) -> Vec<u64> {
 
     static DRAW: AtomicU64 = AtomicU64::new(0);
     let pid = u64::from(std::process::id());
-    // Invariant policy (ADR-026, audit action A6): same pre-epoch-clock
+    // Invariant policy (CODING_STANDARDS.md (guards policy)): same pre-epoch-clock
     // fallback as create_inner's now_secs; the u64::MAX arm needs a clock
     // ~584 years past the Unix epoch, so it never fires in practice.
     let nanos = SystemTime::now()
@@ -329,7 +329,7 @@ fn write_image_to<W: Write>(sink: W, image: &RrdFile<'_>) -> Result<(), Error> {
 /// On any error the temp file is removed — no partial file, no temp leak.
 ///
 /// P64 A1: `create` shares the exact write path of `update`, including
-/// the pre-rename fsync (ADR-024). P104: non-overwriting `create` publishes
+/// the pre-rename fsync (ADR-0018). P104: non-overwriting `create` publishes
 /// without replacement so a concurrent file cannot be overwritten.
 fn write_image_atomic(path: &Path, image: &RrdFile<'_>, replace: bool) -> Result<(), Error> {
     write_image_atomic_with(path, image, replace, atomic::open_tmp_file)

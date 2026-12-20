@@ -11,7 +11,7 @@
 //!   at or before the last update is rejected with [`Error::InvalidTimestamp`]);
 //! - the resolved time must fit in a native `time_t` (ADR-007);
 //! - `Timestamp::Now` uses the system clock; a clock before the Unix epoch
-//!   resolves to 0 (defensive fallback, ADR-026).
+//!   resolves to 0 (defensive fallback, CODING_STANDARDS.md).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -87,7 +87,7 @@ pub fn resolve_update_time(
 ) -> Result<ResolvedTime, Error> {
     let at = match ts {
         Timestamp::Now => {
-            // Invariant policy (ADR-026, audit action A6): a system clock
+            // Invariant policy (CODING_STANDARDS.md (guards policy)): a system clock
             // before the Unix epoch is not impossible (misconfigured host),
             // so the fallback to 0 stays as ordinary defensive code, not a
             // debug_assert. `as i64` is exact for any realistic timestamp
@@ -127,7 +127,7 @@ pub fn resolve_update_time(
     // preserves the value exactly.
     let elapsed = elapsed_i64 as u64;
 
-    // Invariant (ADR-026, audit action A6): pdp_step > 0 is guaranteed by
+    // Invariant (CODING_STANDARDS.md (guards policy)): pdp_step > 0 is guaranteed by
     // RrdState validation (the reader rejects a zero step), so in production
     // this branch is unreachable. resolve_update_time is pub, though, so the
     // check stays as structured input validation for direct callers (and

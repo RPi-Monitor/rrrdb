@@ -1,8 +1,8 @@
-//! P33 — integration tests of `create` against the RPi-Monitor 2.13 profiles
-//! from `prompt-context/INVENTAIRE_P00.md` §3, compared with the rrdtool
-//! oracle (test-only, never a runtime dependency of the crate).
+//! P33 — integration tests of `create` against the RPi-Monitor 2.13 profiles,
+//! compared with the rrdtool oracle (test-only, never a runtime dependency of
+//! the crate).
 //!
-//! Profiles under test (INVENTAIRE_P00.md §3):
+//! Profiles under test:
 //! - one DS per file, `step = 10`, `heartbeat = 600`, `min`/`max = U`;
 //! - five `AVERAGE` RRAs, `xff = 0.5`, with (steps, rows):
 //!   (1, 8640), (6, 2880), (60, 2016), (180, 1488), (360, 8784).
@@ -18,7 +18,7 @@ use crate::common::{create_det, rrdtool_output, temp_dir, RPI_MONITOR_RRAS};
 use rrrdb::{ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp};
 
 /// Builds the full RPi-Monitor profile spec: one GAUGE DS (`value`,
-/// heartbeat 600, min/max U) and the five AVERAGE RRAs of INVENTAIRE_P00.md §3.
+/// heartbeat 600, min/max U) and the five AVERAGE RRAs of the profile.
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn rpi_monitor_spec(path: &Path) -> CreateSpec {
     CreateSpec {
@@ -70,7 +70,7 @@ fn single_rra_spec(path: &Path, pdp_per_cdp: u64, rows: u64) -> CreateSpec {
 }
 
 /// Builds a DERIVE profile spec (like the network/rclone templates of
-/// INVENTAIRE_P00.md §3: DERIVE with `min = 0`).
+/// profile: DERIVE with `min = 0`).
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn derive_spec(path: &Path) -> CreateSpec {
     let mut spec = rpi_monitor_spec(path);

@@ -1,5 +1,5 @@
 //! P71 — deterministic fuzzing of the input paths (PLAN.md Jalon 7 —
-//! hardening; STRATEGIE_TESTS.md §4.F): the file reader, `update` on
+//! hardening; docs/testing-strategy.md §4.F): the file reader, `update` on
 //! corrupted files and `CreateSpec::validate` are fed mutated inputs from a
 //! fixed-seed PRNG, so every `cargo test` run replays exactly the same cases.
 //!
@@ -12,7 +12,7 @@
 //!   bounds, section counts consistent with the parsed vectors, input length
 //!   equal to the computed layout;
 //! - `update` on a corrupted file either fails with the file **byte
-//!   identical** (atomicity, ADR-018/ADR-024) or succeeds and leaves a file
+//!   identical** (atomicity, ADR-018/ADR-0018) or succeeds and leaves a file
 //!   that still parses;
 //! - `CreateSpec::validate` never panics on arbitrary decoded specs.
 
@@ -123,7 +123,7 @@ fn fuzz_update_on_mutated_file_is_atomic_or_keeps_valid_file() {
         };
 
         match update(&path, ts, &values) {
-            // ADR-018/ADR-024: a failed update leaves the file byte-identical.
+            // ADR-018/ADR-0018: a failed update leaves the file byte-identical.
             Err(_) => assert_eq!(
                 std::fs::read(&path).unwrap(),
                 img,

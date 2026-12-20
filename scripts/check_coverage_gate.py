@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # check_coverage_gate.py — mechanical 100 % coverage gate on the combined
-# reference metric (P123; metric ADR-013).
+# reference metric (docs/testing-strategy.md §2).
 #
 # Usage (from the repository root):
 #   scripts/check_coverage_gate.py [lcov.info]
@@ -8,7 +8,7 @@
 #
 # Scope: only production sources (SF records under src/). #[cfg(test)] code
 # — test modules AND test-only helpers — is excluded from the metric
-# (STRATEGIE_TESTS.md §2). Every other instrumented line must have a positive
+# (docs/testing-strategy.md §2). Every other instrumented line must have a positive
 # execution count and every branch must have been taken at least once.
 #
 # Exit code: 0 at 100 %, 1 when a production line or branch is uncovered

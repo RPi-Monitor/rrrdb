@@ -5,8 +5,12 @@ that are exercised by integration tests (`tests/integration/p72_portability.rs`)
 and by the multi-architecture test runner (`./run-tests.sh`, see
 [run-tests.md](run-tests.md)).
 
-Target platforms (ADR-006/ADR-007): **Linux x86_64, arm64, armhf (ARMv7)**.
-Windows and macOS are out of scope for V1.
+Target platforms (ADR-0006/ADR-0007): **Linux x86_64, i686, arm64, armhf
+(ARMv7)**. Windows and macOS are out of scope for V1.
+
+> The sidecar lock and metadata-preservation behaviour described below is
+> still present in the current code; ADR-0018 drops both and the first code
+> ticket after the documentation migration removes them and updates this page.
 
 ## Architectures
 
@@ -16,21 +20,22 @@ endianness). Each architecture therefore produces a different binary layout:
 | Architecture | `long` size | `time_t` size | Data alignment |
 |---|---|---|---|
 | x86_64 / arm64 | 8 bytes | 8 bytes | 8 bytes |
-| armhf (ARMv7) | 4 bytes | 4 bytes | 4 bytes (data section) |
+| armhf (ARMv7) / i686 | 4 bytes | 4 bytes | 4 bytes (data section) |
 
-All three are validated by `./run-tests.sh` via Docker/QEMU (amd64, arm64,
-arm/v7), and the 32-bit code paths are additionally covered locally by the
-i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
+All four targets are validated: x86_64, arm64 and arm/v7 through
+`./run-tests.sh` via Docker/QEMU, and i686 natively (or under QEMU) through
+`./scripts/run-mutants-i686.sh` and the 32-bit runs in
+`./scripts/generate-reports.sh` (ADR-0007, `docs/testing-strategy.md` §2).
 
 ## Permissions
 
 | Scenario | Behavior | Guarantee |
 |---|---|---|
-| Target file read-only (mode 0o444), directory writable | `update` succeeds and the file stays `0o444` | `update` never opens the target for writing; it writes a temp file in the same directory, copies the target mode (setuid/setgid/sticky masked off), then `rename(2)`s over the target (ADR-018/ADR-024/ADR-033) |
+| Target file read-only (mode 0o444), directory writable | `update` succeeds and the file stays `0o444` | `update` never opens the target for writing; it writes a temp file in the same directory, copies the target mode (setuid/setgid/sticky masked off), then `rename(2)`s over the target (ADR-0018) |
 | Target file unreadable (mode 0o000) | `RrdState::open` returns `Error::Io` | No panic; structured error |
 | Directory read-only (mode 0o555) | `create` / `update` return `Error::Io`, no temp leak | Temp-file creation fails before any write; original file untouched (P34/P46) |
-| Target is a symlink | The real target is updated and the link is preserved | The target is resolved before the atomic replace; a link loop fails with `Error::Io` (ADR-033) |
-| Target has hardlinks | Only the named path is replaced; other names keep the old inode | Documented limit: atomic rename cannot preserve hardlinks (ADR-033) |
+| Target is a symlink | The real target is updated and the link is preserved | The target is resolved before the atomic replace; a link loop fails with `Error::Io` (ADR-0018) |
+| Target has hardlinks | Only the named path is replaced; other names keep the old inode | Documented limit: atomic rename cannot preserve hardlinks (ADR-0018) |
 
 > Tests running as root bypass Unix permission checks; the corresponding
 > tests detect root with a probe write and skip gracefully.
@@ -71,8 +76,9 @@ i686 proxy runs in `./scripts/generate-reports.sh` (ADR-013).
 
 ## Concurrent access
 
-Crate writers are serialized per file by a sidecar try-lock (ADR-038):
-`update` and `create(overwrite=true)` hold an exclusive non-blocking
+Crate writers are serialized per file by a sidecar try-lock (still present in
+the current code; ADR-0018 drops it): `update` and `create(overwrite=true)`
+hold an exclusive non-blocking
 `flock(2)` on the `<resolved target>.lock` sidecar file from before
 reading until the atomic `rename` completes. The target directory must
 be on a local filesystem supporting `flock(2)` (e.g. ext4); on a
@@ -102,7 +108,7 @@ same file:
 Readers take no lock — the atomic rename gives them a complete image at
 all times. Serialization is per resolved path: hardlink aliases of one
 inode take different sidecars and are not serialized against each other
-(ADR-033). Limit: an `rrdtool` process ignores the sidecar (it `fcntl`-
+(ADR-0018). Limit: an `rrdtool` process ignores the sidecar (it `fcntl`-
 locks the target inode itself), so mixed crate/oracle writers must
 still be coordinated externally by the caller.
 
