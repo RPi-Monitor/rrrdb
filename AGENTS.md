@@ -57,6 +57,8 @@ rrrdb/
 - Respecter les couches, interfaces, conventions et pratiques de test déjà présentes dans le dépôt.
 - Chaque ticket modifiant `src/*.rs` exécute au minimum `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, la couverture combinée (100 % production) et `cargo mutants` ciblé sur les fichiers modifiés, avec triage dans `docs/mutation-triage.md`.
 - La campagne complète de mutation est le dernier ticket de développement, juste avant la revue humaine finale et le build reproductible ; les campagnes complètes intermédiaires ne sont pas exigées.
+- Un test doit échouer sans le comportement visé et vérifier l’état attendu, pas seulement l’absence de panique. Pour un comportement concurrent, provoquer un **instantané périmé** (fichier relu puis réécrit) plutôt qu’une course entre threads, pour rester déterministe.
+- La documentation et le test du même commit disent la même chose : une garantie écrite dans `docs/` est vérifiée par un test du commit.
 
 ## 6. Langue et commandes shell
 
@@ -78,6 +80,7 @@ Un accord sur le principe ne vaut pas validation du texte. Chaque décision occu
 - Un commit atomique par unité logique, sans mélanger des changements non liés.
 - Les commits font partie du travail d’implémentation (modèle Matt Pocock : `@implement` commit ses changements, la validation passe par `@code-review` / PR).
 - Un changement de conception ou une décision d’architecture hors du périmètre d’une issue exige un accord explicite de l’utilisateur, et l’ADR correspondante suit la procédure du §7.
+- Un commit porte une seule unité logique : un refactor ne mélange ni nettoyage de style ni remappage de liens extérieurs. Les corrections issues de la revue suivent dans le même commit ou dans un commit `fix:` distinct.
 
 ## Agent skills
 
