@@ -1,4 +1,4 @@
-//! Private Rust model of the RRD file format, version `0003` (ADR-002).
+//! Private Rust model of the RRD file format, version `0003` (ADR-0002).
 //!
 //! Layout reference: the `rrdcreate` documentation and the fields actually
 //! read by the target consumer `javascriptrrd`. The format reuses the native C memory layout (ADR-007):
@@ -20,7 +20,7 @@ use crate::error::Error;
 /// RRD file magic (4 bytes: `RRD` + NUL).
 pub const RRD_MAGIC: [u8; 4] = *b"RRD\0";
 
-/// RRD format version written by this crate (ADR-002): 4 characters + NUL.
+/// RRD format version written by this crate (ADR-0002): 4 characters + NUL.
 pub const RRD_VERSION: [u8; 5] = *b"0003\0";
 
 /// RRD format magic float. Readers (rrdtool, javascriptrrd) use it to detect

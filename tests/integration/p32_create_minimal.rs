@@ -116,7 +116,7 @@ fn create_with_now_start_sets_last_update_near_now() {
 // in `src/lib.rs`; their integration copies were trimmed from this file as
 // duplicates.
 
-/// ADR-005 public-contract test: an existing file without `overwrite` fails
+/// ADR-0005 public-contract test: an existing file without `overwrite` fails
 /// with `FileExists` and is left untouched; with `overwrite` it is replaced
 /// by a valid RRD file (verified here through the rrdtool oracle).
 /// P64 A10/TA-2: the `FileExists` error path itself is unit-tested in

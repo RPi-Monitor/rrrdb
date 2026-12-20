@@ -20,8 +20,9 @@ endianness). Each architecture therefore produces a different binary layout:
 
 All four targets are validated: x86_64, arm64 and arm/v7 through
 `./run-tests.sh` via Docker/QEMU, and i686 natively (or under QEMU) through
-`./scripts/run-mutants-i686.sh` and the 32-bit runs in
-`./scripts/generate-reports.sh` (ADR-0007, `docs/testing-strategy.md` §2).
+the 32-bit test run of `./scripts/generate-reports.sh`, run locally and in CI;
+the scoped i686 mutation campaign (`./scripts/run-mutants-i686.sh`) is a local
+run (ADR-0007, `docs/testing-strategy.md` §2 and §6).
 
 ## Permissions
 
@@ -80,9 +81,11 @@ is lost. Callers needing serialization must coordinate externally.
 Each call reads, plans, and patches the full image in memory, then performs
 a single atomic `rename` of a temp file in the same directory; the file at
 the target path is **always a complete, valid RRD** — never a partial mix.
-Readers see either the previous or the new complete image. A call whose
-timestamp is no longer strictly after the current `last_up` once it reads
-the file is rejected with `Error::InvalidTimestamp`.
+Readers see either the previous or the new complete image. The timestamp
+check (`Error::InvalidTimestamp` when `ts` is not strictly after the
+`last_up` read) runs once on the state the call read and is not re-checked
+before the rename: a call planned from a stale read still publishes and
+reports `Ok`, so its own change may be the one lost.
 
 Concurrent `create(overwrite=false)` calls on the same path publish
 through a non-replacing `hard_link` after fsync (P104): exactly one

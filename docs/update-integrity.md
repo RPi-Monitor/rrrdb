@@ -9,9 +9,10 @@ fsync'd, then published atomically — via `rename(2)` when replacing
 temp removal when `create(overwrite=false)` (P104). The
 fsync-before-publish guarantee applies to `create` as well (ADR-0018).
 
-## Guarantee: whole-file atomic swap
+## Guarantee: whole-image publication
 
-`update` never modifies the target file in place. It:
+`update` never modifies the target file in place; the target is always
+published as one complete image. It:
 
 1. reads and validates the file at `path`;
 2. validates the timestamp and computes the full update plan (PDPs,
@@ -84,9 +85,12 @@ lost. Callers that need serialization must coordinate externally (for
 example with a process-level mutex or a dedicated writer).
 
 The file at `path` is always a complete, valid RRD: the atomic rename gives
-readers either the previous or the new image, never a partial mix. A call
-whose timestamp is no longer strictly after the current `last_up` once it
-reads the file is rejected with `Error::InvalidTimestamp`.
+readers either the previous or the new image, never a partial mix. The
+timestamp check (`Error::InvalidTimestamp` when `ts` is not strictly after
+the `last_up` read) runs once, on the state the call read: it is not
+re-checked before the rename, so a writer that read a state already
+advanced by a concurrent call still publishes and reports `Ok` — the
+concurrent change is lost (last rename wins), never an error.
 
 For `create(overwrite=false)`, publication uses an atomic non-replacing
 `hard_link`: concurrent creations never silently overwrite the first file

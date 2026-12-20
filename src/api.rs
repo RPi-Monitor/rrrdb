@@ -1,4 +1,4 @@
-//! Typed public API of rrrdb (ADR-008): specifications for `create` and
+//! Typed public API of rrrdb (ADR-0008): specifications for `create` and
 //! values for `update`.
 //!
 //! No RRDtool-style string parsing is exposed: every input is a Rust type.
@@ -19,7 +19,7 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 /// 64-bit targets where the u64 overflow checks alone would not trigger.
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 
-/// Data source type supported in V1 (ADR-003).
+/// Data source type supported in V1 (ADR-0003).
 ///
 /// # Extension contract (P22)
 ///
@@ -64,7 +64,7 @@ impl std::str::FromStr for DsType {
 
     /// Parses a DS type name as stored in the RRD file (`dst[20]`).
     ///
-    /// V1 accepts only `GAUGE` and `DERIVE` (ADR-003); every other documented
+    /// V1 accepts only `GAUGE` and `DERIVE` (ADR-0003); every other documented
     /// type (COUNTER, ABSOLUTE, COMPUTE, DCOUNTER, DDERIVE) is rejected with
     /// [`Error::UnsupportedDsType`] instead of being treated as `GAUGE`.
     fn from_str(s: &str) -> Result<DsType, Error> {
@@ -273,7 +273,7 @@ pub struct CreateSpec {
     /// Archives (at least one).
     pub archives: Vec<ArchiveSpec>,
     /// Explicit replacement policy: when `false`, creating over an existing
-    /// file fails with [`Error::FileExists`] (ADR-005).
+    /// file fails with [`Error::FileExists`] (ADR-0005).
     pub overwrite: bool,
 }
 
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn future_ds_types_are_explicitly_rejected_in_v1() {
         // P22: every documented-but-not-implemented type gets a structured
-        // rejection, so it can never be silently treated as GAUGE (ADR-003).
+        // rejection, so it can never be silently treated as GAUGE (ADR-0003).
         for t in ["COUNTER", "DCOUNTER", "ABSOLUTE", "COMPUTE", "DDERIVE"] {
             let err = t.parse::<DsType>().unwrap_err();
             match err {

@@ -31,7 +31,7 @@ pub struct DsDefInfo {
     /// DS name (`ds_nam[20]`), validated like `create`: 1..=19 bytes from
     /// `[A-Za-z0-9_-]`.
     pub name: String,
-    /// DS type. V1 reads only `GAUGE` and `DERIVE` (ADR-003); any other type
+    /// DS type. V1 reads only `GAUGE` and `DERIVE` (ADR-0003); any other type
     /// stored in the file is rejected with [`Error::UnsupportedDsType`].
     pub ds_type: DsType,
     /// Heartbeat in seconds.
@@ -177,7 +177,7 @@ impl RrdState {
     /// Returns [`Error::Io`] when the file cannot be read (missing file,
     /// non-regular path such as a directory or a FIFO) and
     /// [`Error::CorruptFile`] when its content is not a valid version-`0003`
-    /// RRD file (ADR-002, ADR-005), including when it exceeds
+    /// RRD file (ADR-0002, ADR-0005), including when it exceeds
     /// [`MAX_FILE_SIZE`] bytes (P101 — checked before reading).
     pub fn open(path: &Path) -> Result<RrdState, Error> {
         let bytes = read_bounded(path)?;
@@ -314,7 +314,7 @@ impl RrdState {
                 .dst
                 .as_str()
                 .ok_or_else(|| corrupt(format!("ds_def[{i}]: type is not valid UTF-8")))?;
-            // DsType::from_str only fails with UnsupportedDsType (ADR-003):
+            // DsType::from_str only fails with UnsupportedDsType (ADR-0003):
             // propagate it as-is, never treat an unknown type as GAUGE.
             let ds_type = type_str.parse::<DsType>()?;
             if d.heartbeat == 0 {

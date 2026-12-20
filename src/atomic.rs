@@ -151,15 +151,18 @@ where
     F: FnMut(&Path) -> io::Result<W>,
     G: FnOnce(&mut W) -> Result<(), Error>,
 {
-    let mut tmp = PathBuf::new();
-    let mut created = false;
+    // The temp file is tracked as soon as this call creates it, so the
+    // cleanup below only ever removes a file it owns: after `rename` this
+    // is a no-op, after `hard_link` the temp is unlinked, and a foreign file
+    // at a colliding name was never touched (it leaves `tmp` unset).
+    let mut tmp: Option<PathBuf> = None;
     let result = (|| -> Result<(), Error> {
         let mut file = None;
         for _ in 0..MAX_TMP_ATTEMPTS {
-            tmp = temp_path_for(path)?;
-            match open_tmp(&tmp) {
+            let candidate = temp_path_for(path)?;
+            match open_tmp(&candidate) {
                 Ok(f) => {
-                    created = true;
+                    tmp = Some(candidate);
                     file = Some(f);
                     break;
                 }
@@ -176,18 +179,18 @@ where
         })?;
         write(&mut file)?;
         file.sync_all()?;
+        // `tmp` is always set here: `file` can only be `Some` once a temp
+        // name was recorded.
+        let tmp = tmp.as_ref().expect("temp file created");
         if replace {
-            std::fs::rename(&tmp, path)?;
+            std::fs::rename(tmp, path)?;
         } else {
-            publish_no_replace(&tmp, path)?;
+            publish_no_replace(tmp, path)?;
         }
         Ok(())
     })();
-    // Best-effort cleanup, only of a temp file this call created: after
-    // `rename` this is a no-op, after `hard_link` the temp is unlinked, and
-    // a foreign file at a colliding name was never touched.
-    if created {
-        let _ = std::fs::remove_file(&tmp);
+    if let Some(tmp) = &tmp {
+        let _ = std::fs::remove_file(tmp);
     }
     result
 }

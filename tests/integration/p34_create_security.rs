@@ -1,5 +1,5 @@
 //! P34 — integration tests for the hardening of `create`: size limits,
-//! explicit replacement policy (ADR-005), atomic temp+rename strategy, and
+//! explicit replacement policy (ADR-0005), atomic temp+rename strategy, and
 //! reproducible I/O errors. Every failure path must leave no partial file at
 //! the target path and no leftover temporary file in the directory.
 //!
@@ -122,7 +122,7 @@ fn create_in_readonly_directory_is_io_error_without_temp_leak() {
 
 #[test]
 fn create_refuses_existing_file_without_overwrite_and_leaves_it_untouched() {
-    // ADR-005: FileExists, existing content preserved, no temp leak.
+    // ADR-0005: FileExists, existing content preserved, no temp leak.
     let dir = temp_dir("p34_it", "exists");
     let path = dir.path().join("x.rrd");
     std::fs::write(&path, b"sentinel-content").unwrap();

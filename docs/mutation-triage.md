@@ -21,7 +21,7 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/format.rs:446` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, ADR-030). |
+| `src/format.rs:446` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, [`testing-strategy.md`](testing-strategy.md) §6). |
 | `src/format.rs:687` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
 
 ### `src/lib.rs`
@@ -69,6 +69,7 @@ the mutation score as killed.
 | 2026-12-10 | Full (P72) | 594 | 531 | 3 | 48 | 12 | 534/534 |
 | 2026-12-13 | Full (post-P102) | 635 | 572 | 2 | 49 | 12 | 574/574 |
 | 2026-12-13 | Full (post-P103) | 644 | 579 | 2 | 51 | 12 | 581/581 |
+| 2026-12-20 | Targeted `src/atomic.rs`, `src/lib.rs`, `src/update.rs` (#3) | 170 | 161 | 0 | 5 | 4 | 165/165 |
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible

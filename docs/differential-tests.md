@@ -71,7 +71,7 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    time series: `rrdtool fetch` and `rrdtool dump` rotate the ring by
    `cur_row`, so both files present the same chronological data.
 2. **`rrdtool create` on an existing file silently overwrites it**; the
-   crate returns `Error::FileExists` unless `overwrite = true` (ADR-005).
+   crate returns `Error::FileExists` unless `overwrite = true` (ADR-0005).
    Verified by `create_on_existing_file_parity`.
 3. **`Timestamp::Now` uses whole seconds** (`last_up_usec = 0`); the oracle
    CLI also truncates to seconds. Sub-second updates are not part of the

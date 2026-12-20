@@ -19,9 +19,9 @@ pub enum Error {
     InternalInvariant(String),
     /// Two data sources share the same name.
     DuplicateDataSource(String),
-    /// A data source type is not supported in V1 (ADR-003).
+    /// A data source type is not supported in V1 (ADR-0003).
     UnsupportedDsType(String),
-    /// The target file already exists and `overwrite` was not requested (ADR-005).
+    /// The target file already exists and `overwrite` was not requested (ADR-0005).
     FileExists(String),
     /// The file exists but is not a readable, valid RRD file.
     CorruptFile(String),

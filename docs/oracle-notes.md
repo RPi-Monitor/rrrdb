@@ -50,8 +50,8 @@ instead of reproducing the oracle CLI's silent 29-character truncation
 
 The oracle CLI replaces any non-positive `--start` with "now": `--start 0` and
 `--start -105` both produce `last_update = now`. The crate matches this in
-`create`: `Timestamp::At(t)` with `t <= 0` behaves as `Timestamp::Now`
-(ADR-028). This is not an accepted difference.
+`create`: `Timestamp::At(t)` with `t <= 0` behaves as `Timestamp::Now`.
+This is not an accepted difference.
 
 ## Pre-epoch timestamps
 
@@ -60,7 +60,7 @@ uses native C unsigned arithmetic: `last_up % pdp_step`, the boundary
 subtraction and the step index wrap modulo 2^N, then the result is
 reinterpreted as a native signed `long` for `pre_int`. The crate reproduces
 this with native-width `usize` arithmetic, `wrapping_sub` and signed
-reinterpretation (ADR-041). Differential tests seed foreign files with
+reinterpretation (ADR-0020). Differential tests seed foreign files with
 `last_up = -15` and update at `-5` and `+5`; absolute pre-epoch CLI updates
 use at-style calendar expressions (`00:00 01.01.70-5s@42`) with `TZ=UTC`
 because numeric negative CLI timestamps are relative to `now`.

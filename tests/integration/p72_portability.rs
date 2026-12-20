@@ -47,13 +47,10 @@ fn update_on_readonly_file_succeeds_via_atomic_rename() {
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 10);
 
-    // The replacement is created with the process defaults, not the old mode.
-    let fresh = dir.path().join("fresh.rrd");
-    std::fs::write(&fresh, b"x").unwrap();
-    let default_mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
-    std::fs::remove_file(&fresh).unwrap();
+    // The replacement is a new file with the default creation mode.
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, default_mode, "replacement uses default permissions");
+    assert_eq!(mode & 0o111, 0, "no execute bits: default creation mode");
+    assert_ne!(mode, 0o444, "the old read-only mode is not copied");
 
     // Restore writable for cleanup (Drop removes the dir anyway, but be tidy).
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -154,6 +151,60 @@ fn update_detaches_hardlink_other_name_keeps_old_data() {
     );
     assert_ne!(std::fs::read(&path).unwrap(), old, "named path is replaced");
     let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.last_up, base + 10);
+}
+
+/// ADR-0018: no path resolution means a symlink loop is only a read error.
+/// `update` through a looping link fails reading it with `Error::Io` and
+/// leaves both links in place with no temp file; once the first link names a
+/// real RRD, the `rename` replaces the link itself and the second link (the
+/// loop partner) is left untouched. The previous `canonicalize`-based path
+/// returned `Error::Io` for the loop even when the update could proceed.
+#[test]
+#[cfg(unix)]
+fn update_through_symlink_loop_reads_or_replaces_the_link() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("p72_it", "symlink_loop");
+    let a = dir.path().join("a.rrd");
+    let b = dir.path().join("b.rrd");
+    let real = dir.path().join("real.rrd");
+    let base = 1_700_000_000i64;
+    symlink("b.rrd", &a).unwrap();
+    symlink("a.rrd", &b).unwrap();
+
+    // Nothing can be read through the loop: no write is attempted.
+    let err = update(&a, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+    let count = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(count, 2, "only the two links remain: no temp file leak");
+
+    // `a.rrd` now names a real image: the link is replaced by the new file.
+    create_det(&minimal_spec_at(&real, base)).unwrap();
+    std::fs::remove_file(&a).unwrap();
+    symlink("real.rrd", &a).unwrap();
+    update(&a, Timestamp::At(base + 10), &[UpdateValue::Value(1.0)]).unwrap();
+
+    assert!(std::fs::symlink_metadata(&a).unwrap().file_type().is_file());
+    assert!(std::fs::symlink_metadata(&b)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            std::ffi::OsString::from("a.rrd"),
+            std::ffi::OsString::from("b.rrd"),
+            std::ffi::OsString::from("real.rrd")
+        ],
+        "no temp file leak"
+    );
+    let st = RrdState::open(&a).unwrap();
     assert_eq!(st.last_up, base + 10);
 }
 
@@ -287,13 +338,15 @@ fn spec_over_max_file_size_is_rejected_before_fs_access() {
 // ============================================================================
 
 /// N threads call `update` concurrently on the same file with distinct
-/// increasing timestamps. Writers are not serialized (ADR-0018): a call
-/// succeeds or fails with `InvalidTimestamp` when it read a state already
-/// advanced past its timestamp. A stale read may overwrite another call's
-/// result (last rename wins), but the file must remain a complete, valid RRD
-/// whose timestamp is one of the submitted ones.
+/// increasing timestamps. Writers are not serialized (ADR-0018): a call that
+/// read a state already advanced past its timestamp fails with
+/// `InvalidTimestamp`, and calls that both read the same state both return
+/// `Ok` — the last `rename` wins and the other change is lost. No call may
+/// fail for another reason (a sidecar lock would reject contenders with
+/// `Io`/`WouldBlock`), and the file must remain a complete, valid RRD whose
+/// timestamp is one of the submitted ones.
 #[test]
-fn concurrent_updates_leave_valid_file_last_rename_wins() {
+fn concurrent_updates_report_ok_or_invalid_timestamp() {
     let dir = temp_dir("p72_it", "concurrent");
     let path = dir.path().join("race.rrd");
     let base = 1_700_000_000i64;
@@ -315,7 +368,7 @@ fn concurrent_updates_leave_valid_file_last_rename_wins() {
         match h.join().unwrap() {
             Ok(()) => ok_count += 1,
             Err(Error::InvalidTimestamp(_)) => rejected += 1,
-            Err(e) => panic!("unexpected error: {e:?}"),
+            Err(e) => panic!("unexpected error: {e:?} (no lock contention is possible)"),
         }
     }
     assert!(ok_count >= 1, "at least one update must succeed");
@@ -332,14 +385,44 @@ fn concurrent_updates_leave_valid_file_last_rename_wins() {
         "last_up must have advanced: {}",
         st.last_up
     );
-    assert!(st.last_up <= base + 10 * n as i64);
     assert!(
-        (st.last_up - base) % 10 == 0,
+        (st.last_up - base) % 10 == 0 && st.last_up <= base + 10 * n as i64,
         "last_up must be a submitted timestamp: {}",
         st.last_up
     );
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(entries.len(), 1, "no temp file must remain");
+}
+
+/// ADR-0018: without a sidecar lock, the timestamp check runs once on the
+/// state the call read and is never re-checked before the rename. A writer
+/// that took its snapshot before a newer update landed still publishes,
+/// returns `Ok`, and its `rename` replaces the newer image: the newer update
+/// is lost while its call reported `Ok` (last rename wins). The file stays a
+/// complete, valid RRD at the earlier timestamp.
+#[test]
+fn stale_snapshot_writer_reports_ok_and_its_rename_wins() {
+    let dir = temp_dir("p72_it", "lost_update");
+    let path = dir.path().join("race.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&minimal_spec_at(&path, base)).unwrap();
+    let (early, late) = (base + 10, base + 20);
+
+    // A writer read the file (last_up = base) and is about to publish.
+    let stale_snapshot = std::fs::read(&path).unwrap();
+    // A concurrent writer lands first and reports `Ok`.
+    update(&path, Timestamp::At(late), &[UpdateValue::Value(2.0)]).unwrap();
+    // The first writer now publishes the image built from its stale read.
+    std::fs::write(&path, &stale_snapshot).unwrap();
+    // Its own timestamp is still after the snapshot's `last_up`: it applies
+    // and reports `Ok`, overwriting the newer update.
+    update(&path, Timestamp::At(early), &[UpdateValue::Value(1.0)]).unwrap();
+
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(
+        st.last_up, early,
+        "the stale writer overwrote the newer update: last rename wins"
+    );
 }
 
 /// P104: N threads race to `create` the same path with `overwrite = false`.

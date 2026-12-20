@@ -21,7 +21,7 @@
 //!   (ADR-023; values differ between the two files of a pair, stripped
 //!   from the info comparison);
 //! - `rrdtool create` on an existing file silently overwrites it, while the
-//!   crate returns `Error::FileExists` unless `overwrite` is set (ADR-005);
+//!   crate returns `Error::FileExists` unless `overwrite` is set (ADR-0005);
 //! - `Timestamp::Now` uses whole seconds (usec = 0).
 
 use std::path::Path;
@@ -764,7 +764,7 @@ fn invalid_create_rejected_by_both() {
 
 #[test]
 fn create_on_existing_file_parity() {
-    // Accepted difference (ADR-005): the oracle silently overwrites an
+    // Accepted difference (ADR-0005): the oracle silently overwrites an
     // existing file; the crate returns FileExists unless overwrite=true.
     let dir = temp_dir("p50", "existing");
     let opath = dir.path().join("o.rrd");

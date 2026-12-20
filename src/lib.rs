@@ -28,7 +28,7 @@ mod time_seq;
 mod unknown;
 mod update;
 
-// P64 A16/CA-3: the public surface is reduced to the typed contract (ADR-008)
+// P64 A16/CA-3: the public surface is reduced to the typed contract (ADR-0008)
 // plus the file-reading API (P40). Engine modules are private; only the types
 // they expose through the contract's public signatures are re-exported.
 pub use api::{
@@ -77,7 +77,7 @@ use format::{
 /// the oracle's `rand() % row_cnt` (ADR-023). Use [`create_with_cur_row`] for
 /// a deterministic starting row (tests).
 ///
-/// ADR-005: if the target already exists and `spec.overwrite` is `false`,
+/// ADR-0005: if the target already exists and `spec.overwrite` is `false`,
 /// fails with [`Error::FileExists`] and leaves the existing file untouched.
 pub fn create(spec: &CreateSpec) -> Result<(), Error> {
     // Validate before drawing cur_rows: `draw_cur_rows` does `% rows` and
@@ -147,7 +147,7 @@ fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
 
 /// Draws one pseudo-random starting row per RRA in `[0, rows)`, mimicking
 /// the oracle's `rand() % row_cnt` (rrd_create.c, ADR-023). Std-only
-/// (ADR-008, no external RNG crate): each draw uses a freshly-seeded
+/// (ADR-0008, no external RNG crate): each draw uses a freshly-seeded
 /// `RandomState` combined with pid, clock and a counter.
 fn draw_cur_rows(rows: &[u64]) -> Vec<u64> {
     use std::collections::hash_map::RandomState;
@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn create_refuses_existing_file_without_overwrite() {
-        // ADR-005: FileExists, existing content untouched.
+        // ADR-0005: FileExists, existing content untouched.
         let dir = test_dir("exists");
         let path = dir.path().join("x.rrd");
         std::fs::write(&path, b"sentinel").unwrap();
