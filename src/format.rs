@@ -989,7 +989,11 @@ pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<
     let cdp_prep_off = align_up_u64(pos, CdpPrep::ALIGN as u64)?;
     let cdp_cnt = ds_cnt.checked_mul(rra_cnt)?;
     let cdp_bytes = cdp_cnt.checked_mul(CdpPrep::ENCODED_LEN as u64)?;
-    pos = pos.checked_add(cdp_bytes)?;
+    // Start from the aligned section offset, not the unaligned cursor: both
+    // forms yield the same offsets today because CdpPrep::ALIGN and
+    // RraPtr::ALIGN both equal ULONG_ALIGN (8 or 4) and CdpPrep::ENCODED_LEN
+    // (80) is a multiple of that alignment.
+    pos = cdp_prep_off.checked_add(cdp_bytes)?;
     let rra_ptr_off = align_up_u64(pos, RraPtr::ALIGN as u64)?;
     pos = rra_ptr_off.checked_add(rra_cnt.checked_mul(RraPtr::ENCODED_LEN as u64)?)?;
     // The data section is only ulong-aligned: the armhf oracle has
@@ -1668,6 +1672,22 @@ mod tests {
         // armhf oracle: header_size = 556 (data section not double-aligned).
         assert_eq!(l.data_off, 556);
         assert_eq!(l.total_len, 636);
+    }
+
+    // i686 is the 32-bit measurement proxy (ADR-007/ADR-013); its double
+    // alignment (4) differs from armhf (8), so offsets are locked separately.
+    #[cfg(all(target_pointer_width = "32", target_arch = "x86"))]
+    #[test]
+    fn layout_offsets_are_the_c_layout_on_i686() {
+        let l = compute_layout(1, 1, &[10]).unwrap();
+        assert_eq!(l.ds_def_off, 112);
+        assert_eq!(l.rra_def_off, 232);
+        assert_eq!(l.live_head_off, 340);
+        assert_eq!(l.pdp_prep_off, 348);
+        assert_eq!(l.cdp_prep_off, 460);
+        assert_eq!(l.rra_ptr_off, 540);
+        assert_eq!(l.data_off, 544);
+        assert_eq!(l.total_len, 624);
     }
 
     #[test]
