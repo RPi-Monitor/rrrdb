@@ -9,10 +9,6 @@ fsync'd, then published atomically — via `rename(2)` when replacing
 temp removal when `create(overwrite=false)` (P104). The
 fsync-before-publish guarantee applies to `create` as well (ADR-0018).
 
-> The metadata-preservation and sidecar-lock behaviour described below is
-> still present in the current code; ADR-0018 drops both and the first code
-> ticket after the documentation migration removes them and updates this page.
-
 ## Guarantee: whole-file atomic swap
 
 `update` never modifies the target file in place. It:
@@ -34,17 +30,17 @@ are swapped together.
 
 ## Metadata and path semantics
 
-The rename replaces the inode, so the metadata that would otherwise be
-lost is carried over explicitly when the target already exists (ADR-0018):
+The replacement is a newly created file, so metadata and links of the
+existing target are not preserved (ADR-0018):
 
 | Property | Behavior |
 | :--- | :--- |
-| Permission bits | Copied from the target, masked to `0o777`. `setuid`, `setgid` and sticky bits are **never** copied, so a replacement cannot widen privileges. |
-| Owner / group | Restored on the temp file with `chown` before it is written. If the process lacks the required privilege, the operation fails with `Error::Io` and the target is untouched: ownership never changes silently. For a file owned by the calling user this is a no-op. |
-| Symlink | When replacing (`update` or `create(overwrite=true)`), `path` is resolved first, so the link survives and its target is replaced (a broken symlink is replaced at `path`; a loop fails with `Error::Io`). When `create(overwrite=false)`, any existing symlink (even broken) fails with `Error::FileExists` and is left untouched (P104). |
+| Permission bits | **Not preserved.** The temp file gets the default creation mode (`0o666` masked by the process umask), so a read-only target can be updated in a writable directory and its old mode is not kept. |
+| Owner / group | **Not preserved.** The new file is owned by the calling process and its default group (no `chown`). |
+| Symlink | When replacing (`update` or `create(overwrite=true)`), the symlink itself is replaced by the new regular file; its old target is untouched. When `create(overwrite=false)`, any existing symlink (even broken) fails with `Error::FileExists` and is left untouched (P104). |
 | Hardlink | **Not preserved.** Only the named path is swapped; other hardlink names keep the previous inode and data. |
 | ACLs, xattrs, SELinux labels, file flags | **Not preserved.** The temp file gets the directory defaults for a newly created file. |
-| New file | `create` uses the process umask as before; there is no target metadata to copy. |
+| New file | `create` uses the process umask as before; replacement temps use the same defaults. |
 
 ## Behavior on error, per phase
 
@@ -73,40 +69,24 @@ before the failed call, and the update can simply be retried.
   remain in the directory. It is harmless: temp names are unique per
   process and per call, `update` never renames a foreign temp over the
   target, and the `.rrd` file itself is untouched.
-- Temp and `.lock` sidecar names are built from the raw (possibly
-  non-UTF-8) target name and capped at `NAME_MAX` (255 bytes) with a
-  hash of the full name, so any valid path works whatever its length
-  (P113). Cleanup only ever removes a temp file created by the current
-  call: on a name collision the write retries with a fresh name and
-  leaves the foreign file untouched.
+- Temp names are built from the raw (possibly non-UTF-8) target name and
+  capped at `NAME_MAX` (255 bytes) with a hash of the full name, so any
+  valid path works whatever its length (P113). Cleanup only ever removes a
+  temp file created by the current call: on a name collision the write
+  retries with a fresh name and leaves the foreign file untouched.
 
 ## Concurrency
 
-Crate writers are serialized per file by a sidecar try-lock (still present in
-the current code; ADR-0018 drops it): `update` and `create(overwrite=true)`
-hold an exclusive non-blocking `flock(2)` on `<path>.lock` (next to the target, derived from
-the resolved target path) from before reading the file until the atomic
-rename completes. A concurrent writer through this crate therefore fails
-with `Error::Io` of kind `WouldBlock` ("could not lock RRD", the oracle's
-message) after a bounded grace window that rides out lock artifacts
-inherited across `fork` by subprocesses of the calling process — retry
-the rejected call; no crate update is
-silently overwritten by another. The lock is released by closing the
-sidecar descriptor (the kernel also releases it if the holder process
-dies) and the empty sidecar file is intentionally left in place (removing
-it would reopen an unlink race between two lockers). Readers take no
-lock: the atomic rename guarantees they always see a complete image.
+Writers are not serialized (ADR-0018): two concurrent `update` calls, or
+`update` and `create(overwrite=true)`, can both read the same state and
+publish their temp files; the last `rename` wins and the other change is
+lost. Callers that need serialization must coordinate externally (for
+example with a process-level mutex or a dedicated writer).
 
-The target directory must be on a local filesystem supporting
-`flock(2)` (e.g. ext4); on a filesystem without it (e.g. FAT), the lock
-attempt fails with `Error::Io`. Serialization is per resolved path:
-hardlink aliases of one inode take different sidecars and are not
-serialized against each other (ADR-0018).
-
-Limit: an `rrdtool` process ignores the sidecar — it locks the target
-inode itself with `fcntl` by default — so a crate writer and an oracle
-writer running concurrently on the same file are **not** mutually
-excluded; coordinate externally when mixing both.
+The file at `path` is always a complete, valid RRD: the atomic rename gives
+readers either the previous or the new image, never a partial mix. A call
+whose timestamp is no longer strictly after the current `last_up` once it
+reads the file is rejected with `Error::InvalidTimestamp`.
 
 For `create(overwrite=false)`, publication uses an atomic non-replacing
 `hard_link`: concurrent creations never silently overwrite the first file

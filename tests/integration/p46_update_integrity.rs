@@ -160,9 +160,9 @@ fn update_in_readonly_directory_fails_cleanly_then_recovers() {
 #[cfg(unix)]
 fn update_with_long_file_name_succeeds() {
     // P113: a file name near NAME_MAX (254 chars, still a valid file name)
-    // must not be rejected because of its name — the temp name and the
-    // `.lock` sidecar name are capped at NAME_MAX (prefix + hash of the
-    // target name), and non-UTF-8 names are accepted as-is.
+    // must not be rejected because of its name — the temp name is capped at
+    // NAME_MAX (prefix + hash of the target name), and non-UTF-8 names are
+    // accepted as-is.
     let dir = temp_dir("p46_it", "longname");
     let short = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
@@ -175,7 +175,7 @@ fn update_with_long_file_name_succeeds() {
     .unwrap();
 
     // Rename to a 254-char name: the file itself stays valid, and the
-    // capped temp/lock sidecar names keep `update` working.
+    // capped temp name keeps `update` working.
     let long_name = format!("{}.rrd", "x".repeat(250));
     assert_eq!(long_name.len(), 254);
     let path = dir.path().join(&long_name);
@@ -237,19 +237,11 @@ fn no_temp_leak_after_mixed_success_and_failure() {
     update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(4.0)]).unwrap();
 
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-    // Only x.rrd and its persisting `.lock` sidecar: no temp leak.
-    assert_eq!(entries.len(), 2, "only x.rrd and x.rrd.lock must remain");
-    let mut names: Vec<_> = entries
-        .iter()
-        .map(|e| e.as_ref().unwrap().file_name())
-        .collect::<Vec<_>>();
-    names.sort();
+    // Only x.rrd remains: no temp leak.
+    assert_eq!(entries.len(), 1, "only x.rrd must remain");
     assert_eq!(
-        names,
-        vec![
-            std::ffi::OsString::from("x.rrd"),
-            std::ffi::OsString::from("x.rrd.lock")
-        ]
+        entries[0].as_ref().unwrap().file_name(),
+        std::ffi::OsString::from("x.rrd")
     );
 }
 

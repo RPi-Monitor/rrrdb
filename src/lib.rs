@@ -1,11 +1,13 @@
 //! rrrdb — native Rust crate compatible with the RRDtool file format, for RPi-Monitor.
 //!
-//! V1 scope (ADR-001..007): writes the standard RRD format version `0003`,
-//! DS types `GAUGE` and `DERIVE`, little-endian architectures (x86_64, arm64, armhf).
+//! V1 scope (ADR-0001..0007): writes the standard RRD format version `0003`,
+//! DS types `GAUGE` and `DERIVE`, little-endian architectures (x86_64, i686,
+//! arm64, armhf).
 //!
 //! The binary format itself is modeled by the private [`format`] module.
 
-// P112/ADR-040: the crate is 100 % safe Rust; forbid `unsafe` at compile time.
+// P112: the crate is 100 % safe Rust; forbid `unsafe` at compile time
+// (CODING_STANDARDS.md).
 #![forbid(unsafe_code)]
 
 // Target architectures are all little-endian (ADR-007); refuse to compile on
@@ -58,21 +60,18 @@ use format::{
 /// (P104). The image is then built in memory and written **atomically**
 /// through a shared internal helper: a temporary file is created in the
 /// target directory, fully written, and fsync'd before publication
-/// (ADR-0018 extends ADR-018 to `create`). When `spec.overwrite` is `true`,
-/// `rename(2)` swaps the target atomically; when `spec.overwrite` is
-/// `false`, publication uses an atomic non-replacing `hard_link` so a
-/// concurrent creator can never be silently overwritten (P104). When
-/// `spec.overwrite` is `true`, the write is serialized against other crate
-/// writers by the same per-file sidecar try-lock as [`update`] (P108,
-/// ADR-038). A failure
-/// at any point never leaves a partial file at `spec.path` nor a leftover
-/// temporary file (the temp file is removed on error or after linking). The target directory must be on a filesystem supporting `flock(2)` (see [`update`]).
+/// (ADR-0018). When `spec.overwrite` is `true`, `rename(2)` swaps the target
+/// atomically; when `spec.overwrite` is `false`, publication uses an atomic
+/// non-replacing `hard_link` so a concurrent creator can never be silently
+/// overwritten (P104). A failure at any point never leaves a partial file at
+/// `spec.path` nor a leftover temporary file (the temp file is removed on
+/// error or after linking).
 ///
-/// When overwriting an existing file, its permission bits (setuid/setgid/
-/// sticky masked off) and uid/gid are preserved, and a symlink is followed so
-/// the link survives and its target is replaced. A failed ownership restore
-/// aborts the write. Hardlinks, ACLs and extended attributes are not
-/// preserved (ADR-033, `docs/update-integrity.md`).
+/// Replacement is deliberately simple (ADR-0018): concurrent writers are not
+/// serialized (last rename wins), and permissions, ownership, symlinks and
+/// hard links are not preserved across replacement — a symlink at
+/// `spec.path` is replaced by the new regular file. See
+/// `docs/update-integrity.md`.
 ///
 /// Each RRA ring starts at a pseudo-random `cur_row` in `[0, rows)`, mimicking
 /// the oracle's `rand() % row_cnt` (ADR-023). Use [`create_with_cur_row`] for
@@ -123,14 +122,6 @@ fn create_inner(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
     if !spec.overwrite && std::fs::symlink_metadata(&spec.path).is_ok() {
         return Err(Error::FileExists(spec.path.display().to_string()));
     }
-    // P108/ADR-038: an overwriting writer takes the sidecar try-lock (held
-    // until the atomic write below completes); `overwrite=false` creation
-    // needs no lock, its `hard_link` publication already picks one winner.
-    let _lock = if spec.overwrite {
-        Some(atomic::lock_target(&spec.path)?)
-    } else {
-        None
-    };
 
     // Invariant policy (CODING_STANDARDS.md (guards policy)): a pre-epoch system clock
     // is not impossible (misconfigured host), so the fallback to 0 stays as
@@ -486,8 +477,8 @@ mod tests {
         create(&spec).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RRD\0");
-        // Target + the sidecar `.lock` file left in place (ADR-038).
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        // Only the target remains: no temp file left.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -512,8 +503,8 @@ mod tests {
         spec.overwrite = true;
         let err = create(&spec).unwrap_err();
         assert!(matches!(err, Error::Io(_)));
-        // Only the directory and its sidecar `.lock` remain: no temp leak.
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        // Only the occupied directory remains: no temp leak.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

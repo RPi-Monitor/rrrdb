@@ -14,14 +14,14 @@
 //! `rename`, so the file on disk is always either the complete previous
 //! state or the complete new state — never a mix. Any error before the
 //! rename leaves the original file untouched and removes the temporary
-//! file. Writers are serialized per file by a sidecar try-lock (P108,
-//! ADR-038). See `docs/update-integrity.md` for the full guarantee and its
-//! limits (power loss, concurrency).
+//! file. Writers are not serialized: concurrent replacement calls race and
+//! the last rename wins (ADR-0018). See `docs/update-integrity.md` for the
+//! full guarantee and its limits (power loss, concurrency).
 
 use std::path::Path;
 
 use crate::api::{DsType, Timestamp, UpdateValue};
-use crate::atomic::{lock_target, write_bytes_atomic};
+use crate::atomic::write_bytes_atomic;
 use crate::error::Error;
 use crate::format::{
     self, CdpPrep, FixedStr, PdpPrep, RraPtr, DOUBLE_SIZE, LAST_DS_LEN, ULONG_SIZE,
@@ -465,39 +465,22 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// (the update then appears not applied) — the file is never partial.
 /// See `docs/update-integrity.md`.
 ///
-/// # Concurrency (P108, ADR-038)
+/// # Concurrency (ADR-0018)
 ///
-/// Writers are serialized per file: `update` (and `crate::create` with
-/// `overwrite`) holds an exclusive try-lock (`File::try_lock`, i.e. `flock(2)`
-/// on Linux — ADR-040) on a sidecar
-/// `<path>.lock` file for the whole read-plan-write, so a concurrent crate
-/// writer on the same file fails with [`Error::Io`] of kind `WouldBlock`
-/// ("could not lock RRD") instead of silently overwriting this update —
-/// after a bounded grace window that rides out lock artifacts inherited
-/// across `fork` by subprocesses of the calling process; retry the
-/// rejected call. This mirrors `rrdtool`'s default
-/// locking among writers of **this crate**; an `rrdtool` process ignores
-/// the sidecar (it locks the target inode itself), so mixing crate and
-/// oracle writers concurrently remains the caller's responsibility. Readers
-/// take no lock and always see a complete image. The empty sidecar file is
-/// left in place on purpose (removing it would reopen an unlink race).
-/// The target directory must be on a local filesystem supporting
-/// `flock(2)` (e.g. ext4); on a filesystem without it (e.g. FAT) the lock
-/// attempt fails with [`Error::Io`]. Serialization is per resolved path:
-/// hardlink aliases of one inode take different sidecars and are not
-/// serialized against each other (ADR-033).
+/// Writers are not serialized: two concurrent `update` calls (or a
+/// `create(overwrite = true)`) on the same path can both read the same state
+/// and publish their temp files; the last `rename` wins and the other change
+/// is lost. The file at `path` is always a complete, valid RRD: readers need
+/// no lock and see either the previous or the new image.
 ///
-/// # Metadata and links (ADR-033)
+/// # Metadata and links (ADR-0018)
 ///
-/// The replacement keeps the target's permission bits (setuid/setgid/sticky
-/// masked off) and uid/gid; a failure to restore ownership aborts the update
-/// before the rename. A symlink at `path` is followed: the link survives and
-/// its target is replaced. Hardlinks, ACLs and extended attributes are not
-/// preserved (other hardlink names keep the previous inode and data).
+/// Replacement writes a new file: permissions and ownership are not
+/// preserved (the new file gets the default creation mode masked by the
+/// process umask and is owned by the calling process), a symlink at `path`
+/// is replaced by the new regular file, and other hardlink names keep the
+/// previous inode and data.
 pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), Error> {
-    // P108/ADR-038: serialize writers per file before reading any state;
-    // `_lock` (the sidecar file) is held until the rename below completes.
-    let _lock = lock_target(path)?;
     let mut bytes = read_bounded(path)?;
     let state = RrdState::from_bytes(&bytes)?;
     let resolved = state.resolve_time(ts)?;
@@ -976,14 +959,18 @@ mod tests {
         );
         // Untouched and no temporary file left behind.
         assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_FILE_SIZE + 1);
-        let names: Vec<_> = std::fs::read_dir(&dir)
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
+        names.sort();
         assert_eq!(
-            names.len(),
-            4,
-            "only sub/, huge.rrd and their .lock sidecars must remain"
+            names,
+            vec![
+                std::ffi::OsString::from("huge.rrd"),
+                std::ffi::OsString::from("sub")
+            ],
+            "only sub/ and huge.rrd must remain: no temp file leak"
         );
     }
 
@@ -994,19 +981,11 @@ mod tests {
         crate::create_with_cur_row(&minimal_spec(&path), &[0]).unwrap();
         update(&path, Timestamp::At(1010), &[UpdateValue::Value(1.0)]).unwrap();
         let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-        // Only the .rrd and its (intentionally persisting) sidecar lock.
-        assert_eq!(entries.len(), 2, "only n.rrd and n.rrd.lock must remain");
-        let mut names: Vec<_> = entries
-            .iter()
-            .map(|e| e.as_ref().unwrap().file_name())
-            .collect::<Vec<_>>();
-        names.sort();
+        // Only the .rrd remains: no temp file leak.
+        assert_eq!(entries.len(), 1, "only n.rrd must remain");
         assert_eq!(
-            names,
-            vec![
-                std::ffi::OsString::from("n.rrd"),
-                std::ffi::OsString::from("n.rrd.lock")
-            ]
+            entries[0].as_ref().unwrap().file_name(),
+            std::ffi::OsString::from("n.rrd")
         );
     }
 

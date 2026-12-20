@@ -8,18 +8,13 @@
 //! left untouched, so the file at `path` is always either the complete
 //! previous state or the complete new state — never a partial mix.
 //!
-//! ADR-0018 extends ADR-018: the pre-rename fsync applies to `create` as
-//! well as to `update`, through this one shared helper.
-//!
-//! Metadata of an existing target is carried over to the replacement
-//! (ADR-033): permission bits are copied with the setuid/setgid/sticky bits
-//! masked off, uid/gid are restored with `chown` (or the write fails), and
-//! a symlink target is replaced instead of the symlink itself. Hardlinks,
-//! ACLs and extended attributes are not preserved — see
-//! `docs/update-integrity.md`.
+//! ADR-0018: the pre-rename fsync applies to `create` as well as to
+//! `update`, through this one shared helper. Replacement is deliberately
+//! simple: concurrent writers are not serialized (last rename wins), and
+//! permissions, ownership, symlinks and hard links are not preserved across
+//! replacement — see `docs/update-integrity.md`.
 
 use std::io::{self, Write};
-use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -116,152 +111,6 @@ pub(crate) fn temp_path_for(path: &Path) -> Result<PathBuf, Error> {
     Ok(dir.join(fit_name(&head, &tail)))
 }
 
-/// Metadata of an existing target that the atomic replace must keep
-/// (ADR-033).
-struct TargetMeta {
-    mode: u32,
-    uid: u32,
-    gid: u32,
-}
-
-impl TargetMeta {
-    fn capture(meta: &std::fs::Metadata) -> Self {
-        Self {
-            // Privilege bits are deliberately dropped: propagating them to
-            // the newly written file would widen permissions (ADR-033).
-            mode: meta.permissions().mode() & 0o777,
-            uid: meta.uid(),
-            gid: meta.gid(),
-        }
-    }
-
-    /// Applies the captured metadata to the temp file before it receives
-    /// any data. A failure (e.g. `chown` without the required privilege)
-    /// aborts the write, so ownership never changes silently.
-    fn apply(&self, tmp: &Path) -> io::Result<()> {
-        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(self.mode))?;
-        chown(tmp, Some(self.uid), Some(self.gid))
-    }
-}
-
-/// Resolves `path` to the file the rename must replace, plus its metadata.
-///
-/// An existing symlink is followed so the link survives and its target is
-/// replaced (ADR-033). A missing path (creation, or a broken symlink) is
-/// used as-is and has no metadata to preserve.
-fn resolve_target(path: &Path) -> Result<(PathBuf, Option<TargetMeta>), Error> {
-    match std::fs::canonicalize(path) {
-        Ok(real) => {
-            let meta = std::fs::metadata(&real)
-                .ok()
-                .map(|m| TargetMeta::capture(&m));
-            Ok((real, meta))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((path.to_path_buf(), None)),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Total grace window for re-trying a contended lock (P108, ADR-038, ADR-040
-/// amendment in the step report): a child forked from this process (e.g. a
-/// subprocess spawned by another thread of the calling application)
-/// transiently inherits the open file description — and its lock — until
-/// it execs, which can make a released lock look held for a few
-/// milliseconds. Re-trying within this budget rides out that artifact
-/// without turning the oracle's try-lock into a blocking lock: a real
-/// holder still yields `WouldBlock` once the budget is spent.
-const LOCK_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
-const LOCK_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(1);
-
-/// Takes the exclusive non-blocking lock via `try_lock`, riding out the
-/// bounded fork-artifact grace window (P108, ADR-038 as revised by ADR-040).
-///
-/// `std::fs::File::try_lock` is `flock(LOCK_EX | LOCK_NB)` on Linux, so
-/// locks stay per open-file description and threads of the same process
-/// exclude each other — unlike POSIX `fcntl` locks, which are per process
-/// (the oracle CLI can use `fcntl` because each invocation is its own
-/// process). Sustained contention yields `Error::Io` with kind
-/// `WouldBlock` and the oracle's message; any other failure propagates as
-/// the raw OS error and the caller may retry the whole operation.
-///
-/// The lock attempt is a closure so tests can inject failures without FFI
-/// (ADR-040): production passes `|| file.try_lock()`.
-fn lock_with_grace(
-    mut try_lock: impl FnMut() -> Result<(), std::fs::TryLockError>,
-) -> Result<(), Error> {
-    let start = std::time::Instant::now();
-    loop {
-        match try_lock() {
-            Ok(()) => return Ok(()),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if start.elapsed() >= LOCK_GRACE {
-                    return Err(Error::Io(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "could not lock RRD",
-                    )));
-                }
-                std::thread::sleep(LOCK_RETRY_STEP);
-            }
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
-    }
-}
-
-/// Sidecar lock path for `path`: `<resolved target>.lock` (ADR-038). An
-/// existing symlink is followed through [`resolve_target`], so locks taken
-/// through different links to the same file still exclude each other.
-fn lock_path_for(path: &Path) -> Result<PathBuf, Error> {
-    let (resolved, _meta) = resolve_target(path)?;
-    // Same contract as `temp_path_for`: a path without a file name (e.g.
-    // "/") is an invalid target, rejected before touching the filesystem.
-    let file_name = resolved
-        .file_name()
-        .ok_or_else(|| Error::InvalidSpec(format!("invalid target path: {}", path.display())))?;
-    // The sidecar name is capped at NAME_MAX like the temp name, so a
-    // target near NAME_MAX stays lockable.
-    let dir = resolved.parent().unwrap_or_else(|| Path::new(""));
-    Ok(dir.join(fit_name(file_name, ".lock")))
-}
-
-/// Acquires the per-file writer lock for `path`, creating the sidecar
-/// `<path>.lock` file if needed (P108, ADR-038).
-///
-/// The returned file is the guard: the exclusive try-lock is held until it
-/// is dropped (close releases it, including on process death). The sidecar
-/// file itself is intentionally never removed — unlinking it would let two
-/// processes lock different inodes under the same name. It is opened
-/// write+create; if that is refused for permission reasons, an existing
-/// sidecar is reopened read-only (an exclusive `try_lock` (flock LOCK_EX) works on a read-only
-/// fd), so a sidecar created by another user stays usable.
-///
-/// shortcut: try-lock only (oracle default) plus the bounded fork-artifact
-/// grace window of [`lock_with_grace`]; blocking or `RRD_LOCKING`-style
-/// modes are added only when a caller needs waiting instead of retrying.
-pub(crate) fn lock_target(path: &Path) -> Result<std::fs::File, Error> {
-    let lock_path = lock_path_for(path)?;
-    let file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-    {
-        Ok(file) => file,
-        // Another user's sidecar (default mode 0644): reopen read-only —
-        // an exclusive `try_lock` (flock LOCK_EX) works on a read-only fd. If that also fails,
-        // the original permission error propagates (it names the real
-        // cause, e.g. a read-only directory with no sidecar yet).
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            match std::fs::OpenOptions::new().read(true).open(&lock_path) {
-                Ok(file) => file,
-                Err(_) => return Err(e.into()),
-            }
-        }
-        Err(e) => return Err(e.into()),
-    };
-    lock_with_grace(|| file.try_lock())?;
-    Ok(file)
-}
-
 /// Publishes `tmp` at `path` without replacing an existing entry.
 ///
 /// Uses `hard_link` so the check-and-publish step is a single atomic kernel
@@ -285,10 +134,12 @@ fn publish_no_replace(tmp: &Path, path: &Path) -> Result<(), Error> {
 /// name is never deleted. On `AlreadyExists` the write is retried with a
 /// fresh temp name, up to [`MAX_TMP_ATTEMPTS`] times.
 ///
-/// When `replace` is `true`, an existing symlink is resolved and its target's
-/// metadata is carried over before `rename(2)` swaps the file. When `replace`
-/// is `false` (P104), the temp file is published via [`publish_no_replace`]
-/// (`hard_link`), so a concurrently created target is never overwritten.
+/// Replaces `path` with `tmp` via `rename(2)` for `replace = true`, or
+/// publishes without replacing (`hard_link`) for `replace = false` (P104).
+/// On any error the temp file this call created is removed. No target
+/// metadata is copied and no path is resolved: a symlink at `path` is
+/// replaced by the new regular file, and concurrent writers are not
+/// serialized (ADR-0018).
 pub(crate) fn write_atomic_with<W, F, G>(
     path: &Path,
     replace: bool,
@@ -300,17 +151,12 @@ where
     F: FnMut(&Path) -> io::Result<W>,
     G: FnOnce(&mut W) -> Result<(), Error>,
 {
-    let (path, target) = if replace {
-        resolve_target(path)?
-    } else {
-        (path.to_path_buf(), None)
-    };
     let mut tmp = PathBuf::new();
     let mut created = false;
     let result = (|| -> Result<(), Error> {
         let mut file = None;
         for _ in 0..MAX_TMP_ATTEMPTS {
-            tmp = temp_path_for(&path)?;
+            tmp = temp_path_for(path)?;
             match open_tmp(&tmp) {
                 Ok(f) => {
                     created = true;
@@ -328,15 +174,12 @@ where
                 "could not create a unique temporary file",
             ))
         })?;
-        if let Some(meta) = &target {
-            meta.apply(&tmp)?;
-        }
         write(&mut file)?;
         file.sync_all()?;
         if replace {
-            std::fs::rename(&tmp, &path)?;
+            std::fs::rename(&tmp, path)?;
         } else {
-            publish_no_replace(&tmp, &path)?;
+            publish_no_replace(&tmp, path)?;
         }
         Ok(())
     })();
@@ -474,7 +317,7 @@ pub(crate) mod testkit {
 mod tests {
     use super::testkit::{open_real_then_inject, TempDir};
     use super::*;
-    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn test_dir(tag: &str) -> TempDir {
         TempDir::new(&format!("atomic_{tag}"))
@@ -562,17 +405,6 @@ mod tests {
         let name = fit_name(raw, tail);
         assert!(name.len() <= NAME_MAX);
         assert!(name.to_str().is_some(), "lossy prefix must be valid UTF-8");
-    }
-
-    #[test]
-    fn lock_path_for_caps_sidecar_name_at_name_max() {
-        let p = lock_path_for(Path::new("/some/dir/x.rrd")).unwrap();
-        assert_eq!(p, Path::new("/some/dir/x.rrd.lock"));
-        let long = "a".repeat(250);
-        let p = lock_path_for(&Path::new("/some/dir").join(&long)).unwrap();
-        let name = p.file_name().unwrap();
-        assert!(name.len() <= NAME_MAX, "lock name too long: {}", name.len());
-        assert!(name.as_encoded_bytes().ends_with(b".lock"));
     }
 
     #[test]
@@ -812,23 +644,24 @@ mod tests {
     }
 
     #[test]
-    fn write_bytes_atomic_preserves_mode_and_ownership_of_existing_target() {
+    fn write_bytes_atomic_does_not_preserve_target_mode() {
         let dir = test_dir("meta");
         let path = dir.join("x.bin");
         std::fs::write(&path, b"old").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let before = std::fs::metadata(&path).unwrap();
+        // Give the old file execute bits, which a default-created file never
+        // has (creation mode is 0o666 masked by the umask).
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         write_bytes_atomic(&path, b"new").unwrap();
 
-        let after = std::fs::metadata(&path).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert_eq!(after.permissions().mode() & 0o777, 0o600);
-        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_ne!(mode, 0o700, "old mode must not be copied");
+        assert_eq!(mode & 0o111, 0, "replacement gets default permissions");
     }
 
     #[test]
-    fn write_bytes_atomic_drops_setuid_and_setgid_bits() {
+    fn write_bytes_atomic_replacement_carries_no_privilege_bits() {
         let dir = test_dir("meta_priv_bits");
         let path = dir.join("x.bin");
         std::fs::write(&path, b"old").unwrap();
@@ -837,165 +670,35 @@ mod tests {
         write_bytes_atomic(&path, b"new").unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o7777, 0o755, "privilege bits must not propagate");
-    }
-
-    #[test]
-    fn write_bytes_atomic_follows_symlink_and_keeps_it() {
-        let dir = test_dir("symlink");
-        let target = dir.join("x.bin");
-        let link = dir.join("link.bin");
-        std::fs::write(&target, b"old").unwrap();
-        symlink("x.bin", &link).unwrap();
-
-        write_bytes_atomic(&link, b"new").unwrap();
-
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(std::fs::read(&target).unwrap(), b"new");
-    }
-
-    #[test]
-    fn write_bytes_atomic_rejects_symlink_loop() {
-        let dir = test_dir("symlink_loop");
-        let a = dir.join("a.bin");
-        let b = dir.join("b.bin");
-        symlink("b.bin", &a).unwrap();
-        symlink("a.bin", &b).unwrap();
-
-        let err = write_bytes_atomic(&a, b"data").unwrap_err();
-
-        assert!(matches!(err, Error::Io(_)), "got {err:?}");
-        // Only the two links remain: no temp file leak.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn lock_target_excludes_second_acquisition_until_released() {
-        // Two separate opens in the same process must conflict: `flock`
-        // locks are per open-file description (ADR-038).
-        let dir = test_dir("lock_contention");
-        let path = dir.join("x.rrd");
-        std::fs::write(&path, b"data").unwrap();
-        let guard = lock_target(&path).unwrap();
-        let lock_file = dir.join("x.rrd.lock");
-        assert!(lock_file.exists(), "the sidecar lock file is created");
-
-        let err = lock_target(&path).unwrap_err();
-        match &err {
-            Error::Io(e) => {
-                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
-                assert!(
-                    e.to_string().contains("could not lock RRD"),
-                    "unexpected lock error message: {e}"
-                );
-            }
-            other => panic!("expected Io(WouldBlock), got {other:?}"),
-        }
-
-        drop(guard);
-        let _guard2 = lock_target(&path).unwrap();
-    }
-
-    #[test]
-    fn lock_target_retries_until_holder_releases() {
-        // The bounded grace window (ADR-038): a holder that releases
-        // quickly — the fork/exec artifact case — lets a contender in
-        // instead of failing it with `WouldBlock`.
-        let dir = test_dir("lock_grace");
-        let path = dir.join("x.rrd");
-        std::fs::write(&path, b"data").unwrap();
-        let guard = lock_target(&path).unwrap();
-        let releaser = std::thread::spawn(move || {
-            // 5 ms against the 100 ms grace budget (20× margin) so a loaded
-            // CI runner cannot starve this thread past the budget.
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            drop(guard);
-        });
-        let _guard2 = lock_target(&path).unwrap();
-        releaser.join().unwrap();
-    }
-
-    #[test]
-    fn lock_with_grace_propagates_non_contention_errors() {
-        // EBADF via closure injection feeds the non-WouldBlock branch of
-        // `lock_with_grace` (ADR-040: testable without FFI).
-        let err = lock_with_grace(|| {
-            Err(std::fs::TryLockError::Error(io::Error::from_raw_os_error(
-                9,
-            )))
-        })
-        .unwrap_err();
-        match &err {
-            Error::Io(e) => assert_ne!(
-                e.kind(),
-                io::ErrorKind::WouldBlock,
-                "EBADF must not masquerade as lock contention"
-            ),
-            other => panic!("expected Io, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn lock_with_grace_expires_after_the_grace_window_on_sustained_contention() {
-        // Always-WouldBlock closure: after the grace window (100 ms) the
-        // oracle-style WouldBlock error must be returned.
-        let start = std::time::Instant::now();
-        let err = lock_with_grace(|| Err(std::fs::TryLockError::WouldBlock)).unwrap_err();
-        assert!(start.elapsed() >= LOCK_GRACE);
-        match &err {
-            Error::Io(e) => {
-                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
-                assert!(
-                    e.to_string().contains("could not lock RRD"),
-                    "unexpected lock error message: {e}"
-                );
-            }
-            other => panic!("expected Io(WouldBlock), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn lock_target_falls_back_to_readonly_open_without_write_permission() {
-        // A sidecar owned by another user (mode 0644) cannot be opened for
-        // writing by this caller; `lock_target` must reopen it read-only
-        // (flock LOCK_EX works on a read-only fd). Root bypasses permission
-        // checks, so detect that and skip the permission scenarios.
-        let dir = test_dir("lock_perm");
-        let path = dir.join("x.rrd");
-        std::fs::write(&path, b"data").unwrap();
-        let lock_file = dir.join("x.rrd.lock");
-        std::fs::write(&lock_file, b"").unwrap();
-        std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o444)).unwrap();
-        if std::fs::OpenOptions::new()
-            .write(true)
-            .open(&lock_file)
-            .is_ok()
-        {
-            return;
-        }
-
-        let guard = lock_target(&path).unwrap();
-        drop(guard);
-
-        // Mode 0000: read-only reopen fails too and its error propagates.
-        std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let err = lock_target(&path).unwrap_err();
-        assert!(
-            matches!(&err, Error::Io(e) if e.kind() == io::ErrorKind::PermissionDenied),
-            "got {err:?}"
+        assert_eq!(
+            mode & 0o7111,
+            0,
+            "old mode and privilege bits must not propagate"
         );
     }
 
     #[test]
-    fn lock_target_fails_when_lock_path_is_a_directory() {
-        let dir = test_dir("lock_is_dir");
-        let path = dir.join("x.rrd");
-        std::fs::write(&path, b"data").unwrap();
-        std::fs::create_dir(dir.join("x.rrd.lock")).unwrap();
-        let err = lock_target(&path).unwrap_err();
-        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+    fn write_bytes_atomic_replaces_symlink_with_regular_file() {
+        let dir = test_dir("symlink_replace");
+        let target = dir.join("x.bin");
+        let link = dir.join("link.bin");
+        std::fs::write(&target, b"old target").unwrap();
+        symlink("x.bin", &link).unwrap();
+
+        write_bytes_atomic(&link, b"new").unwrap();
+
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the symlink itself is replaced"
+        );
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"old target",
+            "the old link target is untouched"
+        );
     }
 }

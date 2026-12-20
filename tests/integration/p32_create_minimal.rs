@@ -142,6 +142,6 @@ fn create_existing_file_requires_overwrite() {
         "replaced file must be a valid RRD file: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // No temp file left next to the target (only target + sidecar `.lock`).
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    // No temp file left next to the target.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

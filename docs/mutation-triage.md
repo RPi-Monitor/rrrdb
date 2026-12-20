@@ -28,17 +28,13 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/lib.rs:263` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+| `src/lib.rs:254` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
 
 ### `src/atomic.rs`
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/atomic.rs:40` | `SyncWrite for File::sync_all` → `Ok(())` | Only the emission of the `fsync` syscall changes. Return values, written bytes, error propagation and rename behaviour are identical in the test environment, where `sync_all` succeeds. The durability guarantee is documented in [`update-integrity.md`](update-integrity.md) and cannot be asserted by a portable test. |
-
-Retired: the former `src/atomic.rs:151` mutant (`LOCK_EX | LOCK_NB` → `^`)
-disappeared when the direct `flock(2)` FFI was replaced by
-`std::fs::File::try_lock` (ADR-040).
+| `src/atomic.rs:35` | `SyncWrite for File::sync_all` → `Ok(())` | Only the emission of the `fsync` syscall changes. Return values, written bytes, error propagation and rename behaviour are identical in the test environment, where `sync_all` succeeds. The durability guarantee is documented in [`update-integrity.md`](update-integrity.md) and cannot be asserted by a portable test. |
 
 ### `src/update.rs`
 
