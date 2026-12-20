@@ -4,9 +4,9 @@ Ce fichier est la source unique du suivi des étapes à venir. Les plans détail
 
 ## Étape en cours
 
-- **P125 — Correction de l’incohérence de `compute_layout`** : [plan P125](roadmap/01-ponytail-audit/P125-plan-compute-layout.md)
+- **P122 — Campagne complète de mutation et clôture Ponytail** : [plan P122](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md)
 - **État :** à préparer.
-- **Dernière étape validée :** P124 (2026-12-19) ; P123 (2026-12-19) ; P121 classée sans action le 2026-12-19.
+- **Dernière étape validée :** P125 (2026-12-20) ; P124 (2026-12-19) ; P123 (2026-12-19) ; P121 classée sans action le 2026-12-19.
 
 Une étape reste listée jusqu’à sa validation explicite (`VALIDÉ`) ; son plan détaillé reste comme historique et la suivante devient l’étape en cours. Les étapes peuvent être reportées ou classées sans action après décision humaine.
 
@@ -16,7 +16,6 @@ Les identifiants P100–P121 suivent l’ordre des 22 points numérotés de l’
 
 | Étape | Point | Plan |
 |---|---:|---|
-| P125 | — | [Correction de l’incohérence de `compute_layout`](roadmap/01-ponytail-audit/P125-plan-compute-layout.md) |
 | P122 | — | [Campagne complète de mutation et clôture Ponytail](roadmap/01-ponytail-audit/P122-plan-full-mutation-campaign.md) |
 
 **Mutation testing :** à chaque étape, seuls les fichiers `src/*.rs` modifiés peuvent être ciblés (`cargo mutants -f <fichiers modifiés>`), afin de garder les itérations rapides. La campagne complète sur tout le crate et la porte de triage sont lancées à la fin de chaque grande phase : en P122, dernière étape de la phase 1 (après P125) ; en P240, avant la clôture documentaire P241, pour la phase 2 ; en P82, avant la livraison P90, pour la phase 3.
