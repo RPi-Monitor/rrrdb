@@ -10,3 +10,16 @@ license = "MIT"
 exclude = ["tests/fuzz"]
 
 [dependencies]
+
+[features]
+# Opt-in performance baseline (tests/perf, issue #4): keeps plain
+# `cargo test` fast; run with `--features perf --test perf`.
+perf = []
+
+# Reproducible create/update performance baseline (issue #4): a standalone
+# binary using only the public API.
+[[test]]
+name = "perf"
+path = "tests/perf/main.rs"
+harness = false
+required-features = ["perf"]
