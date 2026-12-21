@@ -135,18 +135,19 @@ fn push_pdp_batch(
     }
 }
 
-/// The oracle CLI only accepts "simple signed integers" for DERIVE readings
-/// and stores them verbatim in `last_ds` (30-byte field, 29 user chars).
-/// Since the crate API takes an `f64`, validate the same contract here: a
-/// finite integer whose signed decimal form fits, so the value read back for
-/// the next difference is exactly the submitted one.
-fn validate_derive_value(name: &str, value: f64) -> Result<(), Error> {
+/// The oracle CLI only accepts "simple signed integers" for DERIVE and
+/// COUNTER readings and stores them verbatim in `last_ds` (30-byte field,
+/// 29 user chars). Since the crate API takes an `f64`, validate the same
+/// contract here: a finite integer whose signed decimal form fits in the
+/// `last_ds` field, so the value read back for the next difference is
+/// exactly the submitted one.
+fn validate_last_ds_value(name: &str, value: f64) -> Result<(), Error> {
     if !value.is_finite()
         || value.fract() != 0.0
         || pdp::last_ds_text(value).len() > LAST_DS_LEN - 1
     {
         return Err(Error::InvalidSpec(format!(
-            "DERIVE value for data source '{name}' must be a finite integer \
+            "DERIVE/COUNTER value for data source '{name}' must be a finite integer \
              whose signed decimal form fits {} characters, got {value}",
             LAST_DS_LEN - 1
         )));
@@ -189,9 +190,9 @@ pub(crate) fn plan_update(
     let mut last_dss = Vec::with_capacity(ds_cnt);
     for (i, v) in values.iter().enumerate() {
         let ds = &state.ds_defs[i];
-        if ds.ds_type == DsType::Derive {
+        if matches!(ds.ds_type, DsType::Derive | DsType::Counter) {
             if let UpdateValue::Value(value) = v {
-                validate_derive_value(&ds.name, *value)?;
+                validate_last_ds_value(&ds.name, *value)?;
             }
         }
         let pn = pdp::compute_pdp_new(ds, &state.pdp_preps[i], *v, interval);
@@ -376,7 +377,7 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
     for (i, pdp) in plan.pdp_preps.iter().enumerate() {
         let base = layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN;
         // P112: last_ds is produced by the crate's own last_ds_text (length
-        // pre-validated by validate_derive_value), so too-long is an internal
+        // pre-validated by validate_last_ds_value), so too-long is an internal
         // invariant, not caller input.
         let last_ds = FixedStr::<LAST_DS_LEN>::new(&pdp.last_ds)
             .map_err(|e| Error::InternalInvariant(e.to_string()))?;
@@ -451,10 +452,10 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 ///
 /// `values` must contain exactly one [`UpdateValue`] per data source, in
 /// file order. Returns [`Error::InvalidSpec`] on a count mismatch or on a
-/// DERIVE reading that is not a finite integer whose signed decimal form fits
-/// the 29-character `last_ds` field (P102, oracle `rrd_diff` contract),
-/// [`Error::InvalidTimestamp`] when `ts` is not strictly after the file's
-/// `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD
+/// DERIVE/COUNTER reading that is not a finite integer whose signed decimal
+/// form fits the 29-character `last_ds` field (P102, oracle `rrd_diff`
+/// contract), [`Error::InvalidTimestamp`] when `ts` is not strictly after the
+/// file's `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD
 /// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the
 /// bounded read of P101 before anything is read), and [`Error::Io`] on
 /// filesystem errors (including a non-regular path).
@@ -641,7 +642,7 @@ mod tests {
         for bad in [1.5, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e30, -1e28] {
             let err = plan_update(&st, &res, &[UpdateValue::Value(bad)]).unwrap_err();
             assert!(
-                matches!(err, Error::InvalidSpec(ref m) if m.contains("DERIVE")),
+                matches!(err, Error::InvalidSpec(ref m) if m.contains("DERIVE/COUNTER")),
                 "{bad}: got {err:?}"
             );
         }

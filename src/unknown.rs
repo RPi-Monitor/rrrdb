@@ -19,7 +19,7 @@
 //!   digits (`inf`, `nan`, garbage) yields an unknown PDP.
 
 use crate::api::{DsType, UpdateValue};
-use crate::pdp::{derive_diff, parse_last_ds};
+use crate::pdp::{counter_diff, derive_diff, parse_last_ds};
 use crate::reader::{DsDefInfo, PdpPrepState};
 #[cfg(test)]
 use crate::time_seq::ResolvedTime;
@@ -43,7 +43,7 @@ pub enum UnknownReason {
     HeartbeatExceeded,
     /// The computed rate is NaN, below `min` or above `max`.
     OutOfBounds,
-    /// `DERIVE` with no previous known value (`last_ds == "U"`).
+    /// `DERIVE` or `COUNTER` with no previous known value (`last_ds == "U"`).
     NoPreviousValue,
 }
 
@@ -91,13 +91,19 @@ pub(crate) fn decide_pdp(
             let pdp_new = derive_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
+        DsType::Counter => {
+            if pdp.last_ds == "U" {
+                return (Some(UnknownReason::NoPreviousValue), f64::NAN);
+            }
+            // Oracle `rrd_diff` parser: a string without digits yields NaN,
+            // which makes counter_diff return NaN → OutOfBounds below.
+            let last_v = parse_last_ds(&pdp.last_ds);
+            let pdp_new = counter_diff(v, last_v);
+            (pdp_new, pdp_new / interval)
+        }
         // Invariant: validation (DataSourceSpec::validate, plan_update)
         // rejects unimplemented types before compute_pdp_new is called.
-        DsType::Absolute
-        | DsType::DDerive
-        | DsType::Counter
-        | DsType::DCounter
-        | DsType::Compute => unreachable!(
+        DsType::Absolute | DsType::DDerive | DsType::DCounter | DsType::Compute => unreachable!(
             "DS type {} has no PDP computation; validation should have rejected it",
             ds.ds_type.as_str()
         ),
@@ -150,6 +156,16 @@ mod tests {
         DsDefInfo {
             name: "c".into(),
             ds_type: DsType::Derive,
+            heartbeat,
+            min: None,
+            max: None,
+        }
+    }
+
+    fn counter_ds(heartbeat: u64) -> DsDefInfo {
+        DsDefInfo {
+            name: "cnt".into(),
+            ds_type: DsType::Counter,
             heartbeat,
             min: None,
             max: None,
@@ -337,6 +353,77 @@ mod tests {
         assert_eq!(r, None);
         let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(200.0), 10.0);
         assert_eq!(pdp_new, 199.0);
+    }
+
+    // --- COUNTER classification ---
+
+    #[test]
+    fn classify_counter_first_update_no_previous() {
+        let ds = counter_ds(600);
+        let pdp = fresh_pdp(); // last_ds = "U"
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::NoPreviousValue));
+    }
+
+    #[test]
+    fn classify_counter_normal_increase_is_known() {
+        let ds = counter_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0);
+        assert_eq!(pdp_new, 150.0);
+    }
+
+    #[test]
+    fn classify_counter_stagnation_is_known() {
+        let ds = counter_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
+        assert_eq!(pdp_new, 0.0);
+    }
+
+    #[test]
+    fn classify_counter_32bit_wrap_is_known() {
+        let ds = counter_ds(600);
+        // Baseline just below the 32-bit wrap threshold: COUNTER_WRAP_32 - 95.
+        // diff = 100 + COUNTER_WRAP_32 - (COUNTER_WRAP_32 - 95) = 195
+        let baseline = format!("{}", crate::pdp::COUNTER_WRAP_32 - 95.0);
+        let pdp = pdp_with_last(&baseline, 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
+        assert_eq!(pdp_new, 195.0);
+    }
+
+    #[test]
+    fn classify_counter_moderate_decrease_is_wrap_not_reset() {
+        let ds = counter_ds(600);
+        let pdp = pdp_with_last("1000", 0.0);
+        // 100 + (2^32-1) >= 1000 → 32-bit wrap detected, not a reset
+        // diff = 100 + 4294967295 - 1000 = 4294966395
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
+        assert_eq!(pdp_new, 4294966395.0);
+    }
+
+    #[test]
+    fn classify_counter_unparseable_last_ds_is_unknown() {
+        let ds = counter_ds(600);
+        let pdp = pdp_with_last("garbage", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_counter_after_unknown_no_previous() {
+        let ds = counter_ds(600);
+        let pdp = pdp_with_last("U", 10.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(400.0), &resolved(1030, 10));
+        assert_eq!(r, Some(UnknownReason::NoPreviousValue));
     }
 
     // 5. Outside min/max bounds → OutOfBounds
@@ -558,6 +645,15 @@ mod tests {
     }
 
     #[test]
+    fn decide_pdp_known_counter_returns_raw_diff() {
+        let ds = counter_ds(600);
+        let pdp = pdp_with_last("100", 0.0);
+        // pdp_new is the raw diff (150), not rate * interval computed back.
+        let r = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0);
+        assert_eq!(r, (None, 150.0));
+    }
+
+    #[test]
     fn decide_pdp_unknown_returns_nan_with_reason() {
         let ds = gauge_ds(600, None, None);
         let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Unknown, 10.0);
@@ -571,6 +667,8 @@ mod tests {
     #[test]
     fn classify_matches_compute_pdp_new_nan() {
         use crate::pdp::compute_pdp_new;
+        // Baseline just below the 32-bit wrap threshold, for the wrap test case.
+        let wrap_baseline = format!("{}", crate::pdp::COUNTER_WRAP_32 - 95.0);
         let cases: Vec<(DsDefInfo, PdpPrepState, UpdateValue, ResolvedTime)> = vec![
             (
                 gauge_ds(600, None, None),
@@ -610,6 +708,36 @@ mod tests {
             ),
             (
                 derive_ds(600),
+                pdp_with_last("garbage", 0.0),
+                UpdateValue::Value(200.0),
+                resolved(1020, 10),
+            ),
+            (
+                counter_ds(600),
+                fresh_pdp(),
+                UpdateValue::Value(100.0),
+                resolved(1010, 10),
+            ),
+            (
+                counter_ds(600),
+                pdp_with_last("100", 0.0),
+                UpdateValue::Value(250.0),
+                resolved(1020, 10),
+            ),
+            (
+                counter_ds(600),
+                pdp_with_last(&wrap_baseline, 0.0),
+                UpdateValue::Value(100.0),
+                resolved(1020, 10),
+            ),
+            (
+                counter_ds(600),
+                pdp_with_last("1000", 0.0),
+                UpdateValue::Value(100.0),
+                resolved(1020, 10),
+            ),
+            (
+                counter_ds(600),
                 pdp_with_last("garbage", 0.0),
                 UpdateValue::Value(200.0),
                 resolved(1020, 10),
