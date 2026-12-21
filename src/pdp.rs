@@ -117,7 +117,7 @@ const COUNTER_WRAP_64: f64 = 18446744073709551616.0;
 ///
 /// When `new >= last`, the diff is `new - last`. When `new < last`, the
 /// oracle tries a 32-bit wrap first (`new + (2^32-1) >= last`), then a 64-bit
-/// wrap (`new + (2^64-1) >= last`); if neither holds, the counter was reset
+/// wrap (`new + 2^64 >= last`); if neither holds, the counter was reset
 /// and the result is NaN (unknown). The arithmetic is f64 throughout,
 /// matching the oracle's `double` semantics; no integer overflow is possible.
 pub(crate) fn counter_diff(new: f64, last: f64) -> f64 {
@@ -387,8 +387,8 @@ mod tests {
 
     #[test]
     fn counter_diff_32bit_wrap_detected() {
-        // v_prev = 2^32 - 96, v = 100 → 32-bit wrap detected
-        // diff = 100 + 2^32 - (2^32 - 96) = 196
+        // v_prev = (2^32-1) - 96, v = 100 → 32-bit wrap detected
+        // diff = 100 + (2^32-1) - ((2^32-1) - 96) = 196
         let result = counter_diff(100.0, COUNTER_WRAP_32 - 96.0);
         assert_eq!(result, 196.0);
     }
@@ -669,7 +669,7 @@ mod tests {
     fn counter_32bit_wrap_is_detected() {
         let ds = counter_ds(600, None, None);
         // v_prev = 2^32 - 96, v = 100 → 32-bit wrap detected
-        // diff = 100 + 2^32 - (2^32 - 96) = 196
+        // diff = 100 + (2^32-1) - (2^32 - 96) = 195
         let r = compute_pdp_new(
             &ds,
             &pdp_with("4294967200", 0.0, 0.0), // 2^32 - 96
@@ -680,22 +680,18 @@ mod tests {
     }
 
     #[test]
-    fn counter_reset_produces_nan() {
+    fn counter_moderate_decrease_is_wrap_not_reset() {
         let ds = counter_ds(600, None, None);
-        // A decrease from a value > 2^64 + v to a small v is a reset.
-        // We use a value that parse_last_ds can represent without precision
-        // loss: 2^64 + 2^32 has 20 digits, which exceeds f64's exact integer
-        // range, so we test the reset path via counter_diff directly and
-        // here only verify that a moderate decrease is treated as a wrap.
-        // (The reset path is covered by counter_diff_reset_is_nan.)
+        // A moderate decrease (1000 → 100) is a 32-bit wrap, not a reset:
+        // 100 + (2^32-1) >= 1000 → wrap detected.
+        // diff = 100 + 4294967295 - 1000 = 4294966395
         let r = compute_pdp_new(
             &ds,
             &pdp_with("1000", 0.0, 0.0),
             UpdateValue::Value(100.0),
             10.0,
         );
-        // 100 + 2^32 >= 1000 → 32-bit wrap, not a reset
-        assert_eq!(r.pdp_new, 100.0 + COUNTER_WRAP_32 - 1000.0);
+        assert_eq!(r.pdp_new, 4294966395.0);
     }
 
     #[test]

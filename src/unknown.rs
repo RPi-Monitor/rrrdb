@@ -43,7 +43,7 @@ pub enum UnknownReason {
     HeartbeatExceeded,
     /// The computed rate is NaN, below `min` or above `max`.
     OutOfBounds,
-    /// `DERIVE` with no previous known value (`last_ds == "U"`).
+    /// `DERIVE` or `COUNTER` with no previous known value (`last_ds == "U"`).
     NoPreviousValue,
 }
 
@@ -95,10 +95,9 @@ pub(crate) fn decide_pdp(
             if pdp.last_ds == "U" {
                 return (Some(UnknownReason::NoPreviousValue), f64::NAN);
             }
+            // Oracle `rrd_diff` parser: a string without digits yields NaN,
+            // which makes counter_diff return NaN → OutOfBounds below.
             let last_v = parse_last_ds(&pdp.last_ds);
-            if last_v.is_nan() {
-                return (Some(UnknownReason::OutOfBounds), f64::NAN);
-            }
             let pdp_new = counter_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
@@ -400,11 +399,12 @@ mod tests {
     fn classify_counter_moderate_decrease_is_wrap_not_reset() {
         let ds = counter_ds(600);
         let pdp = pdp_with_last("1000", 0.0);
-        // 100 + 2^32 >= 1000 → 32-bit wrap detected, not a reset
+        // 100 + (2^32-1) >= 1000 → 32-bit wrap detected, not a reset
+        // diff = 100 + 4294967295 - 1000 = 4294966395
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
         assert_eq!(r, None);
         let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
-        assert_eq!(pdp_new, crate::pdp::counter_diff(100.0, 1000.0));
+        assert_eq!(pdp_new, 4294966395.0);
     }
 
     #[test]

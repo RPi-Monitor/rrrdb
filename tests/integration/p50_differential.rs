@@ -1288,7 +1288,7 @@ fn counter_32bit_wrap_matches_oracle() {
         &ours,
         &[
             (BASE + 10, vec!["4294967200".into()]), // baseline: 2^32 - 96
-            (BASE + 20, vec!["100".into()]),        // wrap: diff = 196
+            (BASE + 20, vec!["100".into()]),        // wrap: diff = 195
         ],
     );
     assert_info_eq(&oracle, &ours, "counter 32-bit wrap info");

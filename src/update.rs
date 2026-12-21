@@ -135,13 +135,13 @@ fn push_pdp_batch(
     }
 }
 
-/// The oracle CLI only accepts "simple signed integers" for DERIVE readings
-/// and stores them verbatim in `last_ds` (30-byte field, 29 user chars).
-/// Since the crate API takes an `f64`, validate the same contract here: a
-/// Validates a DERIVE or COUNTER reading: a finite integer whose signed
-/// decimal form fits in the `last_ds` field, so the value read back for the
-/// next difference is exactly the submitted one.
-fn validate_derive_value(name: &str, value: f64) -> Result<(), Error> {
+/// The oracle CLI only accepts "simple signed integers" for DERIVE and
+/// COUNTER readings and stores them verbatim in `last_ds` (30-byte field,
+/// 29 user chars). Since the crate API takes an `f64`, validate the same
+/// contract here: a finite integer whose signed decimal form fits in the
+/// `last_ds` field, so the value read back for the next difference is
+/// exactly the submitted one.
+fn validate_last_ds_value(name: &str, value: f64) -> Result<(), Error> {
     if !value.is_finite()
         || value.fract() != 0.0
         || pdp::last_ds_text(value).len() > LAST_DS_LEN - 1
@@ -192,7 +192,7 @@ pub(crate) fn plan_update(
         let ds = &state.ds_defs[i];
         if matches!(ds.ds_type, DsType::Derive | DsType::Counter) {
             if let UpdateValue::Value(value) = v {
-                validate_derive_value(&ds.name, *value)?;
+                validate_last_ds_value(&ds.name, *value)?;
             }
         }
         let pn = pdp::compute_pdp_new(ds, &state.pdp_preps[i], *v, interval);
@@ -377,7 +377,7 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
     for (i, pdp) in plan.pdp_preps.iter().enumerate() {
         let base = layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN;
         // P112: last_ds is produced by the crate's own last_ds_text (length
-        // pre-validated by validate_derive_value), so too-long is an internal
+        // pre-validated by validate_last_ds_value), so too-long is an internal
         // invariant, not caller input.
         let last_ds = FixedStr::<LAST_DS_LEN>::new(&pdp.last_ds)
             .map_err(|e| Error::InternalInvariant(e.to_string()))?;
