@@ -182,20 +182,16 @@ locally with `--full`.
 The exact commands and branch-coverage support must be validated against the
 pinned toolchain. Do not copy an unverified command into a CI badge as proof.
 
-### Branch protection (blocked by repository plan)
+### Branch protection (rule created, pending activation)
 
-The following GitHub repository settings cannot be configured on this
-repository's current plan (the branch protection API returns `403`:
-*"Upgrade to GitHub Pro or make this repository public to enable this
-feature"*). A human needs to upgrade the plan or make the repository public,
-then configure:
+A branch protection rule has been created on `main`. It will become active
+when the repository is made public (the branch protection API returns `403`
+on the current private plan: *"Upgrade to GitHub Pro or make this repository
+public to enable this feature"*).
 
-Current state (verified via API): `main` is **not protected**; no required
-status checks are configured on any branch.
+The rule requires:
 
-Once the plan allows it, configure:
-
-1. **Require a pull request before merging** on `main`.
+1. **Require a pull request before merging**.
 2. **Require status checks to pass before merging**, with these required
    checks (the job `name:` values from `.github/workflows/ci.yml`):
    - `fmt, clippy, tests`
