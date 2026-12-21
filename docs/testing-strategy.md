@@ -163,7 +163,10 @@ On every push and pull request:
 2. integration and differential tests;
 3. combined coverage report with the strict line/region/branch check;
 4. targeted mutation on changed `src/*.rs` files
-   (`cargo mutants -f <files>`), with zero untriaged survivor.
+   (`cargo mutants -f <files>`), with zero untriaged survivor;
+5. the scoped i686 mutation campaign (`./scripts/run-mutants-i686.sh`,
+   covering `src/format.rs` on the 32-bit target), with zero untriaged
+   survivor.
 
 The full mutation campaign runs as a non-blocking nightly/manual job, and as the
 **last development ticket** before the final human review and the reproducible
@@ -171,14 +174,27 @@ build. The final campaign runs `./scripts/generate-reports.sh`, regenerates
 coverage and mutation reports, and triages every survivor/timeout in
 [`mutation-triage.md`](mutation-triage.md).
 
-The scoped i686 campaign (`./scripts/run-mutants-i686.sh`, covering
-`src/format.rs` on the 32-bit target) runs in CI on every push and pull
-request (the `mutants-i686` job); the full i686 campaign is available locally
-with `--full`. It kills the width-dependent `read_time_t` mutants and reuses
-the same triage gate.
+The scoped i686 campaign kills the width-dependent `read_time_t` mutants
+that are equivalent on x86_64; the full i686 campaign is available locally
+with `--full`.
 
 The exact commands and branch-coverage support must be validated against the
 pinned toolchain. Do not copy an unverified command into a CI badge as proof.
+
+### Branch protection (human action required)
+
+The following GitHub repository settings require a human with admin rights
+(the branch protection API returns `403` on this private repository without
+GitHub Pro):
+
+1. **Require a pull request before merging** on `main`.
+2. **Require status checks to pass before merging**, with these required
+   checks (the CI job names from `.github/workflows/ci.yml`):
+   - `quality` — fmt, clippy, tests
+   - `coverage` — combined coverage (100% gate)
+   - `mutants-targeted` — targeted mutants on changed src files
+   - `mutants-i686` — i686 mutation campaign (scoped)
+3. **Do not allow bypassing the above settings**.
 
 ## 7. Mutant triage process
 
