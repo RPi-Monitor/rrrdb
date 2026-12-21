@@ -172,11 +172,10 @@ coverage and mutation reports, and triages every survivor/timeout in
 [`mutation-triage.md`](mutation-triage.md).
 
 The scoped i686 campaign (`./scripts/run-mutants-i686.sh`, covering
-`src/format.rs` on the 32-bit target) is run locally (the full i686 campaign is
-available with `--full`); CI runs it only through the combined coverage job
-(`generate-reports.sh`, which executes the i686 test suite, not mutants). It
-kills the width-dependent `read_time_t` mutants and reuses the same triage
-gate.
+`src/format.rs` on the 32-bit target) runs in CI on every push and pull
+request (the `mutants-i686` job); the full i686 campaign is available locally
+with `--full`. It kills the width-dependent `read_time_t` mutants and reuses
+the same triage gate.
 
 The exact commands and branch-coverage support must be validated against the
 pinned toolchain. Do not copy an unverified command into a CI badge as proof.

@@ -116,6 +116,22 @@ jobs:
           esac
           bash scripts/check-mutant-triage.sh /tmp/mutants-targeted/mutants.out
 
+  mutants-i686:
+    name: i686 mutation campaign (scoped)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install 1.97.1
+          rustup default 1.97.1
+      - name: Install pinned cargo-mutants
+        run: cargo install cargo-mutants --version 27.1.0 --locked
+      - name: i686 mutation campaign (scoped to src/format.rs)
+        run: ./scripts/run-mutants-i686.sh
+
   mutants-full:
     name: full mutation campaign (nightly)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
