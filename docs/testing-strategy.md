@@ -182,11 +182,18 @@ locally with `--full`.
 The exact commands and branch-coverage support must be validated against the
 pinned toolchain. Do not copy an unverified command into a CI badge as proof.
 
-### Branch protection (human action required)
+### Branch protection (blocked by repository plan)
 
-The following GitHub repository settings require a human with admin rights
-(the branch protection API returns `403` on this private repository without
-GitHub Pro):
+The following GitHub repository settings cannot be configured on this
+repository's current plan (the branch protection API returns `403`:
+*"Upgrade to GitHub Pro or make this repository public to enable this
+feature"*). A human needs to upgrade the plan or make the repository public,
+then configure:
+
+Current state (verified via API): `main` is **not protected**; no required
+status checks are configured on any branch.
+
+Once the plan allows it, configure:
 
 1. **Require a pull request before merging** on `main`.
 2. **Require status checks to pass before merging**, with these required
