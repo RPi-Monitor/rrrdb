@@ -572,7 +572,6 @@ mod tests {
             assert_eq!(pdp_new, v);
         }
 
-        // Submitted U yields SubmittedUnknown.
         let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1030, 10));
         assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
     }

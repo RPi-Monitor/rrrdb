@@ -28,7 +28,7 @@ For each scenario, the same operation sequence is applied to two files:
      `cdp_prep` scratch state;
    - `rrdtool fetch` on both files at each RRA's resolution
      (`step * pdp_cnt`), parsed into `(timestamp, values[])` rows and
-     compared with NaN equality and a 1e-9 epsilon;
+     compared with NaN and infinity equality and a 1e-9 epsilon;
    - for invalid inputs, rejection parity (both sides must reject).
 
 ### Normalization of `rrdtool info`

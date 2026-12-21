@@ -2018,7 +2018,7 @@ fn absolute_partial_steps_and_time_jump_match_oracle() {
         &[
             (BASE + 5, vec!["100".into()]),
             (BASE + 15, vec!["200".into()]),
-            (BASE + 25, vec!["50".into()]),
+            (BASE + 35, vec!["50".into()]),
         ],
     );
     assert_info_eq(&oracle, &ours, "absolute partial info");
@@ -2027,7 +2027,7 @@ fn absolute_partial_steps_and_time_jump_match_oracle() {
         &ours,
         "AVERAGE",
         BASE,
-        BASE + 30,
+        BASE + 40,
         10,
         "absolute partial fetch",
     );

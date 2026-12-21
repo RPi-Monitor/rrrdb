@@ -804,7 +804,6 @@ mod tests {
             100.0
         );
 
-        // Heartbeat exceeded and submitted U yield NaN.
         assert!(
             compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(60.0), 21.0)
                 .pdp_new
