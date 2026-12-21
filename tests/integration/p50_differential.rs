@@ -65,10 +65,7 @@ fn spec(
 
 /// Builds the rrdtool CLI DS definition string, e.g. `DS:v:GAUGE:600:U:U`.
 fn oracle_ds(ds: &DataSourceSpec) -> String {
-    let ty = match ds.ds_type {
-        DsType::Gauge => "GAUGE",
-        DsType::Derive => "DERIVE",
-    };
+    let ty = ds.ds_type.as_str();
     let min = ds.min.map(|v| v.to_string()).unwrap_or_else(|| "U".into());
     let max = ds.max.map(|v| v.to_string()).unwrap_or_else(|| "U".into());
     format!("DS:{}:{}:{}:{}:{}", ds.name, ty, ds.heartbeat, min, max)

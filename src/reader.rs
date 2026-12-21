@@ -31,8 +31,10 @@ pub struct DsDefInfo {
     /// DS name (`ds_nam[20]`), validated like `create`: 1..=19 bytes from
     /// `[A-Za-z0-9_-]`.
     pub name: String,
-    /// DS type. V1 reads only `GAUGE` and `DERIVE` (ADR-0003); any other type
-    /// stored in the file is rejected with [`Error::UnsupportedDsType`].
+    /// DS type. The reader parses any RRDtool type name (round-trip via
+    /// [`DsType::from_str`]); [`DsType::is_supported`] indicates whether PDP
+    /// computation is implemented. `update` rejects files with unsupported
+    /// types via [`Error::UnsupportedDsType`].
     pub ds_type: DsType,
     /// Heartbeat in seconds.
     pub heartbeat: u64,
@@ -403,7 +405,7 @@ impl RrdState {
                 .dst
                 .as_str()
                 .ok_or_else(|| corrupt(format!("ds_def[{i}]: type is not valid UTF-8")))?;
-            // DsType::from_str only fails with UnsupportedDsType (ADR-0003):
+            // DsType::from_str fails only for unrecognized type names;
             // propagate it as-is, never treat an unknown type as GAUGE.
             let ds_type = type_str.parse::<DsType>()?;
             if d.heartbeat == 0 {
@@ -929,14 +931,30 @@ mod tests {
     }
 
     #[test]
-    fn from_bytes_rejects_unsupported_ds_type() {
+    fn from_bytes_accepts_all_ds_types() {
+        // The reader parses any RRDtool DS type name (round-trip via FromStr).
+        // Update rejects files with unimplemented types via plan_update.
+        for type_name in [
+            "GAUGE", "DERIVE", "ABSOLUTE", "DDERIVE", "COUNTER", "DCOUNTER", "COMPUTE",
+        ] {
+            let rows = vec![10u64];
+            let mut p = build_parts(1, 1, &rows);
+            p.ds[0] = DsDef::new("ds0", type_name, 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
+            let buf = encode_file(&p, &rows);
+            let state = RrdState::from_bytes(&buf).unwrap();
+            assert_eq!(state.ds_defs[0].ds_type.as_str(), type_name);
+        }
+    }
+
+    #[test]
+    fn from_bytes_rejects_unknown_ds_type() {
         let rows = vec![10u64];
         let mut p = build_parts(1, 1, &rows);
-        p.ds[0] = DsDef::new("ds0", "COUNTER", 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
+        p.ds[0] = DsDef::new("ds0", "BOGUS", 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
         let buf = encode_file(&p, &rows);
         let err = RrdState::from_bytes(&buf).unwrap_err();
         assert!(
-            matches!(err, Error::UnsupportedDsType(ref t) if t == "COUNTER"),
+            matches!(err, Error::UnsupportedDsType(ref t) if t == "BOGUS"),
             "got {err:?}"
         );
     }

@@ -19,22 +19,26 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 /// 64-bit targets where the u64 overflow checks alone would not trigger.
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 
-/// Data source type supported in V1 (ADR-0003).
+/// Data source type (ADR-0003). All seven RRDtool DS types are represented;
+/// only `Gauge` and `Derive` have PDP computation implemented. The others are
+/// accepted by [`std::str::FromStr`] (round-trip with [`DsType::as_str`]) but
+/// rejected by [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`]
+/// until their PDP semantics are implemented and differentially tested.
 ///
 /// # Extension contract (P22)
 ///
-/// The remaining documented RRDtool DS types are **not implemented in V1** and
-/// are rejected by [`std::str::FromStr`] with [`Error::UnsupportedDsType`] (never treated
-/// as `GAUGE`). Their verified PDP semantics (probed against the RRDtool 1.11.0
-/// oracle) are documented in [`docs/ds-types.md`](../docs/ds-types.md):
+/// Verified PDP semantics (probed against the RRDtool 1.11.0 oracle) are
+/// documented in [`docs/ds-types.md`](../docs/ds-types.md):
 ///
-/// | Type | PDP semantics (verified) |
-/// |---|---|
-/// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection |
-/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; decreasing → U (no wrap) |
-/// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time), **not** (v − v_prev) / Δt |
-/// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative |
-/// | `COMPUTE` | RPN expression over the other DS PDPs of the same file |
+/// | Type | PDP semantics (verified) | Implemented |
+/// |---|---|---|
+/// | `GAUGE` | value = v | ✓ |
+/// | `DERIVE` | rate = (v − v_prev) / Δt | ✓ |
+/// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | — |
+/// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | — |
+/// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection | — |
+/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; decreasing → U (no wrap) | — |
+/// | `COMPUTE` | RPN expression over the other DS PDPs of the same file | — |
 ///
 /// Each future type must arrive with its own PDP semantics tests **and** a
 /// differential comparison against the rrdtool oracle before being accepted;
@@ -46,12 +50,20 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// ```
 /// use rrrdb::{DsType, Error};
 ///
+/// // Round-trip for all seven RRDtool types
 /// assert_eq!("GAUGE".parse::<DsType>()?, DsType::Gauge);
-/// assert_eq!(DsType::Derive.as_str(), "DERIVE");
-/// assert!(matches!(
-///     "COUNTER".parse::<DsType>(),
-///     Err(Error::UnsupportedDsType(_))
-/// ));
+/// assert_eq!("DERIVE".parse::<DsType>()?, DsType::Derive);
+/// assert_eq!("ABSOLUTE".parse::<DsType>()?, DsType::Absolute);
+/// assert_eq!("DDERIVE".parse::<DsType>()?, DsType::DDerive);
+/// assert_eq!("COUNTER".parse::<DsType>()?, DsType::Counter);
+/// assert_eq!("DCOUNTER".parse::<DsType>()?, DsType::DCounter);
+/// assert_eq!("COMPUTE".parse::<DsType>()?, DsType::Compute);
+/// assert_eq!(DsType::Counter.as_str(), "COUNTER");
+///
+/// // Only Gauge and Derive pass spec validation
+/// assert!(DsType::Gauge.is_supported());
+/// assert!(DsType::Derive.is_supported());
+/// assert!(!DsType::Counter.is_supported());
 /// # Ok::<(), Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +72,16 @@ pub enum DsType {
     Gauge,
     /// Rate computed from a monotonically increasing counter (`DERIVE`).
     Derive,
+    /// Absolute value divided by elapsed time (`ABSOLUTE`).
+    Absolute,
+    /// Derive in double precision, may be negative (`DDERIVE`).
+    DDerive,
+    /// Counter with 32/64-bit wrap-around detection (`COUNTER`).
+    Counter,
+    /// Counter in double precision, no wrap-around detection (`DCOUNTER`).
+    DCounter,
+    /// RPN expression over other DS PDPs (`COMPUTE`).
+    Compute,
 }
 
 impl DsType {
@@ -68,7 +90,21 @@ impl DsType {
         match self {
             DsType::Gauge => "GAUGE",
             DsType::Derive => "DERIVE",
+            DsType::Absolute => "ABSOLUTE",
+            DsType::DDerive => "DDERIVE",
+            DsType::Counter => "COUNTER",
+            DsType::DCounter => "DCOUNTER",
+            DsType::Compute => "COMPUTE",
         }
+    }
+
+    /// Whether this DS type has PDP computation implemented.
+    ///
+    /// Returns `true` only for `Gauge` and `Derive`. Types returning `false`
+    /// are rejected by [`DataSourceSpec::validate`] with
+    /// [`Error::UnsupportedDsType`].
+    pub fn is_supported(&self) -> bool {
+        matches!(self, DsType::Gauge | DsType::Derive)
     }
 }
 
@@ -77,13 +113,19 @@ impl std::str::FromStr for DsType {
 
     /// Parses a DS type name as stored in the RRD file (`dst[20]`).
     ///
-    /// V1 accepts only `GAUGE` and `DERIVE` (ADR-0003); every other documented
-    /// type (COUNTER, ABSOLUTE, COMPUTE, DCOUNTER, DDERIVE) is rejected with
-    /// [`Error::UnsupportedDsType`] instead of being treated as `GAUGE`.
+    /// Accepts all seven documented RRDtool types. Use
+    /// [`DsType::is_supported`] to check whether a type has PDP computation
+    /// implemented; [`DataSourceSpec::validate`] rejects unsupported types
+    /// with [`Error::UnsupportedDsType`].
     fn from_str(s: &str) -> Result<DsType, Error> {
         match s {
             "GAUGE" => Ok(DsType::Gauge),
             "DERIVE" => Ok(DsType::Derive),
+            "ABSOLUTE" => Ok(DsType::Absolute),
+            "DDERIVE" => Ok(DsType::DDerive),
+            "COUNTER" => Ok(DsType::Counter),
+            "DCOUNTER" => Ok(DsType::DCounter),
+            "COMPUTE" => Ok(DsType::Compute),
             other => Err(Error::UnsupportedDsType(other.to_string())),
         }
     }
@@ -199,6 +241,9 @@ impl DataSourceSpec {
     /// [`DS_NAME_MAX_LEN`] bytes or contains a byte outside `[A-Za-z0-9_-]`;
     /// when `heartbeat` is zero or exceeds the native `unsigned long` range;
     /// when a bound is NaN; or when both bounds are set and `min >= max`.
+    /// Returns [`Error::UnsupportedDsType`] when the DS type has no PDP
+    /// computation implemented yet (only `Gauge` and `Derive` are supported;
+    /// see [`DsType::is_supported`]).
     ///
     /// # Example
     ///
@@ -216,6 +261,9 @@ impl DataSourceSpec {
     /// # Ok::<(), rrrdb::Error>(())
     /// ```
     pub fn validate(&self) -> Result<(), Error> {
+        if !self.ds_type.is_supported() {
+            return Err(Error::UnsupportedDsType(self.ds_type.as_str().to_string()));
+        }
         if let Some(msg) = ds_name_error(&self.name) {
             return Err(Error::InvalidSpec(msg));
         }
@@ -528,6 +576,11 @@ mod tests {
     fn ds_type_and_cf_names_match_rrd_file_strings() {
         assert_eq!(DsType::Gauge.as_str(), "GAUGE");
         assert_eq!(DsType::Derive.as_str(), "DERIVE");
+        assert_eq!(DsType::Absolute.as_str(), "ABSOLUTE");
+        assert_eq!(DsType::DDerive.as_str(), "DDERIVE");
+        assert_eq!(DsType::Counter.as_str(), "COUNTER");
+        assert_eq!(DsType::DCounter.as_str(), "DCOUNTER");
+        assert_eq!(DsType::Compute.as_str(), "COMPUTE");
         assert_eq!(ConsolidationFunction::Average.as_str(), "AVERAGE");
         assert_eq!(ConsolidationFunction::Maximum.as_str(), "MAX");
         assert_eq!(ConsolidationFunction::Minimum.as_str(), "MIN");
@@ -567,30 +620,72 @@ mod tests {
     }
 
     #[test]
-    fn ds_type_from_str_accepts_only_v1_types() {
+    fn ds_type_from_str_accepts_all_rrdtool_types() {
+        // All seven documented RRDtool types parse (round-trip with as_str).
         assert_eq!("GAUGE".parse::<DsType>().unwrap(), DsType::Gauge);
         assert_eq!("DERIVE".parse::<DsType>().unwrap(), DsType::Derive);
-        for unsupported in [
-            "COUNTER", "ABSOLUTE", "COMPUTE", "DCOUNTER", "DDERIVE", "gauge",
-        ] {
-            let err = unsupported.parse::<DsType>().unwrap_err();
+        assert_eq!("ABSOLUTE".parse::<DsType>().unwrap(), DsType::Absolute);
+        assert_eq!("DDERIVE".parse::<DsType>().unwrap(), DsType::DDerive);
+        assert_eq!("COUNTER".parse::<DsType>().unwrap(), DsType::Counter);
+        assert_eq!("DCOUNTER".parse::<DsType>().unwrap(), DsType::DCounter);
+        assert_eq!("COMPUTE".parse::<DsType>().unwrap(), DsType::Compute);
+        // Unknown names are still rejected.
+        for unknown in ["gauge", "BOGUS", ""] {
+            let err = unknown.parse::<DsType>().unwrap_err();
             assert!(
                 matches!(err, Error::UnsupportedDsType(_)),
-                "type {unsupported:?} must be rejected as unsupported"
+                "type {unknown:?} must be rejected"
             );
         }
     }
 
     #[test]
-    fn future_ds_types_are_explicitly_rejected_in_v1() {
-        // P22: every documented-but-not-implemented type gets a structured
-        // rejection, so it can never be silently treated as GAUGE (ADR-0003).
-        for t in ["COUNTER", "DCOUNTER", "ABSOLUTE", "COMPUTE", "DDERIVE"] {
-            let err = t.parse::<DsType>().unwrap_err();
+    fn ds_type_as_str_round_trips() {
+        for (name, variant) in [
+            ("GAUGE", DsType::Gauge),
+            ("DERIVE", DsType::Derive),
+            ("ABSOLUTE", DsType::Absolute),
+            ("DDERIVE", DsType::DDerive),
+            ("COUNTER", DsType::Counter),
+            ("DCOUNTER", DsType::DCounter),
+            ("COMPUTE", DsType::Compute),
+        ] {
+            assert_eq!(variant.as_str(), name);
+            assert_eq!(name.parse::<DsType>().unwrap(), variant);
+        }
+    }
+
+    #[test]
+    fn unimplemented_ds_types_are_rejected_by_validation() {
+        // FromStr accepts all types, but DataSourceSpec::validate rejects
+        // types without PDP computation (only Gauge and Derive are supported).
+        for (name, variant) in [
+            ("ABSOLUTE", DsType::Absolute),
+            ("DDERIVE", DsType::DDerive),
+            ("COUNTER", DsType::Counter),
+            ("DCOUNTER", DsType::DCounter),
+            ("COMPUTE", DsType::Compute),
+        ] {
+            let mut spec = ds("value");
+            spec.ds_type = variant;
+            let err = spec.validate().unwrap_err();
             match err {
-                Error::UnsupportedDsType(name) => assert_eq!(name, t),
-                other => panic!("expected UnsupportedDsType for {t}, got {other:?}"),
+                Error::UnsupportedDsType(t) => assert_eq!(t, name),
+                other => panic!("expected UnsupportedDsType for {name}, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn supported_ds_types_pass_validation() {
+        for variant in [DsType::Gauge, DsType::Derive] {
+            let mut spec = ds("value");
+            spec.ds_type = variant;
+            assert!(
+                spec.validate().is_ok(),
+                "{} should be supported",
+                variant.as_str()
+            );
         }
     }
 

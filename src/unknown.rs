@@ -91,6 +91,19 @@ pub(crate) fn decide_pdp(
             let pdp_new = derive_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
+        // Invariant: `plan_update` (src/update.rs) rejects files containing
+        // DS types without PDP computation via `Error::UnsupportedDsType`
+        // before calling `compute_pdp_new`. `DataSourceSpec::validate`
+        // enforces the same for `create`. These arms are therefore
+        // unreachable in production.
+        DsType::Absolute
+        | DsType::DDerive
+        | DsType::Counter
+        | DsType::DCounter
+        | DsType::Compute => unreachable!(
+            "DS type {} has no PDP computation; validation should have rejected it",
+            ds.ds_type.as_str()
+        ),
     };
 
     // 4. Min/max bounds are checked on the rate; NaN rate → unknown (a NaN

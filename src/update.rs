@@ -174,6 +174,15 @@ pub(crate) fn plan_update(
         )));
     }
 
+    // Reject files containing DS types without PDP computation. The reader
+    // can parse any RRDtool type name (round-trip), but update requires
+    // implemented semantics.
+    for ds in &state.ds_defs {
+        if !ds.ds_type.is_supported() {
+            return Err(Error::UnsupportedDsType(ds.ds_type.as_str().to_string()));
+        }
+    }
+
     let step = state.pdp_step;
     let mut interval = resolved.elapsed as f64;
 
