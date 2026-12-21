@@ -84,7 +84,7 @@ echo "## Step details"
 echo
 
 run_step "cargo fmt --check" cargo fmt --check
-run_step "cargo clippy --all-targets -- -D warnings" cargo clippy --all-targets -- -D warnings
+run_step "cargo clippy --all-targets --all-features -- -D warnings" cargo clippy --all-targets --all-features -- -D warnings
 run_step "cargo test (local)" cargo test
 
 if [ "$SKIP_DOCKER" -eq 0 ]; then

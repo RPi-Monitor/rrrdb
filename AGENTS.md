@@ -55,7 +55,7 @@ rrrdb/
 - Les règles de code sont définies dans `CODING_STANDARDS.md`.
 - Les objectifs et la procédure de tests, de couverture et de mutation sont définis dans `docs/testing-strategy.md`.
 - Respecter les couches, interfaces, conventions et pratiques de test déjà présentes dans le dépôt.
-- Chaque ticket modifiant `src/*.rs` exécute au minimum `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, la couverture combinée (100 % production) et `cargo mutants` ciblé sur les fichiers modifiés, avec triage dans `docs/mutation-triage.md`.
+- Chaque ticket modifiant `src/*.rs` exécute au minimum `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, la couverture combinée (100 % production) et `cargo mutants` ciblé sur les fichiers modifiés, avec triage dans `docs/mutation-triage.md`.
 - La campagne complète de mutation est le dernier ticket de développement, juste avant la revue humaine finale et le build reproductible ; les campagnes complètes intermédiaires ne sont pas exigées.
 - Un test doit échouer sans le comportement visé et vérifier l’état attendu, pas seulement l’absence de panique. Pour un comportement concurrent, provoquer un **instantané périmé** (fichier relu puis réécrit) plutôt qu’une course entre threads, pour rester déterministe.
 - La documentation et le test du même commit disent la même chose : une garantie écrite dans `docs/` est vérifiée par un test du commit.

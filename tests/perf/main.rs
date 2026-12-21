@@ -1,10 +1,12 @@
 //! Reproducible `create` / `update` performance baseline (issue #4).
 //!
 //! Dedicated test binary (`[[test]] harness = false`, gated behind the
-//! opt-in `perf` Cargo feature in `Cargo.toml`): it is not part of the
-//! `cargo test` gates and not part of the shipped library. It only uses the
-//! public API and `/proc` (Linux) for memory counters, so `src/` keeps
-//! `#![forbid(unsafe_code)]` and the crate itself stays dependency-free.
+//! opt-in `perf` Cargo feature in `Cargo.toml`): plain `cargo test` does not
+//! build or run it, and it is not part of the shipped library.
+//! `cargo clippy --all-targets --all-features -- -D warnings` checks it. It
+//! only uses the public API and `/proc` (Linux) for memory, fault and I/O
+//! counters, so `src/` keeps `#![forbid(unsafe_code)]` and the crate itself
+//! stays dependency-free.
 //!
 //! Method and accepted results are recorded in `docs/implementation-notes.md`.
 //!
@@ -24,17 +26,18 @@
 //!
 //! 1. a **child run** (this binary re-executed with
 //!    `--worker <scenario> <op index>`) builds the file, records its
-//!    current `VmRSS` and minor-fault counter, runs exactly one call of the
-//!    operation, then reads this process's `VmHWM` (kernel exact high-water
-//!    mark, fresh at `exec`) and minor-fault counter again. A fresh process
-//!    per measurement keeps allocator state and the parent's memory out of
-//!    the numbers;
+//!    current `VmRSS`, minor-fault and `/proc/self/io` counters, runs exactly
+//!    one call of the operation, then reads this process's `VmHWM` (kernel
+//!    exact high-water mark, fresh at `exec`), minor-fault and I/O counters
+//!    again. A fresh process per measurement keeps allocator state and the
+//!    parent's memory out of the numbers;
 //! 2. the **parent** runs [`WARMUP`] warm-up calls, then [`ITERATIONS`]
 //!    measured calls of the same operation and reports median, p95, min and
 //!    max wall-clock time. `create` uses one fixed `cur_row` (ADR-023) so
-//!    every iteration performs identical work.
+//!    every iteration performs identical work. For `update`, a fresh file is
+//!    created before the timer starts, so each sample times the update alone.
 //!
-//! The output directory holds the generated files (~50 MiB by default, ~1 GiB
+//! The output directory holds the generated files (~60 MiB by default, ~1 GiB
 //! with `--stress`): keep it on a disk, not on a `tmpfs`.
 
 use std::fs;
@@ -55,6 +58,15 @@ const ITERATIONS: usize = 30;
 
 /// Warm-up iterations (page cache, allocator, branch predictors).
 const WARMUP: usize = 3;
+
+/// Bytes in one MiB.
+const MIB: f64 = 1024.0 * 1024.0;
+
+/// Room reserved for the fixed header/layout around the ring cells.
+const RING_HEADER_ALLOWANCE: u64 = 4096;
+
+/// Encoded size of one ring cell.
+const RING_CELL_BYTES: u64 = 8;
 
 /// A `Vm*` field of `/proc/self/status` in bytes (Linux reports kibibytes).
 fn proc_status_bytes(field: &str) -> u64 {
@@ -98,11 +110,29 @@ fn minor_faults() -> u64 {
         .expect("minflt field in /proc/self/stat")
 }
 
+/// Bytes read and written through syscalls (`rchar` and `wchar` of
+/// `/proc/self/io`). `read_bytes` / `write_bytes` only count storage I/O and
+/// stay at zero while the file is in the page cache.
+fn io_bytes() -> (u64, u64) {
+    let io = fs::read_to_string("/proc/self/io").expect("read /proc/self/io");
+    let field = |key: &str| -> u64 {
+        io.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+            .unwrap_or_else(|| panic!("{key} missing from /proc/self/io"))
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("bad {key} in /proc/self/io: {e}"))
+    };
+    (field("rchar"), field("wchar"))
+}
+
 /// One measured operation of a scenario.
-#[derive(Clone)]
 enum Op {
     Create,
-    Update { ts: i64, values: Vec<UpdateValue> },
+    Update {
+        ts: Timestamp,
+        values: Vec<UpdateValue>,
+    },
 }
 
 /// A named, reproducible workload.
@@ -150,6 +180,15 @@ fn spec(
     }
 }
 
+/// The two operations every scenario measures: `create`, then one `update`
+/// at `ts` with `values`.
+fn create_and_update(ts: Timestamp, values: Vec<UpdateValue>) -> Vec<(String, Op)> {
+    vec![
+        ("create".into(), Op::Create),
+        ("update".into(), Op::Update { ts, values }),
+    ]
+}
+
 /// Small RPi-Monitor profile: 1 GAUGE DS and the five AVERAGE RRAs of the
 /// RPi-Monitor 2.13 templates (step 10), plus one ordinary update at the next
 /// step.
@@ -169,42 +208,27 @@ fn rpi_monitor(path: &Path) -> Scenario {
                 average(360, 8784),
             ],
         ),
-        ops: vec![
-            ("create".into(), Op::Create),
-            (
-                "update".into(),
-                Op::Update {
-                    ts: BASE + 10,
-                    values: vec![UpdateValue::Value(42.0)],
-                },
-            ),
-        ],
+        ops: create_and_update(Timestamp::At(BASE + 10), vec![UpdateValue::Value(42.0)]),
         stress: false,
     }
 }
 
-/// Header-heavy file: 64 DS x 128 RRA (8192 PDP and 8192 CDP prep entries),
+/// Header-heavy file: 64 DS x 128 RRA (64 PDP and 8192 CDP prep entries),
 /// small rings.
 fn header_heavy(path: &Path) -> Scenario {
     Scenario {
         name: "header-heavy",
-        description: "64 DS x 128 RRA, step 60, 100 rows each (8192 prep entries of each kind)",
+        description: "64 DS x 128 RRA, step 60, 100 rows each (64 PDP and 8192 CDP prep entries)",
         spec: spec(
             path,
             60,
             (0..64).map(|i| gauge(&format!("ds{i}"))).collect(),
             (0..128u64).map(|i| average(i + 1, 100)).collect(),
         ),
-        ops: vec![
-            ("create".into(), Op::Create),
-            (
-                "update".into(),
-                Op::Update {
-                    ts: BASE + 60,
-                    values: (0..64).map(|i| UpdateValue::Value(f64::from(i))).collect(),
-                },
-            ),
-        ],
+        ops: create_and_update(
+            Timestamp::At(BASE + 60),
+            (0..64).map(|i| UpdateValue::Value(f64::from(i))).collect(),
+        ),
         stress: false,
     }
 }
@@ -219,21 +243,12 @@ fn ring_scenario(
     stress: bool,
 ) -> Scenario {
     // Leave room for the fixed header/layout around the 8-byte data cells.
-    let rows = (target_bytes - 4096) / 8;
+    let rows = (target_bytes - RING_HEADER_ALLOWANCE) / RING_CELL_BYTES;
     Scenario {
         name,
         description,
         spec: spec(path, 10, vec![gauge("value")], vec![average(1, rows)]),
-        ops: vec![
-            ("create".into(), Op::Create),
-            (
-                "update".into(),
-                Op::Update {
-                    ts: BASE + 10,
-                    values: vec![UpdateValue::Value(42.0)],
-                },
-            ),
-        ],
+        ops: create_and_update(Timestamp::At(BASE + 10), vec![UpdateValue::Value(42.0)]),
         stress,
     }
 }
@@ -245,7 +260,7 @@ fn large_ring(path: &Path) -> Scenario {
     ring_scenario(
         path,
         "large-ring",
-        "1 GAUGE DS, one AVERAGE RRA of 6 553 088 rows (50 MiB, default stress case)",
+        "1 GAUGE DS, one AVERAGE RRA of 6 553 088 rows (50 MiB)",
         50 * 1024 * 1024,
         false,
     )
@@ -275,16 +290,10 @@ fn time_jump(path: &Path) -> Scenario {
             vec![gauge("value")],
             vec![average(1, 259_200), average(1, 1_008), average(60, 2_016)],
         ),
-        ops: vec![
-            ("create".into(), Op::Create),
-            (
-                "update".into(),
-                Op::Update {
-                    ts: BASE + 30 * 86_400,
-                    values: vec![UpdateValue::Value(42.0)],
-                },
-            ),
-        ],
+        ops: create_and_update(
+            Timestamp::At(BASE + 30 * 86_400),
+            vec![UpdateValue::Value(42.0)],
+        ),
         stress: false,
     }
 }
@@ -299,15 +308,35 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
     ]
 }
 
-/// Runs one call of `op` on a freshly created file (a fixed `cur_row` keeps
-/// `create` byte-identical, ADR-023).
-fn run_once(spec: &CreateSpec, op: &Op) {
+fn lookup_op<'a>(
+    scenarios: &'a [Scenario],
+    name: &str,
+    index: usize,
+) -> Result<(&'a Scenario, &'a Op), String> {
+    let sc = scenarios
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| format!("unknown scenario {name}"))?;
+    let (_, op) = sc
+        .ops
+        .get(index)
+        .ok_or_else(|| format!("scenario {name} has no op {index}"))?;
+    Ok((sc, op))
+}
+
+/// Creates the file with a fixed zero `cur_row` so every call does identical
+/// work (ADR-023).
+fn create_fresh(spec: &CreateSpec) -> Result<(), String> {
     let cur_rows = vec![0u64; spec.archives.len()];
+    create_with_cur_row(spec, &cur_rows).map_err(|e| format!("create: {e:?}"))
+}
+
+/// Runs one call of `op` on the prepared file.
+fn execute(spec: &CreateSpec, op: &Op) -> Result<(), String> {
     match op {
-        Op::Create => create_with_cur_row(spec, &cur_rows).expect("create"),
+        Op::Create => create_fresh(spec),
         Op::Update { ts, values } => {
-            create_with_cur_row(spec, &cur_rows).expect("create before update");
-            update(&spec.path, Timestamp::At(*ts), values).expect("update");
+            update(&spec.path, *ts, values).map_err(|e| format!("update: {e:?}"))
         }
     }
 }
@@ -324,18 +353,16 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut out_dir = PathBuf::from("reports/perf");
-    let mut markdown = false;
     let mut stress = false;
     let mut worker: Option<(String, usize)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out-dir" => out_dir = PathBuf::from(next(&mut args, "--out-dir")?),
-            "--markdown" => markdown = true,
             "--stress" => stress = true,
             "--worker" => {
-                let name = next(&mut args, "--worker")?;
-                let index = next(&mut args, "--worker")?
+                let name = next(&mut args, "--worker scenario")?;
+                let index = next(&mut args, "--worker index")?
                     .parse()
                     .map_err(|_| "--worker takes <scenario> <op index>".to_string())?;
                 worker = Some((name, index));
@@ -357,16 +384,18 @@ fn run() -> Result<(), String> {
             continue;
         }
         for (index, (op_name, op)) in sc.ops.iter().enumerate() {
-            let mem = child_run(&out_dir, sc.name, index)?;
+            let usage = child_run(&out_dir, sc.name, index)?;
             // The worker leaves the file in its post-call state.
-            let file_len = fs::metadata(&sc.spec.path).map_or(0, |m| m.len());
-            let samples = timed(sc.spec.clone(), op.clone());
+            let file_len = fs::metadata(&sc.spec.path)
+                .map_err(|e| format!("stat {}: {e}", sc.spec.path.display()))?
+                .len();
+            let samples = timed(&sc.spec, op);
             rows.push(Report {
                 scenario: sc.name,
                 description: sc.description,
                 op: op_name,
                 file_len,
-                mem,
+                usage,
                 samples,
             });
         }
@@ -376,9 +405,6 @@ fn run() -> Result<(), String> {
     for r in &rows {
         println!("{}", r.line());
     }
-    if markdown {
-        print_markdown(&rows);
-    }
     Ok(())
 }
 
@@ -386,8 +412,8 @@ fn next(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, S
     args.next().ok_or_else(|| format!("{flag} needs a value"))
 }
 
-/// Child-process measurement of the memory induced by one call.
-struct Memory {
+/// Resource counters induced by one call, from a fresh child process.
+struct ResourceUsage {
     /// Absolute `VmHWM` reached by the time the call returned.
     peak_hwm: u64,
     /// `VmHWM` after the call minus `VmRSS` before it: resident memory the
@@ -395,11 +421,15 @@ struct Memory {
     peak_growth: u64,
     /// Minor page faults taken during the call.
     minor_faults: u64,
+    /// `rchar` delta across the call: bytes requested by read syscalls.
+    io_read_bytes: u64,
+    /// `wchar` delta across the call: bytes requested by write syscalls.
+    io_write_bytes: u64,
 }
 
 /// Runs this binary as a worker for `(scenario, op index)` and parses its
 /// output.
-fn child_run(dir: &Path, name: &str, index: usize) -> Result<Memory, String> {
+fn child_run(dir: &Path, name: &str, index: usize) -> Result<ResourceUsage, String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let output = Command::new(exe)
         .arg("--out-dir")
@@ -423,60 +453,73 @@ fn child_run(dir: &Path, name: &str, index: usize) -> Result<Memory, String> {
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| format!("worker {name}: missing or bad {key} in {stdout:?}"))
     };
-    Ok(Memory {
+    Ok(ResourceUsage {
         peak_hwm: field("peak_hwm_bytes")?,
         peak_growth: field("peak_growth_bytes")?,
         minor_faults: field("minor_faults")?,
+        io_read_bytes: field("io_read_bytes")?,
+        io_write_bytes: field("io_write_bytes")?,
     })
 }
 
-/// Worker body: build the file, record current RSS and minor faults, run
-/// exactly one call of the op, then report the peak reached during the call.
+/// Worker body: build the file, record current RSS, faults and I/O counters,
+/// run exactly one call of the op, then report the deltas and peak reached
+/// during the call.
 fn worker_run(scenarios: &[Scenario], name: &str, index: usize) -> Result<(), String> {
-    let sc = scenarios
-        .iter()
-        .find(|s| s.name == name)
-        .ok_or_else(|| format!("unknown scenario {name}"))?;
-    let (_, op) = sc
-        .ops
-        .get(index)
-        .ok_or_else(|| format!("scenario {name} has no op {index}"))?;
-    let cur_rows = vec![0u64; sc.spec.archives.len()];
-    create_with_cur_row(&sc.spec, &cur_rows).map_err(|e| format!("create: {e:?}"))?;
+    let (sc, op) = lookup_op(scenarios, name, index)?;
+    create_fresh(&sc.spec)?;
     let baseline_rss = vm_rss_bytes();
     let faults_before = minor_faults();
-    match op {
-        Op::Create => {
-            create_with_cur_row(&sc.spec, &cur_rows).map_err(|e| format!("create: {e:?}"))?
-        }
-        Op::Update { ts, values } => {
-            update(&sc.spec.path, Timestamp::At(*ts), values)
-                .map_err(|e| format!("update: {e:?}"))?;
-        }
-    }
+    let (read_before, write_before) = io_bytes();
+    execute(&sc.spec, op)?;
+    // Snapshot I/O before touching `/proc` again so its reads stay out of the
+    // `rchar` delta.
+    let (read_after, write_after) = io_bytes();
     let call_peak = vm_hwm_bytes();
     let faults_after = minor_faults();
     let faults = faults_after.saturating_sub(faults_before);
     println!(
-        "WORKER scenario={name} peak_hwm_bytes={call_peak} peak_growth_bytes={} minor_faults={faults}",
-        call_peak.saturating_sub(baseline_rss)
+        "WORKER scenario={name} peak_hwm_bytes={call_peak} peak_growth_bytes={} minor_faults={faults} io_read_bytes={} io_write_bytes={}",
+        call_peak.saturating_sub(baseline_rss),
+        read_after.saturating_sub(read_before),
+        write_after.saturating_sub(write_before),
     );
     Ok(())
 }
 
-/// Warm-up then [`ITERATIONS`] measured calls; returns sorted nanos.
-fn timed(spec: CreateSpec, op: Op) -> Vec<u128> {
+/// Warm-up then [`ITERATIONS`] measured calls; returns sorted nanoseconds.
+/// For `update`, the fresh file is prepared before the timer starts so each
+/// sample times the update alone.
+fn timed(spec: &CreateSpec, op: &Op) -> Vec<u128> {
+    let measure = || -> u128 {
+        if matches!(op, Op::Update { .. }) {
+            create_fresh(spec).expect("create before update");
+        }
+        let t0 = Instant::now();
+        execute(spec, op).expect("operation");
+        t0.elapsed().as_nanos()
+    };
     for _ in 0..WARMUP {
-        run_once(&spec, &op);
+        measure();
     }
     let mut samples = Vec::with_capacity(ITERATIONS);
     for _ in 0..ITERATIONS {
-        let t0 = Instant::now();
-        run_once(&spec, &op);
-        samples.push(t0.elapsed().as_nanos());
+        samples.push(measure());
     }
     samples.sort_unstable();
     samples
+}
+
+fn ms(nanos: u128) -> f64 {
+    nanos as f64 / 1e6
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / MIB
+}
+
+fn kib(bytes: u64) -> u64 {
+    bytes / 1024
 }
 
 struct Report<'a> {
@@ -484,35 +527,30 @@ struct Report<'a> {
     description: &'a str,
     op: &'a str,
     file_len: u64,
-    mem: Memory,
+    usage: ResourceUsage,
     samples: Vec<u128>,
 }
 
 impl Report<'_> {
     fn pct(&self, p: usize) -> f64 {
-        let n = self.samples.len();
-        self.samples[(n * p).div_ceil(100) - 1] as f64 / 1e6
+        ms(self.samples[(self.samples.len() * p).div_ceil(100) - 1])
     }
 
     fn median(&self) -> f64 {
-        self.samples[self.samples.len() / 2] as f64 / 1e6
+        ms(self.samples[self.samples.len() / 2])
     }
 
     fn min(&self) -> f64 {
-        self.samples[0] as f64 / 1e6
+        ms(self.samples[0])
     }
 
     fn max(&self) -> f64 {
-        self.samples[self.samples.len() - 1] as f64 / 1e6
-    }
-
-    fn faults(&self) -> u64 {
-        self.mem.minor_faults
+        ms(self.samples[self.samples.len() - 1])
     }
 
     fn line(&self) -> String {
         format!(
-            "RESULT scenario={} op={} iterations={} median_ms={:.3} p95_ms={:.3} min_ms={:.3} max_ms={:.3} file_mib={:.1} peak_rss_mib={:.1} peak_rss_growth_kib={} minor_faults={}",
+            "RESULT scenario={} op={} iterations={} median_ms={:.3} p95_ms={:.3} min_ms={:.3} max_ms={:.3} file_mib={:.1} peak_rss_mib={:.1} peak_rss_growth_kib={} minor_faults={} io_read_mib={:.1} io_write_mib={:.1}",
             self.scenario,
             self.op,
             self.samples.len(),
@@ -520,69 +558,57 @@ impl Report<'_> {
             self.pct(95),
             self.min(),
             self.max(),
-            self.file_len as f64 / (1024.0 * 1024.0),
-            self.mem.peak_hwm as f64 / (1024.0 * 1024.0),
-            self.mem.peak_growth / 1024,
-            self.faults(),
+            mib(self.file_len),
+            mib(self.usage.peak_hwm),
+            kib(self.usage.peak_growth),
+            self.usage.minor_faults,
+            mib(self.usage.io_read_bytes),
+            mib(self.usage.io_write_bytes),
         )
     }
 
     fn markdown_row(&self) -> String {
         format!(
-            "| `{}` | {} | {} | {:.1} MiB | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {:.1} MiB | {} KiB | {} |\n",
+            "| `{}` | {} | {} | {:.1} MiB | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {:.1} MiB | {} KiB | {} | {:.1} MiB | {:.1} MiB |\n",
             self.scenario,
             self.op,
             self.description,
-            self.file_len as f64 / (1024.0 * 1024.0),
+            mib(self.file_len),
             self.median(),
             self.pct(95),
             self.min(),
             self.max(),
-            self.mem.peak_hwm as f64 / (1024.0 * 1024.0),
-            self.mem.peak_growth / 1024,
-            self.faults(),
+            mib(self.usage.peak_hwm),
+            kib(self.usage.peak_growth),
+            self.usage.minor_faults,
+            mib(self.usage.io_read_bytes),
+            mib(self.usage.io_write_bytes),
         )
     }
 }
 
 fn write_artifacts(dir: &Path, rows: &[Report]) -> Result<(), String> {
-    let meta = Command::new("rustc").arg("--version").output().ok();
-    let meta = meta
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "rustc unknown".into());
+    let output = Command::new("rustc")
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("cannot run rustc --version: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustc --version failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let meta = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let mut out = String::new();
     out.push_str(&format!(
         "# rrrdb create/update performance baseline\n\n{}\n\n",
         meta
     ));
-    out.push_str("| scenario | op | description | file | median | p95 | min | max | peak RSS | peak growth | minor faults |\n");
-    out.push_str("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    out.push_str("| scenario | op | description | file | median | p95 | min | max | peak RSS | peak growth | minor faults | I/O read | I/O write |\n");
+    out.push_str("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     for r in rows {
         out.push_str(&r.markdown_row());
     }
     let path = dir.join("perf.md");
     fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
-}
-
-fn print_markdown(rows: &[Report]) {
-    println!(
-        "\n| scenario | op | file | median | p95 | min | max | peak RSS | peak growth | minor faults |"
-    );
-    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
-    for r in rows {
-        println!(
-            "| `{}` | {} | {:.1} MiB | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {:.1} MiB | {} KiB | {} |",
-            r.scenario,
-            r.op,
-            r.file_len as f64 / (1024.0 * 1024.0),
-            r.median(),
-            r.pct(95),
-            r.min(),
-            r.max(),
-            r.mem.peak_hwm as f64 / (1024.0 * 1024.0),
-            r.mem.peak_growth / 1024,
-            r.faults(),
-        );
-    }
 }

@@ -65,7 +65,7 @@ sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
 ./run-tests.sh --skip-docker  # local tests only (fast, no reports, no Docker)
 ```
 
-The script runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+The script runs `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
 `cargo test`, then the HTML coverage/mutation reports and the multi-architecture
 Docker tests (amd64, arm64, arm/v7); `--skip-docker` skips both the expensive
 reports and Docker. It **prints the report to stdout only** (no `.md` file is saved in `reports/`;
@@ -100,7 +100,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
 
 - **quality** job: pinned toolchain from `rust-toolchain.toml` (1.97.1) with
   rustfmt/clippy, `rrdtool` from apt, then `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings` and `cargo test`;
+  `cargo clippy --all-targets --all-features -- -D warnings` and `cargo test`;
 - **coverage** job: dated nightly (`nightly-2026-10-29`, passed to the script
   as `RRRDB_NIGHTLY`), `cargo-llvm-cov 0.9.1` installed `--locked`, then
   `./scripts/generate-reports.sh --coverage-only` — the combined x86_64 +
@@ -122,7 +122,7 @@ The Docker test image itself is pinned: `debian:bookworm` by digest and the
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
 
@@ -147,7 +147,7 @@ binary layout, which must be validated separately.
    into the image.
 2. **Tests**: `docker run --platform <p> -v "$PWD:/rrrdb" rrrdb-env:<tag>` mounts
    the current checkout and runs `cargo fmt --check`, `cargo clippy
-   --all-targets -- -D warnings` and `cargo test` in the target architecture.
+   --all-targets --all-features -- -D warnings` and `cargo test` in the target architecture.
    `target/` is a separate named volume (no pollution of the host checkout,
    build cache kept).
 

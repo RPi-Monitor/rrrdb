@@ -23,7 +23,7 @@ are in [`AGENTS.md`](AGENTS.md).
 
 - **No dead code.** Dead code cannot be covered; no `#[allow(dead_code)]`
   without explicit user approval.
-- **Clippy clean.** `cargo clippy --all-targets -- -D warnings` must pass.
+- **Clippy clean.** `cargo clippy --all-targets --all-features -- -D warnings` must pass.
 - **100 % safe Rust.** The crate forbids `unsafe` (`#![forbid(unsafe_code)]`);
   keep it that way unless an ADR approves an exception.
 

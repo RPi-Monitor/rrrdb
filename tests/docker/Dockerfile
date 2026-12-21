@@ -35,4 +35,4 @@ WORKDIR /rrrdb
 # The code is volume-mounted: tests run on the current checkout.
 # target/ is a separate volume to avoid polluting the host checkout and to
 # keep the build cache between runs.
-CMD ["sh", "-c", "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"]
+CMD ["sh", "-c", "cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test"]

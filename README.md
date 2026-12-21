@@ -20,7 +20,7 @@ architecture decisions are in [`docs/adr/`](docs/adr/). Validation commands:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ./scripts/generate-reports.sh   # HTML reports in reports/
 ```
