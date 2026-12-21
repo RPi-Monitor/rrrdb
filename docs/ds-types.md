@@ -187,3 +187,24 @@ already does so).
 | Heartbeat exceeded | PDP = U | PDP = U, `last_ds`="U" | PDP = U | PDP = U, `last_ds`="U" | PDP = U, `last_ds`="U" | PDP = U, `last_ds`="U" | U if operand U |
 | Min/max on rate | bounds on v | bounds on rate | bounds on v/Δt | bounds on rate | bounds on rate | bounds on rate | n/a (no min/max) |
 | 32-bit wrap | n/a | n/a | n/a | n/a | detected | not detected | n/a |
+| Partial step (mid-step update) | JKammler split | JKammler split | rate = v/Δt_actual, split | JKammler split | JKammler split | JKammler split | computed per PDP |
+| Time jump (> heartbeat) | PDP = U for gap | PDP = U for gap, baseline reset | rate = v/Δt_actual spread over gap | PDP = U for gap | PDP = U for gap | PDP = U for gap | U if operand U |
+
+### Partial steps and time jumps
+
+Partial steps (updates at non-step-aligned timestamps) and time jumps
+(gaps larger than one step) are handled by the **update engine**
+(JKammler proportional split, `calculate_elapsed_steps`), not by the DS
+type. The DS-type-specific formula is applied to each individual PDP
+after the split:
+
+- **`ABSOLUTE`** with a time jump: the rate is `v / Δt_actual` where
+  `Δt_actual` is the full elapsed time between updates (e.g. 90 s), and
+  this constant rate is spread across each intervening PDP step. Probe:
+  update at `BASE+10` (v=100) then `BASE+100` (v=200) → rate = 200/90 ≈
+  2.222 for each step in `[BASE+10, BASE+100]`.
+- **`DERIVE`/`DDERIVE`/`COUNTER`/`DCOUNTER`** with a time jump: if the
+  gap exceeds the heartbeat, the intervening PDPs are U and the baseline
+  is reset (next known value starts a new baseline with PDP = U).
+- **`COMPUTE`**: computed per-PDP from the (possibly U) PDPs of the
+  operand DS.
