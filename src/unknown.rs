@@ -11,6 +11,9 @@
 //! - `interval > heartbeat` yields an unknown PDP (heartbeat exceeded; the
 //!   oracle forces `last_ds` to `"U"` before computing the diff);
 //! - the min/max bounds are checked on the **rate**, not the raw value;
+//! - `ABSOLUTE` computes `rate = v / interval` directly without reading
+//!   `last_ds` (no baseline needed; `U` and decreasing values need no special
+//!   handling);
 //! - `DERIVE` with `last_ds == "U"` (no previous known value) yields unknown;
 //! - `DERIVE` parses `last_ds` with the oracle's `rrd_diff` parser (probed in
 //!   P64 A4 and re-read from `rrd_diff.c` in P102): the first digit run is
@@ -91,6 +94,7 @@ pub(crate) fn decide_pdp(
     // 3. Known value: compute pdp_new and the rate like the oracle.
     let (pdp_new, rate) = match ds.ds_type {
         DsType::Gauge => (v * interval, v),
+        DsType::Absolute => (v, v / interval),
         DsType::Derive => {
             if pdp.last_ds == "U" {
                 return Ok((Some(UnknownReason::NoPreviousValue), f64::NAN));
@@ -127,7 +131,7 @@ pub(crate) fn decide_pdp(
         }
         // Invariant: validation (DataSourceSpec::validate, plan_update)
         // rejects unimplemented types before compute_pdp_new is called.
-        DsType::Absolute | DsType::DDerive | DsType::Compute => unreachable!(
+        DsType::DDerive | DsType::Compute => unreachable!(
             "DS type {} has no PDP computation; validation should have rejected it",
             ds.ds_type.as_str()
         ),
@@ -202,6 +206,16 @@ mod tests {
         DsDefInfo {
             name: "dcnt".into(),
             ds_type: DsType::DCounter,
+            heartbeat,
+            min,
+            max,
+        }
+    }
+
+    fn absolute_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
+        DsDefInfo {
+            name: "abs".into(),
+            ds_type: DsType::Absolute,
             heartbeat,
             min,
             max,
@@ -539,10 +553,101 @@ mod tests {
         assert!(r.1.is_nan());
     }
 
+    // --- ABSOLUTE classification ---
+
+    #[test]
+    fn classify_absolute_first_decreasing_u_and_ignores_last_ds() {
+        let ds = absolute_ds(600, None, None);
+        // First value with last_ds = "U" computes v / Δt immediately (no baseline).
+        let (reason, pdp_new) =
+            decide_pdp(&ds, &fresh_pdp(), UpdateValue::Value(100.0), 10.0).unwrap();
+        assert_eq!(reason, None);
+        assert_eq!(pdp_new, 100.0);
+
+        // Decreasing, negative and zero values are not special cases; garbage last_ds is ignored.
+        let pdp = pdp_with_last("garbage", 0.0);
+        for v in [50.0, -20.0, 0.0] {
+            let (reason, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(v), 10.0).unwrap();
+            assert_eq!(reason, None);
+            assert_eq!(pdp_new, v);
+        }
+
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Unknown, &resolved(1030, 10));
+        assert_eq!(r, Some(UnknownReason::SubmittedUnknown));
+    }
+
+    #[test]
+    fn classify_absolute_heartbeat_and_rate_bounds() {
+        // Heartbeat: equal is known, exceeded is unknown.
+        let ds_hb = absolute_ds(20, None, None);
+        let pdp = fresh_pdp();
+        assert_eq!(
+            classify_pdp(&ds_hb, &pdp, UpdateValue::Value(100.0), &resolved(1020, 20)),
+            None
+        );
+        assert_eq!(
+            classify_pdp(&ds_hb, &pdp, UpdateValue::Value(100.0), &resolved(1041, 21)),
+            Some(UnknownReason::HeartbeatExceeded)
+        );
+
+        // Bounds apply to the rate v / Δt, not the raw value.
+        // interval = 10, min = 2, max = 5:
+        // - v = 10 -> rate = 1 < 2 -> OutOfBounds
+        // - v = 20 -> rate = 2 == min -> known (also kills v % interval -> 0 < 2)
+        // - v = 50 -> rate = 5 == max -> known (also kills v * interval -> 500 > 5)
+        // - v = 80 -> rate = 8 > 5 -> OutOfBounds
+        let ds_bounds = absolute_ds(600, Some(2.0), Some(5.0));
+        assert_eq!(
+            classify_pdp(
+                &ds_bounds,
+                &pdp,
+                UpdateValue::Value(10.0),
+                &resolved(1010, 10)
+            ),
+            Some(UnknownReason::OutOfBounds)
+        );
+        assert_eq!(
+            classify_pdp(
+                &ds_bounds,
+                &pdp,
+                UpdateValue::Value(20.0),
+                &resolved(1010, 10)
+            ),
+            None
+        );
+        assert_eq!(
+            classify_pdp(
+                &ds_bounds,
+                &pdp,
+                UpdateValue::Value(50.0),
+                &resolved(1010, 10)
+            ),
+            None
+        );
+        assert_eq!(
+            classify_pdp(
+                &ds_bounds,
+                &pdp,
+                UpdateValue::Value(80.0),
+                &resolved(1010, 10)
+            ),
+            Some(UnknownReason::OutOfBounds)
+        );
+        assert_eq!(
+            classify_pdp(
+                &ds_bounds,
+                &pdp,
+                UpdateValue::Value(f64::NAN),
+                &resolved(1010, 10)
+            ),
+            Some(UnknownReason::OutOfBounds)
+        );
+    }
+
     #[test]
     fn decide_pdp_unimplemented_types_hit_invariant() {
         let pdp = fresh_pdp();
-        for ty in [DsType::Absolute, DsType::DDerive, DsType::Compute] {
+        for ty in [DsType::DDerive, DsType::Compute] {
             let ds = DsDefInfo {
                 name: "u".into(),
                 ds_type: ty,

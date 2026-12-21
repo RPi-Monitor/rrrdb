@@ -78,6 +78,7 @@ the mutation score as killed.
 | 2026-12-13 | Full (post-P103) | 644 | 579 | 2 | 51 | 12 | 581/581 |
 | 2026-12-20 | Targeted `src/atomic.rs`, `src/lib.rs`, `src/update.rs` (#3) | 170 | 161 | 0 | 5 | 4 | 165/165 |
 | 2026-12-21 | Targeted `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/unknown.rs`, `src/update.rs` (#15) | 462 | 436 | 7 | 15 | 4 | 443/443 |
+| 2026-12-21 | Targeted `src/api.rs`, `src/unknown.rs` (#12) | 71 | 65 | 0 | 6 | 0 | 65/65 |
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible

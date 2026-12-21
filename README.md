@@ -63,8 +63,8 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
 
 - **Format**: standard RRD binary version `0003` only, readable by RRDtool
   1.11.0 and the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
-- **Data source types**: `GAUGE`, `DERIVE`, `COUNTER` and `DCOUNTER`
-  (ADR-0003). `ABSOLUTE`, `DDERIVE` and `COMPUTE` are not implemented yet and
+- **Data source types**: `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER` and
+  `DCOUNTER` (ADR-0003). `DDERIVE` and `COMPUTE` are not implemented yet and
   are rejected with `Error::UnsupportedDsType`, never treated as `GAUGE`.
 - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`.
 - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf (ADR-0006/
