@@ -37,7 +37,9 @@ Two fields are non-deterministic or intentionally different and are
 stripped before comparison:
 
 - `filename = ...` (path differs between the two files);
-- `rra[N].cur_row = ...` (see accepted differences below).
+- `rra[N].cur_row = ...` (see accepted differences below);
+- for `DCOUNTER` scenarios only, `rrd_version = ...` (accepted difference
+  #6 below; all other scenarios compare it).
 
 Decimal commas (FR locale) are normalized to dots before comparison.
 
@@ -52,6 +54,9 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | Heartbeat, min/max, time boundaries | `heartbeat_min_max_and_boundaries_match_oracle`, `non_aligned_base_matches_oracle` |
 | Multiple RRAs and ring rotation | `multi_rra_ring_rotation_and_time_jump_match_oracle`, `full_profile_updates_match_oracle` |
 | Invalid inputs and existing file | `invalid_updates_rejected_by_both`, `invalid_create_rejected_by_both`, `create_on_existing_file_parity` |
+| `DCOUNTER` direction reversals, zero crossings, bounds and heartbeat | `dcounter_first_update_and_direction_reversals_match_oracle`, `dcounter_bounds_and_heartbeat_match_oracle`, `dcounter_interleaved_unknown_matches_oracle` |
+| `DCOUNTER` values above 2^53, precision loss and 29-char boundary | `dcounter_above_2_53_and_precision_loss_match_oracle`, `dcounter_29_char_boundary_matches_oracle`, `dcounter_overlong_value_rejected_by_crate`, `dcounter_nonfinite_readings_match_oracle` |
+| `DCOUNTER` seeded foreign `last_ds` and error parity | `dcounter_seeded_foreign_last_ds_matches_oracle`, `dcounter_unparseable_foreign_last_ds_rejected_by_both`, `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle` |
 
 The five RRA families are the RPi-Monitor profiles:
 `(pdp_cnt, rows)` = (1, 8640), (6, 2880), (60, 2016), (180, 1488),
@@ -76,23 +81,39 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
 3. **`Timestamp::Now` uses whole seconds** (`last_up_usec = 0`); the oracle
    CLI also truncates to seconds. Sub-second updates are not part of the
    supported perimeter.
-4. **DERIVE `last_ds` longer than 29 characters**: the oracle CLI accepts a
-   30+ digit integer, stores only its first 29 characters in the fixed
-   `last_ds` field, and the next difference is computed from that truncated
-   baseline (silent data corruption). The crate rejects such a reading with
-   `Error::InvalidSpec` (P102, option A) instead of reproducing the
-   truncation. Values that fit the field are byte- and value-identical to the
-   oracle.
-5. **DERIVE readings are canonicalized by the typed `f64` API**: a reading is
-   stored as its shortest round-trip decimal (`7`, `-7`,
+4. **`last_ds` longer than 29 characters**: the oracle CLI accepts a 30+
+   character token, stores only its first 29 characters in the fixed `last_ds`
+   field, and the next update uses that truncated baseline (silent data
+   corruption). The crate rejects such a reading with `Error::InvalidSpec`
+   (P102, option A) instead of reproducing the truncation. For `DERIVE` /
+   `COUNTER` this applies to non-integer, non-finite and over-long integers;
+   for `DCOUNTER` it applies when the canonical decimal form of the reading
+   exceeds 29 characters (fractional and non-finite canonical forms that fit
+   the field are accepted). Values that fit the field are byte- and
+   value-identical to the oracle.
+5. **Readings are canonicalized by the typed `f64` API**: a reading is stored
+   as its shortest round-trip decimal (`7`, `-7`,
    `10000000000000000000000000000`), while the oracle CLI stores the submitted
-   token verbatim (`007`, `-007`, ...). Rates and subsequent differences are
-   identical (`rrd_diff` ignores leading zeros and keeps the same sign), but
-   `rrdtool info`/`dump` show a different `last_ds` *text* for non-canonical
-   oracle tokens. Exact integers above 2^53 are not representable as `f64`
-   and are likewise outside the typed API's domain. This is an API
-   expressiveness limit, not a behaviour difference for values the API can
-   represent.
+   token verbatim (`007`, `-007`, ...). For `DERIVE`/`COUNTER`, rates and
+   subsequent differences are identical (`rrd_diff` ignores leading zeros and
+   keeps the same sign), but `rrdtool info`/`dump` show a different `last_ds`
+   *text* for non-canonical oracle tokens. For `DCOUNTER`, the crate reparses
+   its canonical decimal with the oracle's naive `rrd_strtod` parser, so
+   canonical tokens match the oracle's precision loss exactly; non-canonical
+   oracle tokens (extra trailing zeros, exponent spelling, ...) can also
+   round differently under that naive parser. Differential tests therefore
+   submit canonical decimal tokens. Exact values not representable as `f64`
+   are outside the typed API's domain. This is an API expressiveness limit,
+   not a behaviour difference for values the API can represent.
+6. **Format version of `DCOUNTER`/`DDERIVE` files**: RRDtool 1.11.0
+   `rrd_create.c` stamps files containing `DCOUNTER` or `DDERIVE` as version
+   `0005`, while the crate writes version `0003` per ADR-0001 and ADR-0002.
+   The binary layout is identical (`rrd_open.c` only branches on versions
+   below `0003` and rejects versions above `0005`): RRDtool reads, updates
+   and fetches crate `0003` `DCOUNTER` files with identical results, and the
+   vendored `javascriptrrd` accepts `0003` but rejects `0005`. The
+   differential `info` comparison strips `rrd_version` for `DCOUNTER`
+   scenarios only; all other header fields and the full data match.
 
 Non-positive `start` is **not** an accepted difference anymore: since P64
 (action D1 impl., REQ-2, decided 2026-12-05), any non-positive `start`
@@ -138,3 +159,17 @@ fits the 29-character `last_ds` field. Non-integer, non-finite, and over-long
 readings are rejected with `Error::InvalidSpec`; `derive_29_digit_integer_matches_oracle`
 covers the accepted boundary and `derive_non_integer_values_rejected_by_both`
 the rejection parity.
+
+`DCOUNTER` mirrors the oracle's `DST_DCOUNTER` branch: direction reversal
+resets to unknown while zero crossings remain signed differences; both
+readings are parsed with the replicated `rrd_strtod` parser. The suite covers
+values above 2^53 and precision-loss canonical tokens
+(`dcounter_above_2_53_and_precision_loss_match_oracle`), the 29-character
+boundary and rejection of over-long canonical values
+(`dcounter_29_char_boundary_matches_oracle`,
+`dcounter_overlong_value_rejected_by_crate`), seeded foreign `last_ds` strings
+including special tokens and unparseable baselines
+(`dcounter_seeded_foreign_last_ds_matches_oracle`,
+`dcounter_unparseable_foreign_last_ds_rejected_by_both`,
+`dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle`), and
+non-finite canonical readings (`dcounter_nonfinite_readings_match_oracle`).

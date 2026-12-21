@@ -51,9 +51,53 @@ sign flag, not with `strtod`:
 - `-0` is preserved.
 
 The crate reproduces this parser (`parse_last_ds` / `derive_diff`) and rejects
-non-finite, non-integer or 29+-character DERIVE readings at `update` time
-instead of reproducing the oracle CLI's silent 29-character truncation
-(ADR-032; accepted difference documented in `docs/differential-tests.md`).
+non-finite, non-integer or 29+-character DERIVE and COUNTER readings at
+`update` time instead of reproducing the oracle CLI's silent 29-character
+truncation (ADR-032; accepted difference documented in
+`docs/differential-tests.md`).
+
+## `DCOUNTER` parser and format version `0005`
+
+`DCOUNTER` (and `DDERIVE`) do **not** use `rrd_diff`. `update_pdp_prep` calls
+`rrd_strtodbl` on the submitted token and on the stored `last_ds` when
+`last_ds[0] != 'U'`; either conversion failure aborts the update. The
+verified `rrd_strtod` / `rrd_strtodbl` behaviour (`rrd_strtod.c`) is:
+
+- leading ASCII whitespace (`space`, `\t`, `\n`, `\v`, `\f`, `\r`) and an
+  optional `+`/`-` sign are skipped;
+- digits are accumulated in `f64` (`number = number * 10 + digit`), the
+  fractional part extends the digit run and subtracts its digit count from
+  the decimal exponent, and `e`/`E` exponents scale by repeated squaring
+  (`10`, `100`, `10000`, ...); an exponent outside `[-1021, 1024]` returns
+  early without setting `endptr`, so `rrd_strtodbl` reports failure;
+- a token with no digits is retried as a special prefix: `-nan` (negative
+  quiet NaN), `nan` (positive NaN), `inf` (`+∞`) and `-inf` (`-∞`), matched
+  case-insensitively at the start of the string (`nanfoo` and `Infinity` are
+  accepted); `+inf` is rejected;
+- a numeric conversion must consume the whole token (trailing whitespace or
+  bytes are rejected), and a token starting with `U` is handled as unknown
+  before parsing.
+
+The naive digit accumulation differs from a correctly rounded parser for
+several canonical decimal tokens, e.g. `123456789.12345679`,
+`1152921504606846000`, `18014398509481996` and
+`0.00000000000000000001`. The crate reproduces the oracle parser
+(`oracle_strtod` / `parse_special` / `parse_oracle_double`) and reparses the
+canonical decimal token of each typed `f64` reading, so the stored `last_ds`
+and PDP values match the oracle for these precision-loss boundaries.
+`DCOUNTER` resets on direction reversal (`(new > 0 && old > new) ||
+(new < 0 && new > old)` → unknown), while crossing or reaching zero is a
+normal signed difference.
+
+RRDtool 1.11.0 `rrd_create.c` stamps any file containing `DCOUNTER` or
+`DDERIVE` as format version `0005` (`RRD_VERSION5`); the on-disk layout is
+identical to version `0003` (`rrd_open.c` only branches on versions below
+`0003` and rejects versions above `0005`). The crate targets `0003`
+(ADR-0001, ADR-0002): RRDtool reads, updates and fetches crate `0003`
+`DCOUNTER` files identically, and the vendored `javascriptrrd` accepts
+`0003` but rejects `0005`. Differential tests strip `rrd_version` for
+`DCOUNTER` scenarios only (accepted difference #6 in
+`docs/differential-tests.md`).
 
 ## Non-positive `start`
 

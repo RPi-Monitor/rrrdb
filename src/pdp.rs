@@ -24,7 +24,8 @@
 //! [`compute_pdp_new`] delegates to it.
 
 use crate::api::UpdateValue;
-use crate::format::{LAST_DS_LEN, PDP_UNKN_SEC_CNT, PDP_VAL};
+use crate::error::Error;
+use crate::format::{LAST_DS_LEN, NAN_UNKNOWN, PDP_UNKN_SEC_CNT, PDP_VAL};
 use crate::reader::{DsDefInfo, PdpPrepState};
 
 /// Result of `update_pdp_prep` for one DS: the `pdp_new` value
@@ -46,7 +47,7 @@ pub(crate) fn last_ds_text(v: f64) -> String {
 /// Formats a raw submitted value as the `last_ds` string (max 29 chars + NUL
 /// in the file; we keep the shortest round-trip representation and truncate
 /// defensively, like the oracle's `strncpy(..., LAST_DS_LEN - 1)`).
-fn format_last_ds(v: f64) -> String {
+pub(crate) fn format_last_ds(v: f64) -> String {
     let mut s = last_ds_text(v);
     // LAST_DS_LEN is 30 in the file (29 chars + NUL); keep at most 29.
     s.truncate(LAST_DS_LEN - 1);
@@ -132,6 +133,166 @@ pub(crate) fn counter_diff(new: f64, last: f64) -> f64 {
     }
 }
 
+/// DCOUNTER difference (RRDtool 1.11.0 `update_pdp_prep`, DST_DCOUNTER
+/// case). A signed counter may count up or down, but changing direction is a
+/// reset: when the new value is positive and below the old one, or negative
+/// and above the old one, the result is NaN (unknown). Crossing zero and
+/// reaching zero are not resets.
+pub(crate) fn dcounter_diff(new: f64, old: f64) -> f64 {
+    if (new > 0.0 && old > new) || (new < 0.0 && new > old) {
+        f64::NAN
+    } else {
+        new - old
+    }
+}
+
+/// Result of the oracle's naive `rrd_strtod` parser (RRDtool 1.11.0
+/// `rrd_strtod.c`): a converted value and the byte offset where parsing
+/// stopped. `None` means no conversion was performed (`num_digits == 0` or
+/// the exponent range guard returned early without setting `endptr`).
+fn oracle_strtod(s: &str) -> Option<(f64, usize)> {
+    const DBL_MIN_EXP: i64 = -1021;
+    const DBL_MAX_EXP: i64 = 1024;
+
+    let b = s.as_bytes();
+    let mut p = 0;
+    while p < b.len() && matches!(b[p], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        p += 1;
+    }
+
+    let mut negative = false;
+    match b.get(p) {
+        Some(b'-') => {
+            negative = true;
+            p += 1;
+        }
+        Some(b'+') => p += 1,
+        _ => {}
+    }
+
+    let mut number = 0.0f64;
+    let mut exponent: i64 = 0;
+    let mut num_digits: usize = 0;
+    let mut num_decimals: usize = 0;
+
+    while p < b.len() && b[p].is_ascii_digit() {
+        number = number * 10.0 + f64::from(b[p] - b'0');
+        p += 1;
+        num_digits += 1;
+    }
+
+    if p < b.len() && b[p] == b'.' {
+        p += 1;
+        while p < b.len() && b[p].is_ascii_digit() {
+            number = number * 10.0 + f64::from(b[p] - b'0');
+            p += 1;
+            num_digits += 1;
+            num_decimals += 1;
+        }
+        exponent = exponent.saturating_sub(num_decimals as i64);
+    }
+
+    if num_digits == 0 {
+        return None;
+    }
+
+    if negative {
+        number = -number;
+    }
+
+    if p < b.len() && (b[p] == b'e' || b[p] == b'E') {
+        p += 1;
+        let mut exp_negative = false;
+        match b.get(p) {
+            Some(b'-') => {
+                exp_negative = true;
+                p += 1;
+            }
+            Some(b'+') => p += 1,
+            _ => {}
+        }
+        let mut n: i64 = 0;
+        while p < b.len() && b[p].is_ascii_digit() {
+            n = n.saturating_mul(10).saturating_add(i64::from(b[p] - b'0'));
+            p += 1;
+        }
+        if exp_negative {
+            exponent = exponent.saturating_sub(n);
+        } else {
+            exponent = exponent.saturating_add(n);
+        }
+    }
+
+    if !(DBL_MIN_EXP..=DBL_MAX_EXP).contains(&exponent) {
+        return None;
+    }
+
+    let mut p10 = 10.0f64;
+    let mut n = exponent.unsigned_abs();
+    while n != 0 {
+        if n & 1 != 0 {
+            if exponent < 0 {
+                number /= p10;
+            } else {
+                number *= p10;
+            }
+        }
+        n >>= 1;
+        p10 *= p10;
+    }
+
+    Some((number, p))
+}
+
+/// Oracle `parse_special` (RRDtool 1.11.0 `rrd_strtod.c`): case-insensitive
+/// prefix matches for non-finite tokens, tried only when `rrd_strtod` did
+/// not convert any digits. Returns the same NaN/infinity signs as the oracle.
+fn parse_special(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    let starts =
+        |prefix: &[u8]| b.len() >= prefix.len() && b[..prefix.len()].eq_ignore_ascii_case(prefix);
+    if starts(b"-nan") {
+        Some(NAN_UNKNOWN)
+    } else if starts(b"nan") {
+        Some(f64::NAN)
+    } else if starts(b"inf") {
+        Some(f64::INFINITY)
+    } else if starts(b"-inf") {
+        Some(f64::NEG_INFINITY)
+    } else {
+        None
+    }
+}
+
+/// Reproduces `rrd_strtodbl(...) == 2`: the whole string must be consumed by
+/// the naive `rrd_strtod` parser, or match a special token when no digits
+/// were converted. Returns `None` on the oracle's conversion error paths.
+fn parse_oracle_double(s: &str) -> Option<f64> {
+    match oracle_strtod(s) {
+        Some((value, end)) if end == s.len() => Some(value),
+        Some(_) => None,
+        None => parse_special(s),
+    }
+}
+
+/// Parses the submitted and previous DCOUNTER readings like the oracle
+/// `update_pdp_prep` does. Either conversion failure aborts the update in
+/// RRDtool: a bad submitted token is a caller-specification error, while an
+/// unparseable stored `last_ds` means the file cannot be updated.
+pub(crate) fn parse_dcounter_values(new_text: &str, old_text: &str) -> Result<(f64, f64), Error> {
+    let newval = parse_oracle_double(new_text).ok_or_else(|| {
+        Error::InvalidSpec(format!(
+            "DCOUNTER value '{new_text}' cannot be converted to a double"
+        ))
+    })?;
+    let oldval = parse_oracle_double(old_text).ok_or_else(|| {
+        Error::CorruptFile(format!(
+            "DCOUNTER last_ds '{old_text}' cannot be converted to a double"
+        ))
+    })?;
+    Ok((newval, oldval))
+}
+
 /// Computes `pdp_new` and the new `last_ds` for one DS (rrdtool 1.11.0
 /// `update_pdp_prep`).
 ///
@@ -144,13 +305,13 @@ pub fn compute_pdp_new(
     pdp: &PdpPrepState,
     value: UpdateValue,
     interval: f64,
-) -> PdpNew {
-    let (_, pdp_new) = crate::unknown::decide_pdp(ds, pdp, value, interval);
+) -> Result<PdpNew, Error> {
+    let (_, pdp_new) = crate::unknown::decide_pdp(ds, pdp, value, interval)?;
     let last_ds = match value {
         UpdateValue::Unknown => "U".to_string(),
         UpdateValue::Value(v) => format_last_ds(v),
     };
-    PdpNew { pdp_new, last_ds }
+    Ok(PdpNew { pdp_new, last_ds })
 }
 
 /// Processes one update that crossed `elapsed_pdp_st` step boundaries
@@ -288,6 +449,16 @@ mod tests {
         }
     }
 
+    fn dcounter_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
+        DsDefInfo {
+            name: "dcnt".into(),
+            ds_type: DsType::DCounter,
+            heartbeat,
+            min,
+            max,
+        }
+    }
+
     fn fresh_pdp() -> PdpPrepState {
         PdpPrepState {
             last_ds: "U".into(),
@@ -303,6 +474,17 @@ mod tests {
             last_ds: last_ds.into(),
             scratch,
         }
+    }
+
+    /// Test wrapper around the fallible production function: existing tests
+    /// exercise valid inputs; error-path tests call `super::compute_pdp_new`.
+    fn compute_pdp_new(
+        ds: &DsDefInfo,
+        pdp: &PdpPrepState,
+        value: UpdateValue,
+        interval: f64,
+    ) -> PdpNew {
+        super::compute_pdp_new(ds, pdp, value, interval).unwrap()
     }
 
     // --- parse_last_ds ---
@@ -401,6 +583,10 @@ mod tests {
         // diff = 2^32 + 2^64 - 2^64 = 2^32
         let result = counter_diff(4294967296.0, 18446744073709551616.0);
         assert_eq!(result, 4294967296.0);
+        // Zero after a large baseline (beyond the 32-bit range) still takes
+        // the 64-bit wrap branch: 0 + 2^64 >= last.
+        let result = counter_diff(0.0, 8589934592.0);
+        assert_eq!(result, COUNTER_WRAP_64 - 8589934592.0);
     }
 
     #[test]
@@ -910,5 +1096,400 @@ mod tests {
         let pdp = pdp_with("U", f64::NAN, f64::NAN);
         let st = simple_update(&pdp, "U".into(), 5.0, f64::NAN);
         assert_eq!(st.scratch[PDP_UNKN_SEC_CNT], 5.0);
+    }
+
+    // --- DCOUNTER ---
+
+    #[test]
+    fn dcounter_diff_direction_reversal_is_nan_and_zero_crossing_is_allowed() {
+        // Positive counter counting up.
+        assert_eq!(dcounter_diff(10.5, 10.0), 0.5);
+        // Positive counter decreasing is a reset.
+        assert!(dcounter_diff(10.0, 10.5).is_nan());
+        // Negative counter becoming more negative counts "up".
+        assert_eq!(dcounter_diff(-10.5, -10.0), -0.5);
+        // Negative counter moving toward zero is a reset.
+        assert!(dcounter_diff(-10.0, -10.5).is_nan());
+        // Crossing zero and reaching zero are not resets.
+        assert_eq!(dcounter_diff(-5.0, 5.0), -10.0);
+        assert_eq!(dcounter_diff(5.0, -5.0), 10.0);
+        assert_eq!(dcounter_diff(0.0, 10.0), -10.0);
+        assert_eq!(dcounter_diff(10.0, 0.0), 10.0);
+        assert_eq!(dcounter_diff(0.0, -10.0), 10.0);
+        assert_eq!(dcounter_diff(-10.0, 0.0), -10.0);
+        assert_eq!(dcounter_diff(0.0, 0.0), 0.0);
+        // Stagnation is known (zero difference), for both signs.
+        assert_eq!(dcounter_diff(10.0, 10.0), 0.0);
+        assert_eq!(dcounter_diff(-10.0, -10.0), 0.0);
+    }
+
+    #[test]
+    fn oracle_strtod_parses_signs_decimals_and_whitespace() {
+        let cases: &[(&str, f64)] = &[
+            ("42", 42.0),
+            ("007", 7.0),
+            ("+5", 5.0),
+            ("-5", -5.0),
+            (" \t\n\x0b\x0c\r42", 42.0),
+            ("1.5", 1.5),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("0", 0.0),
+            ("12.34e-2", 0.1234),
+            ("1e3", 1000.0),
+            ("1E3", 1000.0),
+            ("1e+3", 1000.0),
+            ("1e-3", 0.001),
+            ("1e", 1.0),
+            ("1e+", 1.0),
+            ("1e-", 1.0),
+            ("2e5", 200_000.0),
+            ("1e-5", 1e-5),
+            ("1e4", 10_000.0),
+        ];
+        for &(s, want) in cases {
+            assert_eq!(parse_oracle_double(s), Some(want), "input {s:?}");
+        }
+        assert!(parse_oracle_double("-0").unwrap().is_sign_negative());
+    }
+
+    #[test]
+    fn oracle_strtod_matches_naive_precision_loss() {
+        // The oracle accumulates digits in f64 and scales by repeated
+        // multiplication/division; the result differs from Rust's correctly
+        // rounded parser for these tokens.
+        let cases: &[(&str, u64)] = &[
+            ("100000000000000016", 0x4376_3457_85d8_a000),
+            ("100000000000000020", 0x4376_3457_85d8_a001),
+            ("12345678901234567890", 0x43e5_6a95_319d_63e2),
+            ("0.1234567890123456789", 0x3fbf_9add_3746_f661),
+            ("123456789.12345679", 0x419d_6f34_547e_6b76),
+            ("1152921504606846000", 0x43af_ffff_ffff_fff9),
+            ("0.00000000000000000001", 0x3bc7_9ca1_0c92_4224),
+        ];
+        for &(s, bits) in cases {
+            let got = parse_oracle_double(s).unwrap();
+            assert_eq!(got.to_bits(), bits, "input {s:?}");
+        }
+    }
+
+    #[test]
+    fn oracle_strtod_exponent_range_guard_matches_oracle() {
+        // Within the guard: overflow to infinity / underflow to zero.
+        assert_eq!(parse_oracle_double("1e1024"), Some(f64::INFINITY));
+        assert_eq!(parse_oracle_double("-1e999"), Some(f64::NEG_INFINITY));
+        assert_eq!(parse_oracle_double("1e-1021"), Some(0.0));
+        // Outside the guard: rrd_strtod returns early without setting endptr,
+        // so rrd_strtodbl reports a conversion failure (parse_special fails).
+        assert_eq!(oracle_strtod("1e1025"), None);
+        assert_eq!(oracle_strtod("1e-1022"), None);
+        assert_eq!(parse_oracle_double("1e1025"), None);
+        assert_eq!(parse_oracle_double("1e-1022"), None);
+    }
+
+    #[test]
+    fn oracle_strtod_returns_none_without_digits_or_with_trailing_bytes() {
+        for s in ["", "abc", "-", ".", "+.", "nan"] {
+            assert_eq!(oracle_strtod(s), None, "input {s:?}");
+        }
+        assert_eq!(oracle_strtod("42x"), Some((42.0, 2)));
+        assert_eq!(oracle_strtod(" 42"), Some((42.0, 3)));
+        assert_eq!(oracle_strtod("1e3x"), Some((1000.0, 3)));
+        assert_eq!(oracle_strtod("1e+x"), Some((1.0, 3)));
+        assert_eq!(parse_oracle_double("42"), Some(42.0));
+        assert_eq!(parse_oracle_double("42x"), None);
+        assert_eq!(parse_oracle_double("42 "), None);
+        assert_eq!(parse_oracle_double(" 42 "), None);
+        assert_eq!(parse_oracle_double("5abc"), None);
+        assert_eq!(parse_oracle_double("1e3x"), None);
+        assert_eq!(parse_oracle_double("1e+x"), None);
+    }
+
+    #[test]
+    fn parse_special_matches_oracle_prefixes_and_signs() {
+        let nan = parse_special("NaN").unwrap();
+        assert!(nan.is_nan() && !nan.is_sign_negative());
+        for s in ["nan", "NAN", "nanfoo"] {
+            let v = parse_special(s).unwrap();
+            assert!(v.is_nan() && !v.is_sign_negative(), "input {s:?}");
+        }
+        for s in ["-nan", "-NaN", "-nanfoo"] {
+            assert_eq!(
+                parse_special(s).unwrap().to_bits(),
+                NAN_UNKNOWN.to_bits(),
+                "input {s:?}"
+            );
+        }
+        for s in ["inf", "INF", "Infinity", "infinity", "inf5"] {
+            assert_eq!(parse_special(s), Some(f64::INFINITY), "input {s:?}");
+        }
+        for s in ["-inf", "-INF", "-Infinity"] {
+            assert_eq!(parse_special(s), Some(f64::NEG_INFINITY), "input {s:?}");
+        }
+        for s in ["+inf", "U", "", "garbage", "na", "-n"] {
+            assert_eq!(parse_special(s), None, "input {s:?}");
+        }
+        assert!(parse_oracle_double("nan").unwrap().is_nan());
+        assert_eq!(parse_oracle_double("+inf"), None);
+        assert_eq!(parse_oracle_double("garbage"), None);
+    }
+
+    #[test]
+    fn parse_dcounter_values_reports_new_and_old_conversion_errors() {
+        assert_eq!(parse_dcounter_values("42", "10").unwrap(), (42.0, 10.0));
+        let err = parse_dcounter_values("5abc", "10").unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref m) if m.contains("DCOUNTER value '5abc'")),
+            "got {err:?}"
+        );
+        let err = parse_dcounter_values("10", "garbage").unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("DCOUNTER last_ds 'garbage'")),
+            "got {err:?}"
+        );
+        // New value is parsed first, like the oracle.
+        let err = parse_dcounter_values("5abc", "garbage").unwrap_err();
+        assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn dcounter_first_update_is_unknown_and_starts_with_u_is_baseline() {
+        let ds = dcounter_ds(600, None, None);
+        let r = compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(100.5), 10.0);
+        assert!(r.pdp_new.is_nan());
+        assert_eq!(r.last_ds, "100.5");
+        // The oracle checks last_ds[0] != 'U', not full string equality.
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("Uforeign", 0.0, 0.0),
+            UpdateValue::Value(100.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        assert_eq!(r.last_ds, "100");
+    }
+
+    #[test]
+    fn dcounter_fractional_and_negative_readings() {
+        let ds = dcounter_ds(600, None, None);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("10.5", 0.0, 0.0),
+            UpdateValue::Value(10.75),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, 0.25);
+        assert_eq!(r.last_ds, "10.75");
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("10.5", 0.0, 0.0),
+            UpdateValue::Value(10.25),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("-10", 0.0, 0.0),
+            UpdateValue::Value(-10.5),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, -0.5);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("-10.5", 0.0, 0.0),
+            UpdateValue::Value(-10.25),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+    }
+
+    #[test]
+    fn dcounter_zero_crossings_are_known() {
+        let ds = dcounter_ds(600, None, None);
+        let cases = [
+            ("10", 0.0, -10.0),
+            ("0", 10.0, 10.0),
+            ("-10", 0.0, 10.0),
+            ("0", -10.0, -10.0),
+            ("5", -5.0, -10.0),
+            ("-5", 5.0, 10.0),
+            ("0", 0.0, 0.0),
+        ];
+        for (old, new, want) in cases {
+            let r = compute_pdp_new(&ds, &pdp_with(old, 0.0, 0.0), UpdateValue::Value(new), 10.0);
+            assert_eq!(r.pdp_new, want, "old={old} new={new}");
+        }
+    }
+
+    #[test]
+    fn dcounter_reparses_canonical_token_with_oracle_precision() {
+        let ds = dcounter_ds(600, None, None);
+        // Oracle naive parse of "123456789.12345679" is one ulp above the
+        // Rust-parsed f64; the next canonical token "123456789.1234568"
+        // parses one ulp below it, so the oracle sees a positive decrease
+        // (reset → NaN) even though the typed f64 values increase.
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("123456789.12345679", 0.0, 0.0),
+            UpdateValue::Value(123456789.1234568),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        // The reverse direction is an increase, with the oracle's exact diff.
+        let want = f64::from_bits(0x419d_6f34_547e_6b76) - f64::from_bits(0x419d_6f34_547e_6b75);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("123456789.1234568", 0.0, 0.0),
+            UpdateValue::Value(123456789.12345679),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, want);
+        // Large integer tokens above 2^53 lose precision in the oracle parser.
+        let want = f64::from_bits(0x43af_ffff_ffff_fffe) - f64::from_bits(0x43af_ffff_ffff_fff9);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("1152921504606846000", 0.0, 0.0),
+            UpdateValue::Value(1152921504606846800.0),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, want);
+    }
+
+    #[test]
+    fn dcounter_above_2_53_integer_steps_are_exact_in_f64() {
+        let ds = dcounter_ds(600, None, None);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("9007199254740992", 0.0, 0.0),
+            UpdateValue::Value(9007199254740994.0),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, 2.0);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("9007199254740994", 0.0, 0.0),
+            UpdateValue::Value(9007199254740992.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+    }
+
+    #[test]
+    fn dcounter_bounds_checked_on_rate_and_heartbeat_exceeded() {
+        let ds = dcounter_ds(600, Some(0.0), Some(20.0));
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("100", 0.0, 0.0),
+            UpdateValue::Value(250.0),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, 150.0);
+        let ds_max = dcounter_ds(600, None, Some(10.0));
+        let r = compute_pdp_new(
+            &ds_max,
+            &pdp_with("100", 0.0, 0.0),
+            UpdateValue::Value(250.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        let ds_min = dcounter_ds(600, Some(0.0), None);
+        let r = compute_pdp_new(
+            &ds_min,
+            &pdp_with("0", 0.0, 0.0),
+            UpdateValue::Value(-100.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        let ds_hb = dcounter_ds(20, None, None);
+        let r = compute_pdp_new(
+            &ds_hb,
+            &pdp_with("100", 0.0, 0.0),
+            UpdateValue::Value(250.0),
+            40.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        assert_eq!(r.last_ds, "250");
+    }
+
+    #[test]
+    fn dcounter_unparseable_last_ds_errors_unless_heartbeat_skips_parse() {
+        let ds = dcounter_ds(600, None, None);
+        let err = super::compute_pdp_new(
+            &ds,
+            &pdp_with("garbage", 0.0, 0.0),
+            UpdateValue::Value(10.0),
+            10.0,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("last_ds 'garbage'")),
+            "got {err:?}"
+        );
+        let err = super::compute_pdp_new(
+            &ds,
+            &pdp_with("1e1025", 0.0, 0.0),
+            UpdateValue::Value(10.0),
+            10.0,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
+        // Heartbeat exceeded forces last_ds to "U" before parsing.
+        let ds_hb = dcounter_ds(20, None, None);
+        let r = super::compute_pdp_new(
+            &ds_hb,
+            &pdp_with("garbage", 0.0, 0.0),
+            UpdateValue::Value(10.0),
+            40.0,
+        )
+        .unwrap();
+        assert!(r.pdp_new.is_nan());
+    }
+
+    #[test]
+    fn dcounter_nonfinite_canonical_tokens_match_oracle_specials() {
+        let ds = dcounter_ds(600, None, None);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("10", 0.0, 0.0),
+            UpdateValue::Value(f64::INFINITY),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, f64::INFINITY);
+        assert_eq!(r.last_ds, "inf");
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("10", 0.0, 0.0),
+            UpdateValue::Value(f64::NEG_INFINITY),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, f64::NEG_INFINITY);
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("10", 0.0, 0.0),
+            UpdateValue::Value(f64::NAN),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("NaN", 0.0, 0.0),
+            UpdateValue::Value(10.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("inf", 0.0, 0.0),
+            UpdateValue::Value(10.0),
+            10.0,
+        );
+        assert!(r.pdp_new.is_nan());
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("-inf", 0.0, 0.0),
+            UpdateValue::Value(10.0),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, f64::INFINITY);
     }
 }

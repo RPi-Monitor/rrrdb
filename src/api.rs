@@ -20,9 +20,9 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 
 /// Data source type (ADR-0003). All seven RRDtool DS types are represented;
-/// `Gauge`, `Derive` and `Counter` have PDP computation implemented. The
-/// others are accepted by [`std::str::FromStr`] (round-trip with
-/// [`DsType::as_str`]) but rejected by [`DataSourceSpec::validate`] with
+/// `Gauge`, `Derive`, `Counter` and `DCounter` have PDP computation
+/// implemented. The others are accepted by [`std::str::FromStr`] (round-trip
+/// with [`DsType::as_str`]) but rejected by [`DataSourceSpec::validate`] with
 /// [`Error::UnsupportedDsType`] until their PDP semantics are implemented and
 /// differentially tested.
 ///
@@ -38,7 +38,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | — |
 /// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | — |
 /// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection | ✓ |
-/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; decreasing → U (no wrap) | — |
+/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no wrap) | ✓ |
 /// | `COMPUTE` | RPN expression over the other DS PDPs of the same file | — |
 ///
 /// Each future type must arrive with its own PDP semantics tests **and** a
@@ -63,6 +63,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// assert!(DsType::Gauge.is_supported());
 /// assert!(DsType::Derive.is_supported());
 /// assert!(DsType::Counter.is_supported());
+/// assert!(DsType::DCounter.is_supported());
 /// assert!(!DsType::Absolute.is_supported());
 /// # Ok::<(), Error>(())
 /// ```
@@ -78,7 +79,8 @@ pub enum DsType {
     DDerive,
     /// Counter with 32/64-bit wrap-around detection (`COUNTER`).
     Counter,
-    /// Counter in double precision, no wrap-around detection (`DCOUNTER`).
+    /// Signed counter in double precision, reset on direction reversal
+    /// (`DCOUNTER`), no wrap-around detection.
     DCounter,
     /// RPN expression over other DS PDPs (`COMPUTE`).
     Compute,
@@ -100,11 +102,14 @@ impl DsType {
 
     /// Whether this DS type has PDP computation implemented.
     ///
-    /// Returns `true` for `Gauge`, `Derive` and `Counter`. Types returning
-    /// `false` are rejected by [`DataSourceSpec::validate`] with
+    /// Returns `true` for `Gauge`, `Derive`, `Counter` and `DCounter`. Types
+    /// returning `false` are rejected by [`DataSourceSpec::validate`] with
     /// [`Error::UnsupportedDsType`].
     pub fn is_supported(&self) -> bool {
-        matches!(self, DsType::Gauge | DsType::Derive | DsType::Counter)
+        matches!(
+            self,
+            DsType::Gauge | DsType::Derive | DsType::Counter | DsType::DCounter
+        )
     }
 }
 
@@ -242,8 +247,7 @@ impl DataSourceSpec {
     /// when `heartbeat` is zero or exceeds the native `unsigned long` range;
     /// when a bound is NaN; or when both bounds are set and `min >= max`.
     /// Returns [`Error::UnsupportedDsType`] when the DS type has no PDP
-    /// computation implemented yet (only `Gauge` and `Derive` are supported;
-    /// see [`DsType::is_supported`]).
+    /// computation implemented yet (see [`DsType::is_supported`]).
     ///
     /// # Example
     ///
@@ -351,11 +355,12 @@ impl ArchiveSpec {
 
 /// A value submitted to `update`: either a known measurement or unknown (`U`).
 ///
-/// A `Value(f64)` for a `DERIVE` data source must be a finite integer whose
-/// signed decimal form fits in 29 characters, like the oracle CLI's "simple
-/// signed integer" readings; `update` rejects the other cases with
-/// [`Error::InvalidSpec`] (P102). `GAUGE` readings
-/// are not restricted.
+/// A `Value(f64)` for a `DERIVE` or `COUNTER` data source must be a finite
+/// integer whose signed decimal form fits in 29 characters, like the oracle
+/// CLI's "simple signed integer" readings; `update` rejects the other cases
+/// with [`Error::InvalidSpec`] (P102). A `DCOUNTER` reading may be fractional
+/// (or non-finite) but its canonical decimal form must also fit in 29
+/// characters. `GAUGE` readings are not restricted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UpdateValue {
     /// Known measurement.
@@ -658,11 +663,10 @@ mod tests {
     #[test]
     fn unimplemented_ds_types_are_rejected_by_validation() {
         // FromStr accepts all types, but DataSourceSpec::validate rejects
-        // types without PDP computation (Gauge, Derive and Counter are supported).
+        // types without PDP computation.
         for (name, variant) in [
             ("ABSOLUTE", DsType::Absolute),
             ("DDERIVE", DsType::DDerive),
-            ("DCOUNTER", DsType::DCounter),
             ("COMPUTE", DsType::Compute),
         ] {
             let mut spec = ds("value");
@@ -677,7 +681,12 @@ mod tests {
 
     #[test]
     fn supported_ds_types_pass_validation() {
-        for variant in [DsType::Gauge, DsType::Derive, DsType::Counter] {
+        for variant in [
+            DsType::Gauge,
+            DsType::Derive,
+            DsType::Counter,
+            DsType::DCounter,
+        ] {
             let mut spec = ds("value");
             spec.ds_type = variant;
             assert!(
