@@ -1233,3 +1233,141 @@ fn derive_seeded_foreign_last_ds_matches_oracle() {
         assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
     }
 }
+
+// ============================================================================
+// COUNTER data source type (issue #14)
+// ============================================================================
+
+/// COUNTER first update: PDP = U (no baseline), same as DERIVE.
+#[test]
+fn counter_first_update_matches_oracle() {
+    let dir = temp_dir("p50", "counter_first");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cf",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]), // NaN: no previous
+            (BASE + 20, vec!["250".into()]), // rate 15
+            (BASE + 30, vec!["250".into()]), // stagnation: rate 0
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter first updates info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "counter fetch",
+    );
+}
+
+/// COUNTER 32-bit wrap: v_prev near 2^32, v small → wrap detected.
+#[test]
+fn counter_32bit_wrap_matches_oracle() {
+    let dir = temp_dir("p50", "counter_wrap32");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cw32",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["4294967200".into()]), // baseline: 2^32 - 96
+            (BASE + 20, vec!["100".into()]),        // wrap: diff = 196
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter 32-bit wrap info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 30,
+        10,
+        "counter 32-bit wrap fetch",
+    );
+}
+
+/// COUNTER interleaved U: U breaks the baseline chain, next value is unknown.
+#[test]
+fn counter_interleaved_unknown_matches_oracle() {
+    let dir = temp_dir("p50", "counter_u");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cu",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]), // baseline
+            (BASE + 20, vec!["250".into()]), // rate 15
+            (BASE + 30, vec!["U".into()]),   // unknown, breaks chain
+            (BASE + 40, vec!["400".into()]), // no previous → NaN
+            (BASE + 50, vec!["500".into()]), // rate 10
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter interleaved U info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "counter interleaved U fetch",
+    );
+}
+
+/// COUNTER min/max bounds are checked on the computed rate.
+#[test]
+fn counter_bounds_match_oracle() {
+    let dir = temp_dir("p50", "counter_bounds");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cb",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, Some(0.0), Some(20.0))],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]), // baseline
+            (BASE + 20, vec!["250".into()]), // rate 15, within [0, 20]
+            (BASE + 30, vec!["400".into()]), // rate 15, within [0, 20]
+            (BASE + 40, vec!["700".into()]), // rate 30 > max 20 → NaN
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter bounds info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 50,
+        10,
+        "counter bounds fetch",
+    );
+}
