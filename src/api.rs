@@ -25,17 +25,16 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 ///
 /// The remaining documented RRDtool DS types are **not implemented in V1** and
 /// are rejected by [`std::str::FromStr`] with [`Error::UnsupportedDsType`] (never treated
-/// as `GAUGE`). Their documented PDP semantics (rrdcreate documentation) are
-/// **indicative**, pending the P200 probes — the upstream documentation and the
-/// oracle prevail over this table:
+/// as `GAUGE`). Their verified PDP semantics (probed against the RRDtool 1.11.0
+/// oracle) are documented in [`docs/ds-types.md`](../docs/ds-types.md):
 ///
-/// | Type | PDP semantics |
+/// | Type | PDP semantics (verified) |
 /// |---|---|
 /// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection |
-/// | `DCOUNTER` | same as `COUNTER`, wrap-around handled in double precision |
-/// | `ABSOLUTE` | rate = (v − v_prev) / Δt, no wrap-around detection |
+/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; decreasing → U (no wrap) |
+/// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time), **not** (v − v_prev) / Δt |
 /// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative |
-/// | `COMPUTE` | RPN expression over the other DS of the same file |
+/// | `COMPUTE` | RPN expression over the other DS PDPs of the same file |
 ///
 /// Each future type must arrive with its own PDP semantics tests **and** a
 /// differential comparison against the rrdtool oracle before being accepted;
