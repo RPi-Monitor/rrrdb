@@ -78,9 +78,22 @@ Un accord sur le principe ne vaut pas validation du texte. Chaque décision occu
 ## 8. Commits
 
 - Un commit atomique par unité logique, sans mélanger des changements non liés.
-- Les commits font partie du travail d’implémentation (modèle Matt Pocock : `@implement` commit ses changements, la validation passe par `@code-review` / PR).
-- Un changement de conception ou une décision d’architecture hors du périmètre d’une issue exige un accord explicite de l’utilisateur, et l’ADR correspondante suit la procédure du §7.
 - Un commit porte une seule unité logique : un refactor ne mélange ni nettoyage de style ni remappage de liens extérieurs. Les corrections issues de la revue suivent dans le même commit ou dans un commit `fix:` distinct.
+- Un changement de conception ou une décision d’architecture hors du périmètre d’une issue exige un accord explicite de l’utilisateur, et l’ADR correspondante suit la procédure du §7.
+
+### Workflow branches + PR
+
+Tout travail sur une issue se fait sur une **branche dédiée**, jamais directement sur `main` :
+
+1. `git checkout main && git pull`
+2. `git checkout -b feat/issue-N-slug` (préfixes : `feat/`, `fix/`, `docs/`, `chore/`)
+3. `@implement` implémente et commit sur la branche
+4. `git push -u origin feat/issue-N-slug`
+5. Créer la PR (`gh pr create --title "..." --body "..."`)
+6. `@code-review` relit la PR (axes Standards + Spec)
+7. Merge via la PR
+
+La règle de protection de branche sur `main` (créée, active au passage du repo en public) rendra cette étape obligatoire : PR + status checks requis avant merge.
 
 ## Agent skills
 
