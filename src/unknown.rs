@@ -91,11 +91,8 @@ pub(crate) fn decide_pdp(
             let pdp_new = derive_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
-        // Invariant: `plan_update` (src/update.rs) rejects files containing
-        // DS types without PDP computation via `Error::UnsupportedDsType`
-        // before calling `compute_pdp_new`. `DataSourceSpec::validate`
-        // enforces the same for `create`. These arms are therefore
-        // unreachable in production.
+        // Invariant: validation (DataSourceSpec::validate, plan_update)
+        // rejects unimplemented types before compute_pdp_new is called.
         DsType::Absolute
         | DsType::DDerive
         | DsType::Counter

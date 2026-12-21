@@ -50,7 +50,6 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// ```
 /// use rrrdb::{DsType, Error};
 ///
-/// // Round-trip for all seven RRDtool types
 /// assert_eq!("GAUGE".parse::<DsType>()?, DsType::Gauge);
 /// assert_eq!("DERIVE".parse::<DsType>()?, DsType::Derive);
 /// assert_eq!("ABSOLUTE".parse::<DsType>()?, DsType::Absolute);
@@ -60,7 +59,6 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// assert_eq!("COMPUTE".parse::<DsType>()?, DsType::Compute);
 /// assert_eq!(DsType::Counter.as_str(), "COUNTER");
 ///
-/// // Only Gauge and Derive pass spec validation
 /// assert!(DsType::Gauge.is_supported());
 /// assert!(DsType::Derive.is_supported());
 /// assert!(!DsType::Counter.is_supported());
@@ -68,19 +66,12 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsType {
-    /// Absolute value at each step (`GAUGE`).
     Gauge,
-    /// Rate computed from a monotonically increasing counter (`DERIVE`).
     Derive,
-    /// Absolute value divided by elapsed time (`ABSOLUTE`).
     Absolute,
-    /// Derive in double precision, may be negative (`DDERIVE`).
     DDerive,
-    /// Counter with 32/64-bit wrap-around detection (`COUNTER`).
     Counter,
-    /// Counter in double precision, no wrap-around detection (`DCOUNTER`).
     DCounter,
-    /// RPN expression over other DS PDPs (`COMPUTE`).
     Compute,
 }
 

@@ -31,10 +31,7 @@ pub struct DsDefInfo {
     /// DS name (`ds_nam[20]`), validated like `create`: 1..=19 bytes from
     /// `[A-Za-z0-9_-]`.
     pub name: String,
-    /// DS type. The reader parses any RRDtool type name (round-trip via
-    /// [`DsType::from_str`]); [`DsType::is_supported`] indicates whether PDP
-    /// computation is implemented. `update` rejects files with unsupported
-    /// types via [`Error::UnsupportedDsType`].
+    /// DS type as stored in the file (`dst[20]`).
     pub ds_type: DsType,
     /// Heartbeat in seconds.
     pub heartbeat: u64,
@@ -932,8 +929,6 @@ mod tests {
 
     #[test]
     fn from_bytes_accepts_all_ds_types() {
-        // The reader parses any RRDtool DS type name (round-trip via FromStr).
-        // Update rejects files with unimplemented types via plan_update.
         for type_name in [
             "GAUGE", "DERIVE", "ABSOLUTE", "DDERIVE", "COUNTER", "DCOUNTER", "COMPUTE",
         ] {
