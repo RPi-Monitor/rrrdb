@@ -5,6 +5,15 @@ oracle. This file records behaviours verified against it that are not
 architectural decisions; the decisions live in [`docs/adr/`](adr/) and the
 differential protocol in [`docs/differential-tests.md`](differential-tests.md).
 
+## Data source type semantics
+
+The verified PDP semantics, on-disk storage and reader behaviour for all
+seven RRDtool data source types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`,
+`COUNTER`, `DCOUNTER`, `COMPUTE`) are documented in
+[`docs/ds-types.md`](ds-types.md). That document supersedes the indicative
+table previously present in `src/api.rs` (P22), which contained an
+inaccuracy on `ABSOLUTE` (it is `v / Δt`, not `(v − v_prev) / Δt`).
+
 ## Binary layout
 
 Verified by byte-for-byte comparison with
