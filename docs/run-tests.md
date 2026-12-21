@@ -108,7 +108,10 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
   i686 coverage (100 % lines/branches gate);
 - **mutants-targeted** job: `cargo-mutants 27.1.0 --locked` runs only on the
   `src/*.rs` files changed by the push/PR (skipped when there are none),
-  with the triage gate (`scripts/check-mutant-triage.sh`).
+  with the triage gate (`scripts/check-mutant-triage.sh`);
+- **mutants-i686** job: `cargo-mutants 27.1.0 --locked` with the 32-bit link
+  files (`gcc-multilib`), then `./scripts/run-mutants-i686.sh` — the scoped
+  i686 mutation campaign on `src/format.rs`, with the same triage gate.
 
 The **full** mutation campaign is off the PR path: the `mutants-full` job
 runs the complete `./scripts/generate-reports.sh` nightly (cron, 03:23 UTC)

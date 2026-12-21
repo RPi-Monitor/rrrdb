@@ -175,8 +175,9 @@ coverage and mutation reports, and triages every survivor/timeout in
 [`mutation-triage.md`](mutation-triage.md).
 
 The scoped i686 campaign kills the width-dependent `read_time_t` mutants
-that are equivalent on x86_64; the full i686 campaign is available locally
-with `--full`.
+that are equivalent on x86_64 and reuses the same triage gate
+(`scripts/check-mutant-triage.sh`); the full i686 campaign is available
+locally with `--full`.
 
 The exact commands and branch-coverage support must be validated against the
 pinned toolchain. Do not copy an unverified command into a CI badge as proof.
@@ -189,11 +190,11 @@ GitHub Pro):
 
 1. **Require a pull request before merging** on `main`.
 2. **Require status checks to pass before merging**, with these required
-   checks (the CI job names from `.github/workflows/ci.yml`):
-   - `quality` — fmt, clippy, tests
-   - `coverage` — combined coverage (100% gate)
-   - `mutants-targeted` — targeted mutants on changed src files
-   - `mutants-i686` — i686 mutation campaign (scoped)
+   checks (the job `name:` values from `.github/workflows/ci.yml`):
+   - `fmt, clippy, tests`
+   - `combined coverage (100% gate)`
+   - `targeted mutants on changed src files`
+   - `i686 mutation campaign (scoped)`
 3. **Do not allow bypassing the above settings**.
 
 ## 7. Mutant triage process
