@@ -456,9 +456,13 @@ pub fn differential_fetch(
     (parse_fetch(&of), parse_fetch(&mf))
 }
 
-/// Compares two f64 values with NaN equality and a relative epsilon.
+/// Compares two f64 values with NaN and infinity equality and a relative epsilon.
 pub fn assert_approx_eq(a: f64, b: f64, ctx: &str) {
     if a.is_nan() && b.is_nan() {
+        return;
+    }
+    if a.is_infinite() || b.is_infinite() {
+        assert_eq!(a, b, "{ctx}");
         return;
     }
     let tol = 1e-9 * a.abs().max(b.abs()).max(1.0);

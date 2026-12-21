@@ -1860,3 +1860,238 @@ fn dcounter_nonfinite_readings_match_oracle() {
         assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
     }
 }
+
+// --- ABSOLUTE differential tests ---
+
+/// ABSOLUTE computes `v / Δt` from the very first update, with no baseline:
+/// decreasing, negative, zero, fractional readings and `U` before/after all
+/// match RRDtool 1.11.0 (including `rrd_version = "0003"`).
+#[test]
+fn absolute_first_decreasing_u_and_values_match_oracle() {
+    let dir = temp_dir("p50", "absolute_basic");
+    let (oracle, ours) = create_both(
+        &dir,
+        "abs",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]),
+            (BASE + 20, vec!["50".into()]),
+            (BASE + 30, vec!["U".into()]),
+            (BASE + 40, vec!["80".into()]),
+            (BASE + 50, vec!["-20".into()]),
+            (BASE + 60, vec!["0".into()]),
+            (BASE + 70, vec!["12.5".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute basic info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 80,
+        10,
+        "absolute basic fetch",
+    );
+
+    let dir = temp_dir("p50", "absolute_u_first");
+    let (oracle, ours) = create_both(
+        &dir,
+        "absu",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["U".into()]),
+            (BASE + 20, vec!["40".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute U-first info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 30,
+        10,
+        "absolute U-first fetch",
+    );
+}
+
+/// ABSOLUTE checks min/max bounds against the computed rate `v / Δt` and
+/// treats `interval > heartbeat` as unknown while keeping `interval == heartbeat`
+/// valid.
+#[test]
+fn absolute_bounds_and_heartbeat_match_oracle() {
+    let dir = temp_dir("p50", "absolute_bounds");
+    let (oracle, ours) = create_both(
+        &dir,
+        "absb",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 600, Some(2.0), Some(5.0))],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10".into()]),
+            (BASE + 20, vec!["20".into()]),
+            (BASE + 30, vec!["50".into()]),
+            (BASE + 40, vec!["80".into()]),
+            (BASE + 60, vec!["100".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute bounds info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 70,
+        10,
+        "absolute bounds fetch",
+    );
+
+    let dir = temp_dir("p50", "absolute_heartbeat");
+    let (oracle, ours) = create_both(
+        &dir,
+        "abshb",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 20, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 20, vec!["100".into()]),
+            (BASE + 40, vec!["80".into()]),
+            (BASE + 61, vec!["90".into()]),
+            (BASE + 71, vec!["U".into()]),
+            (BASE + 81, vec!["50".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute heartbeat info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 90,
+        10,
+        "absolute heartbeat fetch",
+    );
+}
+
+/// ABSOLUTE partial-step updates use the JKammler proportional split and
+/// multi-step time jumps spread the constant rate `v / Δt_actual` across every
+/// intervening step.
+#[test]
+fn absolute_partial_steps_and_time_jump_match_oracle() {
+    let dir = temp_dir("p50", "absolute_partial");
+    let (oracle, ours) = create_both(
+        &dir,
+        "absp",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 5, vec!["100".into()]),
+            (BASE + 15, vec!["200".into()]),
+            (BASE + 25, vec!["50".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute partial info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 30,
+        10,
+        "absolute partial fetch",
+    );
+
+    let dir = temp_dir("p50", "absolute_time_jump");
+    let (oracle, ours) = create_both(
+        &dir,
+        "absj",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]),
+            (BASE + 100, vec!["200".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute time jump info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "absolute time jump fetch",
+    );
+}
+
+/// Canonical non-finite ABSOLUTE readings (`inf`, `-inf`, `NaN`) match
+/// RRDtool 1.11.0, including the resulting `value = NaN` after `post_int = 0`.
+#[test]
+fn absolute_nonfinite_readings_match_oracle() {
+    let dir = temp_dir("p50", "absolute_nonfinite");
+    let (oracle, ours) = create_both(
+        &dir,
+        "absnf",
+        BASE,
+        10,
+        &[ds_spec("abs", DsType::Absolute, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["inf".into()]),
+            (BASE + 20, vec!["-inf".into()]),
+            (BASE + 30, vec!["NaN".into()]),
+            (BASE + 40, vec!["10".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "absolute nonfinite info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 50,
+        10,
+        "absolute nonfinite fetch",
+    );
+}

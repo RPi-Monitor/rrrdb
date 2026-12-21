@@ -57,6 +57,8 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | `DCOUNTER` direction reversals, zero crossings, bounds and heartbeat | `dcounter_first_update_and_direction_reversals_match_oracle`, `dcounter_bounds_and_heartbeat_match_oracle`, `dcounter_interleaved_unknown_matches_oracle` |
 | `DCOUNTER` values above 2^53, precision loss and 29-char boundary | `dcounter_above_2_53_and_precision_loss_match_oracle`, `dcounter_29_char_boundary_matches_oracle`, `dcounter_overlong_value_rejected_by_crate`, `dcounter_nonfinite_readings_match_oracle` |
 | `DCOUNTER` seeded foreign `last_ds` and error parity | `dcounter_seeded_foreign_last_ds_matches_oracle`, `dcounter_unparseable_foreign_last_ds_rejected_by_both`, `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle` |
+| `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |
+| `ABSOLUTE` partial steps, time jump and non-finite readings | `absolute_partial_steps_and_time_jump_match_oracle`, `absolute_nonfinite_readings_match_oracle` |
 
 The five RRA families are the RPi-Monitor profiles:
 `(pdp_cnt, rows)` = (1, 8640), (6, 2880), (60, 2016), (180, 1488),
@@ -173,3 +175,15 @@ including special tokens and unparseable baselines
 `dcounter_unparseable_foreign_last_ds_rejected_by_both`,
 `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle`), and
 non-finite canonical readings (`dcounter_nonfinite_readings_match_oracle`).
+
+`ABSOLUTE` mirrors the oracle's `DST_ABSOLUTE` branch (`rate = v / Δt`,
+`pdp_new = v`, no baseline needed so `last_ds` is never read back): the suite
+compares both `rrdtool info` (including `rrd_version = "0003"`) and
+`rrdtool fetch` across first values, decreasing/negative/zero/fractional
+readings and `U` before/after
+(`absolute_first_decreasing_u_and_values_match_oracle`), rate-based min/max
+bounds and heartbeat boundaries
+(`absolute_bounds_and_heartbeat_match_oracle`), partial-step JKammler splits
+and multi-step time jumps
+(`absolute_partial_steps_and_time_jump_match_oracle`), and canonical non-finite
+readings (`absolute_nonfinite_readings_match_oracle`).

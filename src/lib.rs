@@ -15,8 +15,8 @@
 //!   rejected (big-endian at compile time).
 //! - **Data source types**: all seven RRDtool types are represented in
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
-//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `COUNTER` and `DCOUNTER`
-//!   have PDP computation implemented (ADR-0003); the others are accepted by
+//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER` and
+//!   `DCOUNTER` have PDP computation (ADR-0003); the others are accepted by
 //!   [`std::str::FromStr`] but rejected by [`DataSourceSpec::validate`] with
 //!   [`Error::UnsupportedDsType`], never treated as `GAUGE`.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`

@@ -3,8 +3,8 @@
 //! `rrd_update.c`).
 //!
 //! The oracle model, verified against the installed oracle (RRDtool 1.11.0):
-//! - `pdp_new = rate * interval` where `interval = at - last_up` (the whole
-//!   elapsed time, in seconds). For `GAUGE`, `rate = value`; for `DERIVE`,
+//! - `pdp_new = rate * interval` where `interval = at - last_up` (seconds).
+//!   `GAUGE`: `rate = value`; `ABSOLUTE`: `rate = value / interval`; `DERIVE`:
 //!   `rate = diff(value, last_ds) / interval` (so `pdp_new` is the raw
 //!   signed diff; mixed-sign values yield NaN like the oracle `rrd_diff`).
 //! - The min/max bounds are checked on the **rate**, not the raw value; an
@@ -459,6 +459,16 @@ mod tests {
         }
     }
 
+    fn absolute_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
+        DsDefInfo {
+            name: "abs".into(),
+            ds_type: DsType::Absolute,
+            heartbeat,
+            min,
+            max,
+        }
+    }
+
     fn fresh_pdp() -> PdpPrepState {
         PdpPrepState {
             last_ds: "U".into(),
@@ -758,6 +768,51 @@ mod tests {
             40.0,
         );
         assert!(r.pdp_new.is_nan());
+    }
+
+    #[test]
+    fn absolute_pdp_new_is_raw_value_and_bounds_check_rate() {
+        let ds = absolute_ds(20, Some(2.0), Some(5.0));
+        // First value with last_ds = "U" yields pdp_new = v directly.
+        let r = compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(40.0), 10.0);
+        assert_eq!(r.pdp_new, 40.0);
+        assert_eq!(r.last_ds, "40");
+
+        // Decreasing value with garbage last_ds still computes v / Δt.
+        let r = compute_pdp_new(
+            &ds,
+            &pdp_with("garbage", 0.0, 0.0),
+            UpdateValue::Value(20.0),
+            10.0,
+        );
+        assert_eq!(r.pdp_new, 20.0);
+        assert_eq!(r.last_ds, "20");
+
+        // Bounds apply to the rate v / Δt (not the raw value).
+        assert!(
+            compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(10.0), 10.0)
+                .pdp_new
+                .is_nan()
+        );
+        assert!(
+            compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(80.0), 10.0)
+                .pdp_new
+                .is_nan()
+        );
+        assert_eq!(
+            compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(100.0), 20.0).pdp_new,
+            100.0
+        );
+
+        // Heartbeat exceeded and submitted U yield NaN.
+        assert!(
+            compute_pdp_new(&ds, &fresh_pdp(), UpdateValue::Value(60.0), 21.0)
+                .pdp_new
+                .is_nan()
+        );
+        let r = compute_pdp_new(&ds, &pdp_with("40", 0.0, 0.0), UpdateValue::Unknown, 10.0);
+        assert!(r.pdp_new.is_nan());
+        assert_eq!(r.last_ds, "U");
     }
 
     #[test]

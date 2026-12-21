@@ -696,11 +696,11 @@ mod tests {
     #[test]
     fn plan_update_rejects_unsupported_ds_type() {
         let mut st = minimal_state();
-        st.ds_defs[0].ds_type = DsType::Absolute;
+        st.ds_defs[0].ds_type = DsType::DDerive;
         let res = resolved(1010, 10, 10);
         let err = plan_update(&st, &res, &[UpdateValue::Value(1.0)]).unwrap_err();
         assert!(
-            matches!(err, Error::UnsupportedDsType(ref t) if t == "ABSOLUTE"),
+            matches!(err, Error::UnsupportedDsType(ref t) if t == "DDERIVE"),
             "got {err:?}"
         );
     }

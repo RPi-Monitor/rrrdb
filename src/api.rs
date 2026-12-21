@@ -20,11 +20,11 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 
 /// Data source type (ADR-0003). All seven RRDtool DS types are represented;
-/// `Gauge`, `Derive`, `Counter` and `DCounter` have PDP computation
-/// implemented. The others are accepted by [`std::str::FromStr`] (round-trip
-/// with [`DsType::as_str`]) but rejected by [`DataSourceSpec::validate`] with
-/// [`Error::UnsupportedDsType`] until their PDP semantics are implemented and
-/// differentially tested.
+/// `Gauge`, `Derive`, `Absolute`, `Counter` and `DCounter` have PDP
+/// computation implemented. The others are accepted by [`std::str::FromStr`]
+/// (round-trip with [`DsType::as_str`]) but rejected by
+/// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`] until their
+/// PDP semantics are implemented and differentially tested.
 ///
 /// # Extension contract (P22)
 ///
@@ -35,7 +35,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// |---|---|---|
 /// | `GAUGE` | value = v | ✓ |
 /// | `DERIVE` | rate = (v − v_prev) / Δt | ✓ |
-/// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | — |
+/// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | ✓ |
 /// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | — |
 /// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection | ✓ |
 /// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no wrap) | ✓ |
@@ -62,9 +62,10 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 ///
 /// assert!(DsType::Gauge.is_supported());
 /// assert!(DsType::Derive.is_supported());
+/// assert!(DsType::Absolute.is_supported());
 /// assert!(DsType::Counter.is_supported());
 /// assert!(DsType::DCounter.is_supported());
-/// assert!(!DsType::Absolute.is_supported());
+/// assert!(!DsType::DDerive.is_supported());
 /// # Ok::<(), Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,13 +103,13 @@ impl DsType {
 
     /// Whether this DS type has PDP computation implemented.
     ///
-    /// Returns `true` for `Gauge`, `Derive`, `Counter` and `DCounter`. Types
-    /// returning `false` are rejected by [`DataSourceSpec::validate`] with
-    /// [`Error::UnsupportedDsType`].
+    /// Returns `true` for `Gauge`, `Derive`, `Absolute`, `Counter` and
+    /// `DCounter`. Types returning `false` are rejected by
+    /// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`].
     pub fn is_supported(&self) -> bool {
         matches!(
             self,
-            DsType::Gauge | DsType::Derive | DsType::Counter | DsType::DCounter
+            DsType::Gauge | DsType::Derive | DsType::Absolute | DsType::Counter | DsType::DCounter
         )
     }
 }
@@ -664,11 +665,7 @@ mod tests {
     fn unimplemented_ds_types_are_rejected_by_validation() {
         // FromStr accepts all types, but DataSourceSpec::validate rejects
         // types without PDP computation.
-        for (name, variant) in [
-            ("ABSOLUTE", DsType::Absolute),
-            ("DDERIVE", DsType::DDerive),
-            ("COMPUTE", DsType::Compute),
-        ] {
+        for (name, variant) in [("DDERIVE", DsType::DDerive), ("COMPUTE", DsType::Compute)] {
             let mut spec = ds("value");
             spec.ds_type = variant;
             let err = spec.validate().unwrap_err();
@@ -684,6 +681,7 @@ mod tests {
         for variant in [
             DsType::Gauge,
             DsType::Derive,
+            DsType::Absolute,
             DsType::Counter,
             DsType::DCounter,
         ] {
