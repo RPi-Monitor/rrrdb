@@ -66,7 +66,8 @@ sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
 ```
 
 The script runs `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`, then the HTML coverage/mutation reports and the multi-architecture
+`cargo test` (unit, integration and rustdoc examples), then the HTML
+coverage/mutation reports and the multi-architecture
 Docker tests (amd64, arm64, arm/v7); `--skip-docker` skips both the expensive
 reports and Docker. It **prints the report to stdout only** (no `.md` file is saved in `reports/`;
 the HTML coverage/mutation reports are written there instead). Exit code: 0 if
@@ -124,6 +125,7 @@ The Docker test image itself is pinned: `debian:bookworm` by digest and the
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
+cargo test --doc  # rustdoc examples only; temporary directories, no rrdtool
 ```
 
 `cargo test` runs:
@@ -131,7 +133,10 @@ cargo test
 - the unit tests of `src/lib.rs`;
 - the integration tests of `tests/integration/` (entry point
   `tests/integration/main.rs`), including the check of the generated file by
-  the `rrdtool info` oracle.
+  the `rrdtool info` oracle;
+- the runnable examples in the public rustdoc. They create and clean up
+  standard temporary directories under `std::env::temp_dir()` and do not need
+  `rrdtool`; `cargo test --doc` runs just this family.
 
 ## Multi-architecture tests (x86_64, arm64, armhf)
 

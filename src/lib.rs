@@ -1,14 +1,134 @@
-//! rrrdb — native Rust crate compatible with the RRDtool file format, for RPi-Monitor.
+//! # rrrdb — native Rust crate compatible with the RRDtool file format
 //!
-//! V1 scope (ADR-0001..0007): writes the standard RRD format version `0003`,
-//! DS types `GAUGE` and `DERIVE`, little-endian architectures (x86_64, i686,
-//! arm64, armhf).
+//! `rrrdb` creates and updates RRD files in the standard binary format
+//! version `0003`. On the supported perimeter, a file produced by this crate
+//! cannot be distinguished from one produced by RRDtool 1.11.0 by the same
+//! operations; accepted differences are documented in
+//! `docs/differential-tests.md`. The crate is a pure library: std-only, no
+//! FFI, no runtime `rrdtool` call, and 100 % safe Rust.
 //!
-//! The binary format itself is modeled by the private [`format`] module.
+//! ## Supported perimeter
+//!
+//! - **Format**: standard RRD version `0003` only, as read by RRDtool 1.11.0
+//!   (test oracle) and the `javascriptrrd` reader embedded in RPi-Monitor 2.13
+//!   (ADR-0001, ADR-0002). Other format versions and big-endian hosts are
+//!   rejected (big-endian at compile time).
+//! - **Data source types**: `GAUGE` and `DERIVE` (ADR-0003). The other RRDtool
+//!   types (`ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`) are not
+//!   implemented yet and are rejected with [`Error::UnsupportedDsType`], never
+//!   treated as `GAUGE`.
+//! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
+//!   ([`ConsolidationFunction`]).
+//! - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf
+//!   (ADR-0006, ADR-0007); the file layout follows the target's native
+//!   `unsigned long` / `time_t` widths.
+//! - **Files**: regular files on disk only; no daemon or `rrdcached` access
+//!   (ADR-0004). `create` and `update` publish a complete temporary file in
+//!   the target directory with an atomic `rename` / `link` (ADR-0018); see
+//!   `docs/update-integrity.md` for the exact guarantees and metadata limits.
+//!
+//! ## Limits and validation
+//!
+//! Specifications are checked by [`CreateSpec::validate`] before any
+//! filesystem access:
+//!
+//! - at least one data source and one archive;
+//! - DS names 1..=[`DS_NAME_MAX_LEN`] (19) bytes from `[A-Za-z0-9_-]`, unique;
+//! - `heartbeat > 0`, non-NaN bounds and `min < max` when both are set;
+//! - `0 <= xff < 1`, `pdp_per_cdp > 0` and `rows > 0`;
+//! - `step > 0` and values fitting the target's native `unsigned long` /
+//!   `time_t` ranges;
+//! - total file size at most [`MAX_FILE_SIZE`] (1 GiB, ADR-0015).
+//!
+//! [`update`] requires exactly one [`UpdateValue`] per data source and a
+//! [`Timestamp`] strictly after the file's `last_up`; a `DERIVE` value must be
+//! a finite integer whose signed decimal form fits in 29 characters.
+//! `Timestamp::Now` uses whole seconds (sub-second updates are not in the
+//! supported perimeter). A non-positive `Timestamp::At(t)` on `create`
+//! behaves like `Timestamp::Now`, matching the oracle CLI.
+//!
+//! ## Errors
+//!
+//! Public operations return a [`Result`] with the typed [`Error`] enum.
+//! [`Error::InvalidSpec`], [`Error::DuplicateDataSource`] and
+//! [`Error::UnsupportedDsType`] report invalid caller input;
+//! [`Error::FileExists`] reports an existing target when `overwrite` is
+//! `false`; [`Error::CorruptFile`] reports unreadable RRD content;
+//! [`Error::InvalidTimestamp`] reports a bad update time; and [`Error::Io`]
+//! wraps filesystem failures. A failed `create` or `update` leaves the target
+//! untouched and removes its temporary file.
+//!
+//! ## Example
+//!
+//! Create an RRD file, update it and read its validated state:
+//!
+//! ```
+//! use std::fs;
+//! use std::path::PathBuf;
+//! use rrrdb::{
+//!     create, update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
+//!     RrdState, Timestamp, UpdateValue,
+//! };
+//!
+//! # fn main() -> Result<(), rrrdb::Error> {
+//! let dir = std::env::temp_dir().join(format!("rrrdb-doc-quickstart-{}", std::process::id()));
+//! let _ = fs::remove_dir_all(&dir);
+//! fs::create_dir_all(&dir)?;
+//! let path: PathBuf = dir.join("temperature.rrd");
+//!
+//! let spec = CreateSpec {
+//!     path: path.clone(),
+//!     start: Timestamp::At(1_700_000_000),
+//!     step: 10,
+//!     data_sources: vec![DataSourceSpec {
+//!         name: "temperature".into(),
+//!         ds_type: DsType::Gauge,
+//!         heartbeat: 600,
+//!         min: None,
+//!         max: None,
+//!     }],
+//!     archives: vec![ArchiveSpec {
+//!         cf: ConsolidationFunction::Average,
+//!         xff: 0.5,
+//!         pdp_per_cdp: 1,
+//!         rows: 8640,
+//!     }],
+//!     overwrite: false,
+//! };
+//!
+//! create(&spec)?;
+//! update(&path, Timestamp::At(1_700_000_010), &[UpdateValue::Value(21.5)])?;
+//!
+//! let state = RrdState::open(&path)?;
+//! assert_eq!(state.ds_cnt, 1);
+//! assert_eq!(state.rra_cnt, 1);
+//! assert_eq!(state.ds_defs[0].name, "temperature");
+//! assert_eq!(state.last_up, 1_700_000_010);
+//!
+//! fs::remove_dir_all(&dir)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## Tests and documentation
+//!
+//! `cargo test` runs unit tests, integration tests and the runnable examples
+//! in this documentation; `cargo test --doc` runs only the examples and needs
+//! no external `rrdtool`. The differential suite compares the crate against
+//! the RRDtool 1.11.0 test oracle; prerequisites and the full reproduction
+//! procedure are in `docs/run-tests.md`, and the test strategy is in
+//! `docs/testing-strategy.md`. See `docs/differential-tests.md`,
+//! `docs/oracle-notes.md`, `docs/implementation-notes.md`,
+//! `docs/portability-resources.md` and `docs/update-integrity.md` for the
+//! detailed behaviour and limits.
+//!
+//! The binary format itself is modeled by the private `format` module.
 
 // P112: the crate is 100 % safe Rust; forbid `unsafe` at compile time
 // (CODING_STANDARDS.md).
 #![forbid(unsafe_code)]
+// Public API documentation is part of the typed contract (CODING_STANDARDS.md).
+#![warn(missing_docs)]
 
 // Target architectures are all little-endian (ADR-007); refuse to compile on
 // big-endian hosts instead of silently writing unreadable files.
@@ -79,6 +199,57 @@ use format::{
 ///
 /// ADR-0005: if the target already exists and `spec.overwrite` is `false`,
 /// fails with [`Error::FileExists`] and leaves the existing file untouched.
+///
+/// # Errors
+///
+/// - [`Error::InvalidSpec`] when [`CreateSpec::validate`] rejects the
+///   specification, including an exceeded [`MAX_FILE_SIZE`] or a value outside
+///   the target's native width/range;
+/// - [`Error::DuplicateDataSource`] when two data sources share a name;
+/// - [`Error::FileExists`] when `spec.overwrite` is `false` and `spec.path`
+///   already exists (including a symlink);
+/// - [`Error::Io`] when the directory or temporary file cannot be accessed,
+///   written or published.
+///
+/// # Example
+///
+/// ```
+/// use std::fs;
+/// use rrrdb::{
+///     create, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp,
+/// };
+///
+/// # fn main() -> Result<(), rrrdb::Error> {
+/// let dir = std::env::temp_dir().join(format!("rrrdb-doc-create-{}", std::process::id()));
+/// # let _ = fs::remove_dir_all(&dir);
+/// fs::create_dir_all(&dir)?;
+/// let path = dir.join("example.rrd");
+/// let spec = CreateSpec {
+///     path: path.clone(),
+///     start: Timestamp::At(1_700_000_000),
+///     step: 10,
+///     data_sources: vec![DataSourceSpec {
+///         name: "temperature".into(),
+///         ds_type: DsType::Gauge,
+///         heartbeat: 600,
+///         min: None,
+///         max: None,
+///     }],
+///     archives: vec![ArchiveSpec {
+///         cf: ConsolidationFunction::Average,
+///         xff: 0.5,
+///         pdp_per_cdp: 1,
+///         rows: 8640,
+///     }],
+///     overwrite: false,
+/// };
+///
+/// create(&spec)?;
+/// assert!(path.is_file());
+/// fs::remove_dir_all(&dir)?;
+/// # Ok(())
+/// # }
+/// ```
 pub fn create(spec: &CreateSpec) -> Result<(), Error> {
     // Validate before drawing cur_rows: `draw_cur_rows` does `% rows` and
     // must never see rows == 0.
@@ -94,6 +265,50 @@ pub fn create(spec: &CreateSpec) -> Result<(), Error> {
 ///
 /// Fails with [`Error::InvalidSpec`] if `cur_rows.len()` differs from the
 /// number of archives, or if any entry is `>=` its archive's `rows`.
+/// Specification validation, [`Error::DuplicateDataSource`],
+/// [`Error::FileExists`] and [`Error::Io`] behave as for [`create`].
+///
+/// # Example
+///
+/// ```
+/// use std::fs;
+/// use rrrdb::{
+///     create_with_cur_row, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec,
+///     DsType, RrdState, Timestamp,
+/// };
+///
+/// # fn main() -> Result<(), rrrdb::Error> {
+/// let dir = std::env::temp_dir().join(format!("rrrdb-doc-cur-row-{}", std::process::id()));
+/// # let _ = fs::remove_dir_all(&dir);
+/// fs::create_dir_all(&dir)?;
+/// let path = dir.join("example.rrd");
+/// let spec = CreateSpec {
+///     path: path.clone(),
+///     start: Timestamp::At(1_700_000_000),
+///     step: 10,
+///     data_sources: vec![DataSourceSpec {
+///         name: "value".into(),
+///         ds_type: DsType::Gauge,
+///         heartbeat: 600,
+///         min: None,
+///         max: None,
+///     }],
+///     archives: vec![ArchiveSpec {
+///         cf: ConsolidationFunction::Average,
+///         xff: 0.5,
+///         pdp_per_cdp: 1,
+///         rows: 10,
+///     }],
+///     overwrite: false,
+/// };
+///
+/// create_with_cur_row(&spec, &[0])?;
+/// let state = RrdState::open(&path)?;
+/// assert_eq!(state.rra_ptrs, vec![0]);
+/// fs::remove_dir_all(&dir)?;
+/// # Ok(())
+/// # }
+/// ```
 pub fn create_with_cur_row(spec: &CreateSpec, cur_rows: &[u64]) -> Result<(), Error> {
     if cur_rows.len() != spec.archives.len() {
         return Err(Error::InvalidSpec(format!(

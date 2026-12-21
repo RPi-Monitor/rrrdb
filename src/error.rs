@@ -9,6 +9,14 @@ use std::fmt;
 /// Caller-input validation (`InvalidSpec`) is kept separate from internal
 /// invariant violations (`InternalInvariant`, P64 A16/CA-4): the latter
 /// signal a bug in the crate, not bad caller input.
+///
+/// # Example
+///
+/// ```
+/// let err = rrrdb::Error::FileExists("example.rrd".into());
+/// assert!(matches!(err, rrrdb::Error::FileExists(_)));
+/// assert!(err.to_string().contains("file already exists"));
+/// ```
 #[derive(Debug)]
 pub enum Error {
     /// A specification failed validation (details in the message).

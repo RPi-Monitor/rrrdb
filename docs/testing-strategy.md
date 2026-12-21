@@ -129,6 +129,14 @@ it. Verify the explicit file-consistency guarantee after each failure.
 Fuzz the input parser and the file reader. Every bug found produces a
 deterministic regression case.
 
+### G. Rustdoc examples
+
+Public entry points carry runnable rustdoc examples checked by
+`cargo test --doc` (and therefore by `cargo test`). They exercise the public
+API with real files in standard temporary directories, clean up after
+themselves, and require neither the `rrdtool` oracle nor any special
+environment.
+
 ## 5. Domain-oriented mutation checklist
 
 In addition to `cargo-mutants`, keep a checklist of manual mutations:

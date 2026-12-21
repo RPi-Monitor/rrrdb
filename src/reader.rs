@@ -179,6 +179,51 @@ impl RrdState {
     /// [`Error::CorruptFile`] when its content is not a valid version-`0003`
     /// RRD file (ADR-0002, ADR-0005), including when it exceeds
     /// [`MAX_FILE_SIZE`] bytes (P101 — checked before reading).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use std::fs;
+    /// use rrrdb::{
+    ///     create, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
+    ///     RrdState, Timestamp,
+    /// };
+    ///
+    /// # fn main() -> Result<(), rrrdb::Error> {
+    /// let dir = std::env::temp_dir().join(format!("rrrdb-doc-open-{}", std::process::id()));
+    /// # let _ = fs::remove_dir_all(&dir);
+    /// fs::create_dir_all(&dir)?;
+    /// let path = dir.join("example.rrd");
+    /// let spec = CreateSpec {
+    ///     path: path.clone(),
+    ///     start: Timestamp::At(1_700_000_000),
+    ///     step: 10,
+    ///     data_sources: vec![DataSourceSpec {
+    ///         name: "value".into(),
+    ///         ds_type: DsType::Gauge,
+    ///         heartbeat: 600,
+    ///         min: None,
+    ///         max: None,
+    ///     }],
+    ///     archives: vec![ArchiveSpec {
+    ///         cf: ConsolidationFunction::Average,
+    ///         xff: 0.5,
+    ///         pdp_per_cdp: 1,
+    ///         rows: 10,
+    ///     }],
+    ///     overwrite: false,
+    /// };
+    /// create(&spec)?;
+    ///
+    /// let state = RrdState::open(&path)?;
+    /// assert_eq!(state.ds_cnt, 1);
+    /// assert_eq!(state.ds_defs[0].ds_type, DsType::Gauge);
+    /// assert_eq!(state.rra_defs[0].cf, ConsolidationFunction::Average);
+    /// assert_eq!(state.layout.total_len as u64, fs::metadata(&path)?.len());
+    /// fs::remove_dir_all(&dir)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn open(path: &Path) -> Result<RrdState, Error> {
         let bytes = read_bounded(path)?;
         Self::from_bytes(&bytes)
@@ -191,6 +236,50 @@ impl RrdState {
     /// of `[A-Za-z0-9_-]`, NUL-padded), `last_up_usec` below one second, ring
     /// buffer indices and the exact input length against the computed layout.
     /// Any inconsistency is rejected with [`Error::CorruptFile`].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use std::fs;
+    /// use rrrdb::{
+    ///     create, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
+    ///     RrdState, Timestamp,
+    /// };
+    ///
+    /// # fn main() -> Result<(), rrrdb::Error> {
+    /// let dir = std::env::temp_dir().join(format!("rrrdb-doc-bytes-{}", std::process::id()));
+    /// # let _ = fs::remove_dir_all(&dir);
+    /// fs::create_dir_all(&dir)?;
+    /// let path = dir.join("example.rrd");
+    /// let spec = CreateSpec {
+    ///     path: path.clone(),
+    ///     start: Timestamp::At(1_700_000_000),
+    ///     step: 10,
+    ///     data_sources: vec![DataSourceSpec {
+    ///         name: "value".into(),
+    ///         ds_type: DsType::Gauge,
+    ///         heartbeat: 600,
+    ///         min: None,
+    ///         max: None,
+    ///     }],
+    ///     archives: vec![ArchiveSpec {
+    ///         cf: ConsolidationFunction::Average,
+    ///         xff: 0.5,
+    ///         pdp_per_cdp: 1,
+    ///         rows: 10,
+    ///     }],
+    ///     overwrite: false,
+    /// };
+    /// create(&spec)?;
+    ///
+    /// let bytes = fs::read(&path)?;
+    /// let state = RrdState::from_bytes(&bytes)?;
+    /// assert_eq!(state.ds_cnt, 1);
+    /// assert_eq!(state.pdp_step, 10);
+    /// fs::remove_dir_all(&dir)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn from_bytes(bytes: &[u8]) -> Result<RrdState, Error> {
         let mut r = AlignedReader::new(bytes);
         format::read_magic(&mut r).map_err(format_corrupt)?;
@@ -394,6 +483,55 @@ impl RrdState {
     /// Returns [`Error::InvalidTimestamp`] when the timestamp is not strictly
     /// after `last_up`, does not fit in a native `time_t`, or the elapsed
     /// time overflows.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use std::fs;
+    /// use rrrdb::{
+    ///     create, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
+    ///     RrdState, Timestamp,
+    /// };
+    ///
+    /// # fn main() -> Result<(), rrrdb::Error> {
+    /// let dir = std::env::temp_dir().join(format!("rrrdb-doc-time-{}", std::process::id()));
+    /// # let _ = fs::remove_dir_all(&dir);
+    /// fs::create_dir_all(&dir)?;
+    /// let path = dir.join("example.rrd");
+    /// let spec = CreateSpec {
+    ///     path: path.clone(),
+    ///     start: Timestamp::At(1_700_000_000),
+    ///     step: 10,
+    ///     data_sources: vec![DataSourceSpec {
+    ///         name: "value".into(),
+    ///         ds_type: DsType::Gauge,
+    ///         heartbeat: 600,
+    ///         min: None,
+    ///         max: None,
+    ///     }],
+    ///     archives: vec![ArchiveSpec {
+    ///         cf: ConsolidationFunction::Average,
+    ///         xff: 0.5,
+    ///         pdp_per_cdp: 1,
+    ///         rows: 10,
+    ///     }],
+    ///     overwrite: false,
+    /// };
+    /// create(&spec)?;
+    ///
+    /// let state = RrdState::open(&path)?;
+    /// let resolved = state.resolve_time(Timestamp::At(1_700_000_010))?;
+    /// assert_eq!(resolved.at, 1_700_000_010);
+    /// assert_eq!(resolved.elapsed, 10);
+    /// assert_eq!(resolved.steps_elapsed, 1);
+    /// assert!(matches!(
+    ///     state.resolve_time(Timestamp::At(1_700_000_000)),
+    ///     Err(rrrdb::Error::InvalidTimestamp(_))
+    /// ));
+    /// fs::remove_dir_all(&dir)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn resolve_time(&self, ts: Timestamp) -> Result<ResolvedTime, Error> {
         resolve_update_time(self.last_up, self.pdp_step, ts)
     }

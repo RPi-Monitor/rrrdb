@@ -41,6 +41,20 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// differential comparison against the rrdtool oracle before being accepted;
 /// adding a variant to this enum is the only API change allowed for an
 /// extension (no breaking change).
+///
+/// # Examples
+///
+/// ```
+/// use rrrdb::{DsType, Error};
+///
+/// assert_eq!("GAUGE".parse::<DsType>()?, DsType::Gauge);
+/// assert_eq!(DsType::Derive.as_str(), "DERIVE");
+/// assert!(matches!(
+///     "COUNTER".parse::<DsType>(),
+///     Err(Error::UnsupportedDsType(_))
+/// ));
+/// # Ok::<(), Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsType {
     /// Absolute value at each step (`GAUGE`).
@@ -77,6 +91,20 @@ impl std::str::FromStr for DsType {
 }
 
 /// Consolidation function of an RRA (the four functions read by javascriptrrd).
+///
+/// # Examples
+///
+/// ```
+/// use rrrdb::ConsolidationFunction;
+///
+/// assert_eq!(
+///     "AVERAGE".parse::<ConsolidationFunction>()?,
+///     ConsolidationFunction::Average
+/// );
+/// assert_eq!(ConsolidationFunction::Maximum.as_str(), "MAX");
+/// assert!("BOGUS".parse::<ConsolidationFunction>().is_err());
+/// # Ok::<(), rrrdb::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsolidationFunction {
     /// Average of the PDPs in the consolidation interval.
@@ -167,6 +195,27 @@ pub(crate) fn ds_name_error(name: &str) -> Option<String> {
 
 impl DataSourceSpec {
     /// Validates the invariants of a DS specification.
+    ///
+    /// Returns [`Error::InvalidSpec`] when the name is empty, longer than
+    /// [`DS_NAME_MAX_LEN`] bytes or contains a byte outside `[A-Za-z0-9_-]`;
+    /// when `heartbeat` is zero or exceeds the native `unsigned long` range;
+    /// when a bound is NaN; or when both bounds are set and `min >= max`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use rrrdb::{DataSourceSpec, DsType};
+    ///
+    /// let ds = DataSourceSpec {
+    ///     name: "temperature".into(),
+    ///     ds_type: DsType::Gauge,
+    ///     heartbeat: 600,
+    ///     min: Some(-40.0),
+    ///     max: Some(125.0),
+    /// };
+    /// ds.validate()?;
+    /// # Ok::<(), rrrdb::Error>(())
+    /// ```
     pub fn validate(&self) -> Result<(), Error> {
         if let Some(msg) = ds_name_error(&self.name) {
             return Err(Error::InvalidSpec(msg));
@@ -218,6 +267,24 @@ pub struct ArchiveSpec {
 
 impl ArchiveSpec {
     /// Validates the invariants of an RRA specification.
+    ///
+    /// Returns [`Error::InvalidSpec`] unless `0 <= xff < 1`,
+    /// `pdp_per_cdp > 0` and `rows > 0`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use rrrdb::{ArchiveSpec, ConsolidationFunction};
+    ///
+    /// let rra = ArchiveSpec {
+    ///     cf: ConsolidationFunction::Average,
+    ///     xff: 0.5,
+    ///     pdp_per_cdp: 6,
+    ///     rows: 240,
+    /// };
+    /// rra.validate()?;
+    /// # Ok::<(), rrrdb::Error>(())
+    /// ```
     pub fn validate(&self) -> Result<(), Error> {
         if !(0.0..1.0).contains(&self.xff) {
             return Err(Error::InvalidSpec(format!(
@@ -240,7 +307,7 @@ impl ArchiveSpec {
 /// A `Value(f64)` for a `DERIVE` data source must be a finite integer whose
 /// signed decimal form fits in 29 characters, like the oracle CLI's "simple
 /// signed integer" readings; `update` rejects the other cases with
-/// [`Error::InvalidSpec`](crate::Error::InvalidSpec) (P102). `GAUGE` readings
+/// [`Error::InvalidSpec`] (P102). `GAUGE` readings
 /// are not restricted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UpdateValue {
@@ -251,6 +318,12 @@ pub enum UpdateValue {
 }
 
 /// Timestamp of an operation: either the current time or an explicit one.
+///
+/// On `create`, [`Timestamp::Now`] and a non-positive [`Timestamp::At`] value
+/// resolve to the current whole-second system time, matching the oracle CLI.
+/// On `update`, the timestamp must be strictly after the file's `last_up`
+/// (see [`crate::RrdState::resolve_time`]); sub-second updates are outside the
+/// supported perimeter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timestamp {
     /// Use the current time when the operation runs.
@@ -260,11 +333,16 @@ pub enum Timestamp {
 }
 
 /// Specification of a `create` operation.
+///
+/// Call [`CreateSpec::validate`] (or [`crate::create`], which validates first)
+/// to check all invariants, including the [`MAX_FILE_SIZE`] limit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateSpec {
     /// Target file path.
     pub path: PathBuf,
-    /// Timestamp used to initialize the file (`last_up`).
+    /// Timestamp used to initialize the file (`last_up`). `Timestamp::Now` and
+    /// a non-positive `Timestamp::At(t)` use the current whole-second system
+    /// time.
     pub start: Timestamp,
     /// Base step in seconds (`pdp_step`).
     pub step: u64,
@@ -279,6 +357,44 @@ pub struct CreateSpec {
 
 impl CreateSpec {
     /// Validates the whole specification: base invariants plus every DS and RRA.
+    ///
+    /// Returns [`Error::InvalidSpec`] when `step` is zero, outside the native
+    /// `unsigned long` / `i64` range, or when `start` does not fit the native
+    /// `time_t` range; when no data source or no archive is present; when a DS
+    /// or RRA fails [`DataSourceSpec::validate`] / [`ArchiveSpec::validate`];
+    /// when a count or size overflows; or when the computed layout exceeds
+    /// [`MAX_FILE_SIZE`] (1 GiB). Returns [`Error::DuplicateDataSource`] when
+    /// two data sources share a name.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use rrrdb::{
+    ///     ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp,
+    /// };
+    ///
+    /// let spec = CreateSpec {
+    ///     path: "example.rrd".into(),
+    ///     start: Timestamp::At(1_700_000_000),
+    ///     step: 10,
+    ///     data_sources: vec![DataSourceSpec {
+    ///         name: "value".into(),
+    ///         ds_type: DsType::Gauge,
+    ///         heartbeat: 600,
+    ///         min: None,
+    ///         max: None,
+    ///     }],
+    ///     archives: vec![ArchiveSpec {
+    ///         cf: ConsolidationFunction::Average,
+    ///         xff: 0.5,
+    ///         pdp_per_cdp: 1,
+    ///         rows: 10,
+    ///     }],
+    ///     overwrite: false,
+    /// };
+    /// spec.validate()?;
+    /// # Ok::<(), rrrdb::Error>(())
+    /// ```
     pub fn validate(&self) -> Result<(), Error> {
         if self.step == 0 {
             return Err(Error::InvalidSpec("step must be > 0".into()));

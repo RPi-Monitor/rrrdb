@@ -440,6 +440,8 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// RRA (P44), and writes the modified file back **atomically** (temp file
 /// + rename, like [`crate::create`]).
 ///
+/// # Errors
+///
 /// `values` must contain exactly one [`UpdateValue`] per data source, in
 /// file order. Returns [`Error::InvalidSpec`] on a count mismatch or on a
 /// DERIVE reading that is not a finite integer whose signed decimal form fits
@@ -480,6 +482,53 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// process umask and is owned by the calling process), a symlink at `path`
 /// is replaced by the new regular file, and other hardlink names keep the
 /// previous inode and data.
+///
+/// # Example
+///
+/// ```
+/// use std::fs;
+/// use rrrdb::{
+///     create, update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
+///     RrdState, Timestamp, UpdateValue,
+/// };
+///
+/// # fn main() -> Result<(), rrrdb::Error> {
+/// let dir = std::env::temp_dir().join(format!("rrrdb-doc-update-{}", std::process::id()));
+/// # let _ = fs::remove_dir_all(&dir);
+/// fs::create_dir_all(&dir)?;
+/// let path = dir.join("example.rrd");
+/// let spec = CreateSpec {
+///     path: path.clone(),
+///     start: Timestamp::At(1_700_000_000),
+///     step: 10,
+///     data_sources: vec![DataSourceSpec {
+///         name: "temperature".into(),
+///         ds_type: DsType::Gauge,
+///         heartbeat: 600,
+///         min: None,
+///         max: None,
+///     }],
+///     archives: vec![ArchiveSpec {
+///         cf: ConsolidationFunction::Average,
+///         xff: 0.5,
+///         pdp_per_cdp: 1,
+///         rows: 10,
+///     }],
+///     overwrite: false,
+/// };
+/// create(&spec)?;
+///
+/// update(&path, Timestamp::At(1_700_000_010), &[UpdateValue::Value(21.5)])?;
+/// let state = RrdState::open(&path)?;
+/// assert_eq!(state.last_up, 1_700_000_010);
+/// assert!(matches!(
+///     update(&path, Timestamp::At(1_700_000_010), &[UpdateValue::Value(22.0)]),
+///     Err(rrrdb::Error::InvalidTimestamp(_))
+/// ));
+/// fs::remove_dir_all(&dir)?;
+/// # Ok(())
+/// # }
+/// ```
 pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), Error> {
     let mut bytes = read_bounded(path)?;
     let state = RrdState::from_bytes(&bytes)?;
