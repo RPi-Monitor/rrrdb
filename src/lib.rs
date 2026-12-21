@@ -50,8 +50,9 @@
 //! ## Errors
 //!
 //! Public operations return a [`Result`] with the typed [`Error`] enum.
-//! [`Error::InvalidSpec`], [`Error::DuplicateDataSource`] and
-//! [`Error::UnsupportedDsType`] report invalid caller input;
+//! [`Error::InvalidSpec`], [`Error::DuplicateDataSource`],
+//! [`Error::UnsupportedDsType`] and [`Error::InternalInvariant`] report
+//! invalid caller input or a violated precondition;
 //! [`Error::FileExists`] reports an existing target when `overwrite` is
 //! `false`; [`Error::CorruptFile`] reports unreadable RRD content;
 //! [`Error::InvalidTimestamp`] reports a bad update time; and [`Error::Io`]
@@ -110,6 +111,47 @@
 //! # }
 //! ```
 //!
+//! ## Updating values and reading them back
+//!
+//! [`update`] takes exactly one [`UpdateValue`] per data source, in file
+//! order, and one of the two kinds of update interval:
+//!
+//! - a `GAUGE` reading is stored as-is; a `DERIVE` value must be a finite
+//!   integer in its signed decimal form (the reading is the **delta** since
+//!   the previous update, not an absolute counter value, as in the oracle);
+//! - [`UpdateValue::Unknown`] stores an unknown (`U`) PDP instead of a zero,
+//!   keeping gaps visible to readers.
+//!
+//! The result of an update is never guessed from the API: reopen the file
+//! with [`RrdState::open`] and inspect [`RrdState::pdp_preps`],
+//! [`RrdState::cdp_preps`] and [`RrdState::rra_ptrs`] for the covering rows
+//! of the last step boundary crosses (RRD files only hold whole-row CDPs).
+//!
+//! ```no_run
+//! # fn main() -> Result<(), rrrdb::Error> {
+//! use std::path::Path;
+//! use rrrdb::{update, RrdState, Timestamp, UpdateValue};
+//!
+//! fn record(path: &Path, temperature: Option<f64>) -> Result<(), rrrdb::Error> {
+//!     let value = match temperature {
+//!         Some(t) => UpdateValue::Value(t),
+//!         None => UpdateValue::Unknown,
+//!     };
+//!     update(path, Timestamp::Now, &[value])?;
+//!     // The file is a complete, valid RRD after every successful update,
+//!     // and a failed update leaves the previous state untouched.
+//!     let state = RrdState::open(path)?;
+//!     assert!(state.last_up > 0);
+//!     Ok(())
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Each update goes to a fresh file next to the target, so the target is
+//! always a complete valid RRD (see `docs/update-integrity.md` for the
+//! metadata limits and the durability limits).
+//!
 //! ## Tests and documentation
 //!
 //! `cargo test` runs unit tests, integration tests and the runnable examples
@@ -120,7 +162,9 @@
 //! `docs/testing-strategy.md`. See `docs/differential-tests.md`,
 //! `docs/oracle-notes.md`, `docs/implementation-notes.md`,
 //! `docs/portability-resources.md` and `docs/update-integrity.md` for the
-//! detailed behaviour and limits.
+//! detailed behaviour and limits. The comparison protocol for repository
+//! tests, and how to reproduce it with the RRDtool 1.11.0 oracle, is
+//! specified in `docs/differential-tests.md`.
 //!
 //! The binary format itself is modeled by the private `format` module.
 
