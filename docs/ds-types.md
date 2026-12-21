@@ -17,7 +17,7 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 | `ABSOLUTE` | `v / Δt` | PDP = v / Δt | PDP = v / Δt (no special case) | n/a | `U` → PDP = U |
 | `DDERIVE` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | negative rate allowed | n/a | `U` breaks baseline chain |
 | `COUNTER` | `(v − v_prev) / Δt` | PDP = U (no baseline) | wrap-around detected (32/64-bit) | yes, 32/64-bit | `U` breaks baseline chain |
-| `DCOUNTER` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | decreasing → PDP = U (no wrap) | no | `U` breaks baseline chain |
+| `DCOUNTER` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | direction reversal → PDP = U (no wrap) | no | `U` breaks baseline chain |
 | `COMPUTE` | RPN expr over other DS PDPs | computed from other DS | n/a (derived) | n/a | U if any operand is U |
 
 ## Per-type details
@@ -86,15 +86,36 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 ### `DCOUNTER`
 
 - **PDP**: `(v − v_prev) / Δt` in double precision, **without** wrap-around
-  detection.
+  detection. A signed counter can count up (positive readings increasing) or
+  down (negative readings decreasing), but changing direction is a reset.
 - **First value**: PDP = U (no baseline).
-- **Decreasing**: PDP = U (treated as unknown, **not** a negative rate,
-  **not** a wrap-around). This differs from both `COUNTER` (wrap detection)
-  and `DDERIVE` (negative rate allowed).
+- **Direction reversal**: if the new reading is positive and below the old
+  one (`new > 0 && old > new`), or negative and above the old one
+  (`new < 0 && new > old`), the PDP is U. This differs from both `COUNTER`
+  (wrap detection) and `DDERIVE` (negative rate allowed). Crossing zero and
+  reaching zero are **not** resets: `10 → 0`, `0 → -10`, `-5 → 5` and
+  `-10 → 0` all yield the signed difference (and therefore a negative or
+  positive rate when bounds allow it).
+- **Parser**: both readings go through the oracle's `rrd_strtod` /
+  `rrd_strtodbl` double parser, not `rrd_diff` (see `docs/oracle-notes.md`).
+  Fractional values, decimal exponents, leading whitespace and the special
+  tokens `nan` / `-nan` / `inf` / `-inf` (case-insensitive prefix) are
+  accepted; trailing bytes after a numeric conversion are rejected. A stored
+  `last_ds` starting with `U` skips parsing and yields PDP = U; any other
+  unparseable stored `last_ds` aborts the update, except when the heartbeat is
+  exceeded (the oracle forces the baseline to `U` before parsing). The oracle
+  parser accumulates digits naively in `f64`, so some canonical decimal tokens
+  round differently from Rust's parser (for example `123456789.12345679` and
+  large integers above 2^53); the crate reproduces that parser exactly.
 - **Min/max bounds**: apply to the computed rate.
 - **`U` handling**: same as `DERIVE` — breaks the baseline chain.
 - **Storage**: `dst[20]` = `"DCOUNTER"`. `last_ds` stores the previous
-  reading as a decimal string (can contain a decimal point).
+  reading as a decimal string (can contain a decimal point). RRDtool 1.11.0
+  `create` stamps files containing `DCOUNTER` or `DDERIVE` as format version
+  `0005`, while the binary layout is identical to version `0003`; the crate
+  writes `0003` (ADR-0001, ADR-0002), which RRDtool 1.11.0 reads, updates
+  and fetches identically, and which `javascriptrrd` accepts (`0005` is not
+  accepted by the vendored reader).
 
 ### `COMPUTE`
 
@@ -182,9 +203,10 @@ already does so).
 | Scenario | `GAUGE` | `DERIVE` | `ABSOLUTE` | `DDERIVE` | `COUNTER` | `DCOUNTER` | `COMPUTE` |
 |---|---|---|---|---|---|---|---|
 | First value | PDP = v | PDP = U, baseline set | PDP = v/Δt | PDP = U, baseline set | PDP = U, baseline set | PDP = U, baseline set | computed |
-| Decreasing | PDP = v | negative rate | PDP = v/Δt | negative rate | wrap detected | PDP = U | n/a |
+| Decreasing / reversal | PDP = v | negative rate | PDP = v/Δt | negative rate | wrap detected | direction reversal → PDP = U | n/a |
+| Zero crossing | normal | mixed signs → U | normal | signed diff | wrap detection applies | allowed (signed diff) | computed |
 | `U` then value | normal | new baseline (PDP=U) | normal | new baseline (PDP=U) | new baseline (PDP=U) | new baseline (PDP=U) | U if operand U |
-| Heartbeat exceeded | PDP = U | PDP = U, `last_ds`="U" | PDP = U | PDP = U, `last_ds`="U" | PDP = U, `last_ds`="U" | PDP = U, `last_ds`="U" | U if operand U |
+| Heartbeat exceeded | PDP = U | PDP = U (submitted value stored) | PDP = U | PDP = U (submitted value stored) | PDP = U (submitted value stored) | PDP = U (submitted value stored) | U if operand U |
 | Min/max on rate | bounds on v | bounds on rate | bounds on v/Δt | bounds on rate | bounds on rate | bounds on rate | n/a (no min/max) |
 | 32-bit wrap | n/a | n/a | n/a | n/a | detected | not detected | n/a |
 | Partial step (mid-step update) | JKammler split | JKammler split | rate = v/Δt_actual, split | JKammler split | JKammler split | JKammler split | computed per PDP |

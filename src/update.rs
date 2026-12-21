@@ -155,6 +155,20 @@ fn validate_last_ds_value(name: &str, value: f64) -> Result<(), Error> {
     Ok(())
 }
 
+/// DCOUNTER accepts fractional and non-finite `f64` readings (the oracle's
+/// `rrd_strtodbl` handles both); the canonical decimal form must still fit
+/// the 29-character `last_ds` field so the next update reads the same token.
+fn validate_dcounter_value(name: &str, value: f64) -> Result<(), Error> {
+    if pdp::last_ds_text(value).len() > LAST_DS_LEN - 1 {
+        return Err(Error::InvalidSpec(format!(
+            "DCOUNTER value for data source '{name}' must have a decimal form \
+             fitting {} characters, got {value}",
+            LAST_DS_LEN - 1
+        )));
+    }
+    Ok(())
+}
+
 /// Computes the full update plan from a validated file state.
 ///
 /// This is the pure computation part of [`update`], separated so it can be
@@ -190,12 +204,14 @@ pub(crate) fn plan_update(
     let mut last_dss = Vec::with_capacity(ds_cnt);
     for (i, v) in values.iter().enumerate() {
         let ds = &state.ds_defs[i];
-        if matches!(ds.ds_type, DsType::Derive | DsType::Counter) {
-            if let UpdateValue::Value(value) = v {
-                validate_last_ds_value(&ds.name, *value)?;
+        if let UpdateValue::Value(value) = v {
+            match ds.ds_type {
+                DsType::Derive | DsType::Counter => validate_last_ds_value(&ds.name, *value)?,
+                DsType::DCounter => validate_dcounter_value(&ds.name, *value)?,
+                _ => {}
             }
         }
-        let pn = pdp::compute_pdp_new(ds, &state.pdp_preps[i], *v, interval);
+        let pn = pdp::compute_pdp_new(ds, &state.pdp_preps[i], *v, interval)?;
         pdp_new.push(pn.pdp_new);
         last_dss.push(pn.last_ds);
     }
@@ -451,14 +467,16 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// # Errors
 ///
 /// `values` must contain exactly one [`UpdateValue`] per data source, in
-/// file order. Returns [`Error::InvalidSpec`] on a count mismatch or on a
+/// file order. Returns [`Error::InvalidSpec`] on a count mismatch, on a
 /// DERIVE/COUNTER reading that is not a finite integer whose signed decimal
 /// form fits the 29-character `last_ds` field (P102, oracle `rrd_diff`
-/// contract), [`Error::InvalidTimestamp`] when `ts` is not strictly after the
-/// file's `last_up`, [`Error::CorruptFile`] when the file is not a valid RRD
-/// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the
-/// bounded read of P101 before anything is read), and [`Error::Io`] on
-/// filesystem errors (including a non-regular path).
+/// contract), or on a DCOUNTER reading whose canonical decimal form exceeds
+/// that field; [`Error::CorruptFile`] when the file is not a valid RRD
+/// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the bounded
+/// read of P101 before anything is read) or when a DCOUNTER stored `last_ds`
+/// cannot be parsed; [`Error::InvalidTimestamp`] when `ts` is not strictly
+/// after the file's `last_up`; and [`Error::Io`] on filesystem errors
+/// (including a non-regular path).
 ///
 /// # Integrity (P46)
 ///
@@ -612,6 +630,21 @@ mod tests {
         RrdState::open(&path).unwrap()
     }
 
+    /// Same as [`minimal_state`] but with a DCOUNTER data source.
+    fn dcounter_state() -> RrdState {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = test_dir(&format!(
+            "dcounter_state_{}",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("d.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.data_sources[0].ds_type = DsType::DCounter;
+        crate::create_with_cur_row(&spec, &[0]).unwrap();
+        RrdState::open(&path).unwrap()
+    }
+
     // --- plan_update: value count validation ---
 
     #[test]
@@ -658,6 +691,62 @@ mod tests {
         assert_eq!(plan.pdp_preps[0].last_ds, "10000000000000000000000000000");
         let plan = plan_update(&st, &res, &[UpdateValue::Value(-42.0)]).unwrap();
         assert_eq!(plan.pdp_preps[0].last_ds, "-42");
+    }
+
+    #[test]
+    fn plan_update_rejects_unsupported_ds_type() {
+        let mut st = minimal_state();
+        st.ds_defs[0].ds_type = DsType::Absolute;
+        let res = resolved(1010, 10, 10);
+        let err = plan_update(&st, &res, &[UpdateValue::Value(1.0)]).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDsType(ref t) if t == "ABSOLUTE"),
+            "got {err:?}"
+        );
+    }
+
+    // --- DCOUNTER value contract ---
+
+    #[test]
+    fn plan_update_accepts_dcounter_fractional_nonfinite_and_boundary_values() {
+        let st = dcounter_state();
+        let res = resolved(1010, 10, 10);
+        for (value, want_last_ds) in [
+            (1.5, "1.5"),
+            (1e28, "10000000000000000000000000000"),
+            (-0.0, "-0"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            let plan = plan_update(&st, &res, &[UpdateValue::Value(value)]).unwrap();
+            assert_eq!(plan.pdp_preps[0].last_ds, want_last_ds, "value={value}");
+        }
+    }
+
+    #[test]
+    fn plan_update_rejects_dcounter_values_longer_than_last_ds_field() {
+        let st = dcounter_state();
+        let res = resolved(1010, 10, 10);
+        for bad in [1e29, -1e29, 1e30, 1e-29] {
+            let err = plan_update(&st, &res, &[UpdateValue::Value(bad)]).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidSpec(ref m) if m.contains("DCOUNTER")),
+                "{bad}: got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_update_propagates_dcounter_unparseable_last_ds() {
+        let mut st = dcounter_state();
+        st.pdp_preps[0].last_ds = "garbage".into();
+        let res = resolved(1010, 10, 10);
+        let err = plan_update(&st, &res, &[UpdateValue::Value(10.0)]).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("last_ds 'garbage'")),
+            "got {err:?}"
+        );
     }
 
     // --- plan_update: single DS, single RRA, pdp_cnt=1 ---

@@ -15,8 +15,8 @@
 //!   rejected (big-endian at compile time).
 //! - **Data source types**: all seven RRDtool types are represented in
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
-//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE` and `COUNTER` have PDP
-//!   computation implemented (ADR-0003); the others are accepted by
+//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `COUNTER` and `DCOUNTER`
+//!   have PDP computation implemented (ADR-0003); the others are accepted by
 //!   [`std::str::FromStr`] but rejected by [`DataSourceSpec::validate`] with
 //!   [`Error::UnsupportedDsType`], never treated as `GAUGE`.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
@@ -43,8 +43,10 @@
 //! - total file size at most [`MAX_FILE_SIZE`] (1 GiB, ADR-0015).
 //!
 //! [`update`] requires exactly one [`UpdateValue`] per data source and a
-//! [`Timestamp`] strictly after the file's `last_up`; a `DERIVE` value must be
-//! a finite integer whose signed decimal form fits in 29 characters.
+//! [`Timestamp`] strictly after the file's `last_up`; a `DERIVE` or `COUNTER`
+//! value must be a finite integer whose signed decimal form fits in 29
+//! characters, and a `DCOUNTER` value's canonical decimal form must fit in 29
+//! characters.
 //! `Timestamp::Now` uses whole seconds (sub-second updates are not in the
 //! supported perimeter). A non-positive `Timestamp::At(t)` on `create`
 //! behaves like `Timestamp::Now`, matching the oracle CLI.
@@ -118,9 +120,10 @@
 //! [`update`] takes exactly one [`UpdateValue`] per data source, in file
 //! order, and one of the two kinds of update interval:
 //!
-//! - a `GAUGE` reading is stored as-is; a `DERIVE` value must be a finite
-//!   integer in its signed decimal form (the reading is the **delta** since
-//!   the previous update, not an absolute counter value, as in the oracle);
+//! - a `GAUGE` reading is stored as-is; `DERIVE` and `COUNTER` values must be
+//!   finite integers in signed decimal form, and `DCOUNTER` values may be
+//!   fractional, with the reading interpreted as an absolute counter value
+//!   (as in the oracle);
 //! - [`UpdateValue::Unknown`] stores an unknown (`U`) PDP instead of a zero,
 //!   keeping gaps visible to readers.
 //!

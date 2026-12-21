@@ -28,7 +28,13 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/lib.rs:254` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+| `src/lib.rs:518` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+
+### `src/pdp.rs`
+
+| Coordinate | Mutation | Proof |
+| :--- | :--- | :--- |
+| `src/pdp.rs:234` | `oracle_strtod`: `exponent < 0` → `exponent <= 0` | The branch is inside `if n & 1 != 0`, where `n = exponent.unsigned_abs()`. When `exponent == 0`, `n == 0` and the enclosing `while n != 0` loop body never executes, so the `<=` branch is unreachable; for every reachable `exponent` the condition is unchanged. |
 
 ### `src/atomic.rs`
 
@@ -40,7 +46,7 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/update.rs:364` | `live_head_off + TIME_T_SIZE` → `live_head_off - TIME_T_SIZE` in `apply_plan_to_bytes` | The minus target is the last `par[9]` of the last `rra_def` (8 bytes before `live_head` on 64-bit, 4 bytes on 32-bit), already `0.0` at create and never modified by an update. Writing zeroes there leaves the bytes unchanged and `last_up_usec` stays `0`. |
+| `src/update.rs:388` | `live_head_off + TIME_T_SIZE` → `live_head_off - TIME_T_SIZE` in `apply_plan_to_bytes` | The minus target is the last `par[9]` of the last `rra_def` (8 bytes before `live_head` on 64-bit, 4 bytes on 32-bit), already `0.0` at create and never modified by an update. Writing zeroes there leaves the bytes unchanged and `last_up_usec` stays `0`. |
 
 ### `src/rra.rs`
 
@@ -57,8 +63,9 @@ the mutation score as killed.
 
 | Coordinate | Mutation | Why it times out |
 | :--- | :--- | :--- |
-| `src/pdp.rs:74`, `src/pdp.rs:82` | `i += 1` → `i *= 1` in `parse_last_ds` | The loop never advances, so the parser loops forever. |
-| `src/api.rs:282` | `CreateSpec::validate` → `Ok(())` | Invalid specs (`step = 0`, `rows = u64::MAX`, absurd heartbeat) reach `create` / `build_image`; layout computation and allocation become pathologically slow, so the affected tests hit the timeout. There is no portable test that makes this mutant fail quickly without slowing the normal suite. |
+| `src/pdp.rs:75`, `src/pdp.rs:83` | `i += 1` → `i *= 1` in `parse_last_ds` | The loop never advances, so the parser loops forever. |
+| `src/pdp.rs:160`, `src/pdp.rs:180`, `src/pdp.rs:188`, `src/pdp.rs:217` | `p += 1` → `p *= 1` in `oracle_strtod` | `p` stays `0`, so the whitespace/digit/exponent scanning loop never advances and the parser loops forever. |
+| `src/pdp.rs:232` | `n != 0` → `n == 0` in `oracle_strtod` | For `exponent == 0` (`n == 0`, e.g. `"42"`), the scaling loop never terminates (`n >>= 1` keeps zero), so the parser loops forever. |
 
 ## Reference campaigns
 
@@ -70,6 +77,7 @@ the mutation score as killed.
 | 2026-12-13 | Full (post-P102) | 635 | 572 | 2 | 49 | 12 | 574/574 |
 | 2026-12-13 | Full (post-P103) | 644 | 579 | 2 | 51 | 12 | 581/581 |
 | 2026-12-20 | Targeted `src/atomic.rs`, `src/lib.rs`, `src/update.rs` (#3) | 170 | 161 | 0 | 5 | 4 | 165/165 |
+| 2026-12-21 | Targeted `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/unknown.rs`, `src/update.rs` (#15) | 462 | 436 | 7 | 15 | 4 | 443/443 |
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible

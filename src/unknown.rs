@@ -16,10 +16,19 @@
 //!   P64 A4 and re-read from `rrd_diff.c` in P102): the first digit run is
 //!   read as a signed integer (a `-` before it sets the sign) and the diff is
 //!   unknown when the two values have different signs; a string without
-//!   digits (`inf`, `nan`, garbage) yields an unknown PDP.
+//!   digits (`inf`, `nan`, garbage) yields an unknown PDP;
+//! - `DCOUNTER` parses both the submitted canonical decimal and `last_ds` with
+//!   the oracle's `rrd_strtod` parser and treats a direction reversal
+//!   (positive decreasing or negative increasing) as a reset; crossing zero
+//!   and reaching zero are not resets. An unparseable stored `last_ds` aborts
+//!   the update like the oracle, whereas a `last_ds` starting with `U` yields
+//!   an unknown PDP.
 
 use crate::api::{DsType, UpdateValue};
-use crate::pdp::{counter_diff, derive_diff, parse_last_ds};
+use crate::error::Error;
+use crate::pdp::{
+    counter_diff, dcounter_diff, derive_diff, format_last_ds, parse_dcounter_values, parse_last_ds,
+};
 use crate::reader::{DsDefInfo, PdpPrepState};
 #[cfg(test)]
 use crate::time_seq::ResolvedTime;
@@ -43,7 +52,8 @@ pub enum UnknownReason {
     HeartbeatExceeded,
     /// The computed rate is NaN, below `min` or above `max`.
     OutOfBounds,
-    /// `DERIVE` or `COUNTER` with no previous known value (`last_ds == "U"`).
+    /// `DERIVE`, `COUNTER` or `DCOUNTER` with no previous known value
+    /// (`last_ds == "U"` or, for `DCOUNTER`, starting with `U`).
     NoPreviousValue,
 }
 
@@ -63,19 +73,19 @@ pub(crate) fn decide_pdp(
     pdp: &PdpPrepState,
     value: UpdateValue,
     interval: f64,
-) -> (Option<UnknownReason>, f64) {
+) -> Result<(Option<UnknownReason>, f64), Error> {
     let mrhb = ds.heartbeat as f64;
 
     // 1. Submitted U → always unknown.
     let v = match value {
-        UpdateValue::Unknown => return (Some(UnknownReason::SubmittedUnknown), f64::NAN),
+        UpdateValue::Unknown => return Ok((Some(UnknownReason::SubmittedUnknown), f64::NAN)),
         UpdateValue::Value(v) => v,
     };
 
     // 2. Heartbeat exceeded → unknown (the oracle forces last_ds to "U"
     //    before the diff, so DERIVE also yields unknown here).
     if mrhb < interval {
-        return (Some(UnknownReason::HeartbeatExceeded), f64::NAN);
+        return Ok((Some(UnknownReason::HeartbeatExceeded), f64::NAN));
     }
 
     // 3. Known value: compute pdp_new and the rate like the oracle.
@@ -83,7 +93,7 @@ pub(crate) fn decide_pdp(
         DsType::Gauge => (v * interval, v),
         DsType::Derive => {
             if pdp.last_ds == "U" {
-                return (Some(UnknownReason::NoPreviousValue), f64::NAN);
+                return Ok((Some(UnknownReason::NoPreviousValue), f64::NAN));
             }
             // Oracle `rrd_diff`: signed last_ds, mixed signs → NaN, which
             // makes the rate NaN → unknown below.
@@ -93,7 +103,7 @@ pub(crate) fn decide_pdp(
         }
         DsType::Counter => {
             if pdp.last_ds == "U" {
-                return (Some(UnknownReason::NoPreviousValue), f64::NAN);
+                return Ok((Some(UnknownReason::NoPreviousValue), f64::NAN));
             }
             // Oracle `rrd_diff` parser: a string without digits yields NaN,
             // which makes counter_diff return NaN → OutOfBounds below.
@@ -101,9 +111,23 @@ pub(crate) fn decide_pdp(
             let pdp_new = counter_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
+        DsType::DCounter => {
+            if pdp.last_ds.starts_with('U') {
+                return Ok((Some(UnknownReason::NoPreviousValue), f64::NAN));
+            }
+            // The oracle parses the submitted token, then the stored
+            // `last_ds`, with its naive `rrd_strtod`. The crate's canonical
+            // token (`format!("{v}")`) is what the oracle would have stored,
+            // so re-parsing it reproduces the oracle's rounding even when it
+            // differs from the typed `f64` input.
+            let new_text = format_last_ds(v);
+            let (newval, oldval) = parse_dcounter_values(&new_text, &pdp.last_ds)?;
+            let pdp_new = dcounter_diff(newval, oldval);
+            (pdp_new, pdp_new / interval)
+        }
         // Invariant: validation (DataSourceSpec::validate, plan_update)
         // rejects unimplemented types before compute_pdp_new is called.
-        DsType::Absolute | DsType::DDerive | DsType::DCounter | DsType::Compute => unreachable!(
+        DsType::Absolute | DsType::DDerive | DsType::Compute => unreachable!(
             "DS type {} has no PDP computation; validation should have rejected it",
             ds.ds_type.as_str()
         ),
@@ -114,10 +138,10 @@ pub(crate) fn decide_pdp(
     let below_min = ds.min.is_some_and(|min| rate < min);
     let above_max = ds.max.is_some_and(|max| rate > max);
     if rate.is_nan() || below_min || above_max {
-        return (Some(UnknownReason::OutOfBounds), f64::NAN);
+        return Ok((Some(UnknownReason::OutOfBounds), f64::NAN));
     }
 
-    (None, pdp_new)
+    Ok((None, pdp_new))
 }
 
 /// Classifies whether the PDP for one update is unknown, and why.
@@ -135,7 +159,9 @@ fn classify_pdp(
     value: UpdateValue,
     resolved: &ResolvedTime,
 ) -> Option<UnknownReason> {
-    decide_pdp(ds, pdp, value, resolved.elapsed as f64).0
+    decide_pdp(ds, pdp, value, resolved.elapsed as f64)
+        .unwrap()
+        .0
 }
 
 #[cfg(test)]
@@ -169,6 +195,16 @@ mod tests {
             heartbeat,
             min: None,
             max: None,
+        }
+    }
+
+    fn dcounter_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
+        DsDefInfo {
+            name: "dcnt".into(),
+            ds_type: DsType::DCounter,
+            heartbeat,
+            min,
+            max,
         }
     }
 
@@ -326,7 +362,7 @@ mod tests {
         let pdp = pdp_with_last("-42", 0.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(-10.0), &resolved(1020, 10));
         assert_eq!(r, None);
-        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(-10.0), 10.0);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(-10.0), 10.0).unwrap();
         assert_eq!(pdp_new, 32.0);
     }
 
@@ -351,7 +387,7 @@ mod tests {
         // rate = (200 - 1) / 10 = 19.9, no bounds → known
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(200.0), &resolved(1020, 10));
         assert_eq!(r, None);
-        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(200.0), 10.0);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(200.0), 10.0).unwrap();
         assert_eq!(pdp_new, 199.0);
     }
 
@@ -371,7 +407,7 @@ mod tests {
         let pdp = pdp_with_last("100", 0.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
         assert_eq!(r, None);
-        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0).unwrap();
         assert_eq!(pdp_new, 150.0);
     }
 
@@ -381,7 +417,7 @@ mod tests {
         let pdp = pdp_with_last("100", 0.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
         assert_eq!(r, None);
-        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0).unwrap();
         assert_eq!(pdp_new, 0.0);
     }
 
@@ -394,7 +430,7 @@ mod tests {
         let pdp = pdp_with_last(&baseline, 0.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
         assert_eq!(r, None);
-        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0).unwrap();
         assert_eq!(pdp_new, 195.0);
     }
 
@@ -406,7 +442,7 @@ mod tests {
         // diff = 100 + 4294967295 - 1000 = 4294966395
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
         assert_eq!(r, None);
-        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0).unwrap();
         assert_eq!(pdp_new, 4294966395.0);
     }
 
@@ -424,6 +460,101 @@ mod tests {
         let pdp = pdp_with_last("U", 10.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(400.0), &resolved(1030, 10));
         assert_eq!(r, Some(UnknownReason::NoPreviousValue));
+    }
+
+    // --- DCOUNTER classification ---
+
+    #[test]
+    fn classify_dcounter_first_update_no_previous() {
+        let ds = dcounter_ds(600, None, None);
+        let pdp = fresh_pdp();
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(10.5), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::NoPreviousValue));
+    }
+
+    #[test]
+    fn classify_dcounter_last_ds_starting_with_u_no_previous() {
+        let ds = dcounter_ds(600, None, None);
+        let pdp = pdp_with_last("Uforeign", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(10.5), &resolved(1010, 10));
+        assert_eq!(r, Some(UnknownReason::NoPreviousValue));
+    }
+
+    #[test]
+    fn classify_dcounter_increase_and_direction_reversal() {
+        let ds = dcounter_ds(600, None, None);
+        let pdp = pdp_with_last("10", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(10.5), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(10.5), 10.0).unwrap();
+        assert_eq!(pdp_new, 0.5);
+
+        let pdp = pdp_with_last("10.5", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(10.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+
+        // Negative counter becoming more negative is an increase; moving
+        // toward zero is a reset.
+        let pdp = pdp_with_last("-10", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(-10.5), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let pdp = pdp_with_last("-10.5", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(-10.0), &resolved(1020, 10));
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_dcounter_bounds_checked_on_rate() {
+        let ds = dcounter_ds(600, Some(0.0), Some(20.0));
+        let pdp = pdp_with_last("100", 0.0);
+        let r = classify_pdp(&ds, &pdp, UpdateValue::Value(250.0), &resolved(1020, 10));
+        assert_eq!(r, None);
+        let ds_max = dcounter_ds(600, None, Some(10.0));
+        let r = classify_pdp(
+            &ds_max,
+            &pdp,
+            UpdateValue::Value(250.0),
+            &resolved(1020, 10),
+        );
+        assert_eq!(r, Some(UnknownReason::OutOfBounds));
+    }
+
+    #[test]
+    fn classify_dcounter_unparseable_last_ds_is_error_except_when_parse_skipped() {
+        let ds = dcounter_ds(600, None, None);
+        let pdp = pdp_with_last("garbage", 0.0);
+        let err = decide_pdp(&ds, &pdp, UpdateValue::Value(10.0), 10.0).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("last_ds 'garbage'")),
+            "got {err:?}"
+        );
+        // Submitted U skips parsing.
+        let r = decide_pdp(&ds, &pdp, UpdateValue::Unknown, 10.0).unwrap();
+        assert_eq!(r.0, Some(UnknownReason::SubmittedUnknown));
+        assert!(r.1.is_nan());
+        // Heartbeat exceeded forces last_ds to "U" before parsing.
+        let ds_hb = dcounter_ds(20, None, None);
+        let r = decide_pdp(&ds_hb, &pdp, UpdateValue::Value(10.0), 40.0).unwrap();
+        assert_eq!(r.0, Some(UnknownReason::HeartbeatExceeded));
+        assert!(r.1.is_nan());
+    }
+
+    #[test]
+    fn decide_pdp_unimplemented_types_hit_invariant() {
+        let pdp = fresh_pdp();
+        for ty in [DsType::Absolute, DsType::DDerive, DsType::Compute] {
+            let ds = DsDefInfo {
+                name: "u".into(),
+                ds_type: ty,
+                heartbeat: 600,
+                min: None,
+                max: None,
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                decide_pdp(&ds, &pdp, UpdateValue::Value(1.0), 10.0)
+            }));
+            assert!(result.is_err(), "expected invariant panic for {ty:?}");
+        }
     }
 
     // 5. Outside min/max bounds → OutOfBounds
@@ -631,7 +762,7 @@ mod tests {
     #[test]
     fn decide_pdp_known_gauge_returns_value_times_interval() {
         let ds = gauge_ds(600, None, None);
-        let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Value(42.0), 10.0);
+        let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Value(42.0), 10.0).unwrap();
         assert_eq!(r, (None, 420.0));
     }
 
@@ -640,7 +771,7 @@ mod tests {
         let ds = derive_ds(600);
         let pdp = pdp_with_last("100", 0.0);
         // pdp_new is the raw diff (150), not rate * interval computed back.
-        let r = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0);
+        let r = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0).unwrap();
         assert_eq!(r, (None, 150.0));
     }
 
@@ -649,14 +780,14 @@ mod tests {
         let ds = counter_ds(600);
         let pdp = pdp_with_last("100", 0.0);
         // pdp_new is the raw diff (150), not rate * interval computed back.
-        let r = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0);
+        let r = decide_pdp(&ds, &pdp, UpdateValue::Value(250.0), 10.0).unwrap();
         assert_eq!(r, (None, 150.0));
     }
 
     #[test]
     fn decide_pdp_unknown_returns_nan_with_reason() {
         let ds = gauge_ds(600, None, None);
-        let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Unknown, 10.0);
+        let r = decide_pdp(&ds, &fresh_pdp(), UpdateValue::Unknown, 10.0).unwrap();
         assert_eq!(r.0, Some(UnknownReason::SubmittedUnknown));
         assert!(r.1.is_nan());
     }
@@ -742,10 +873,28 @@ mod tests {
                 UpdateValue::Value(200.0),
                 resolved(1020, 10),
             ),
+            (
+                dcounter_ds(600, None, None),
+                fresh_pdp(),
+                UpdateValue::Value(10.5),
+                resolved(1010, 10),
+            ),
+            (
+                dcounter_ds(600, None, None),
+                pdp_with_last("10", 0.0),
+                UpdateValue::Value(10.5),
+                resolved(1020, 10),
+            ),
+            (
+                dcounter_ds(600, None, None),
+                pdp_with_last("10.5", 0.0),
+                UpdateValue::Value(10.0),
+                resolved(1020, 10),
+            ),
         ];
         for (ds, pdp, val, res) in cases {
             let classified = classify_pdp(&ds, &pdp, val, &res);
-            let computed = compute_pdp_new(&ds, &pdp, val, res.elapsed as f64);
+            let computed = compute_pdp_new(&ds, &pdp, val, res.elapsed as f64).unwrap();
             assert_eq!(
                 classified.is_some(),
                 computed.pdp_new.is_nan(),

@@ -4,8 +4,8 @@ Native Rust library that creates and updates RRD files in the standard `0003`
 format. On the supported perimeter, a file produced by `rrrdb` cannot be
 distinguished from one produced by RRDtool 1.11.0 by the same operations;
 accepted differences are documented in [`docs/differential-tests.md`](docs/differential-tests.md).
-The crate currently supports the `GAUGE` and `DERIVE` data source types used by
-RPi-Monitor; the other RRDtool types are added progressively (ADR-0003).
+The crate supports the `GAUGE`, `DERIVE`, `COUNTER` and `DCOUNTER` data source
+types; the other RRDtool types are added progressively (ADR-0003).
 
 It is the foundation for a separate Rust port of RPi-Monitor, and its files are
 read by the `javascriptrrd` reader embedded in RPi-Monitor 2.13. The crate is a
@@ -63,8 +63,8 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
 
 - **Format**: standard RRD binary version `0003` only, readable by RRDtool
   1.11.0 and the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
-- **Data source types**: `GAUGE` and `DERIVE` (ADR-0003). `ABSOLUTE`,
-  `DDERIVE`, `COUNTER`, `DCOUNTER` and `COMPUTE` are not implemented yet and
+- **Data source types**: `GAUGE`, `DERIVE`, `COUNTER` and `DCOUNTER`
+  (ADR-0003). `ABSOLUTE`, `DDERIVE` and `COMPUTE` are not implemented yet and
   are rejected with `Error::UnsupportedDsType`, never treated as `GAUGE`.
 - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`.
 - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf (ADR-0006/
@@ -80,8 +80,10 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   `0 <= xff < 1`, `pdp_per_cdp > 0`, `rows > 0`; `step > 0`; native
   `unsigned long` / `time_t` ranges; total file size at most
   `MAX_FILE_SIZE` = 1 GiB (ADR-0015). `update` requires one value per DS and a
-  timestamp strictly after `last_up`; `DERIVE` values must be finite integers
-  whose signed decimal form fits in 29 characters.
+  timestamp strictly after `last_up`; `DERIVE`/`COUNTER` values must be finite
+  integers whose signed decimal form fits in 29 characters, and `DCOUNTER`
+  values may be fractional or non-finite with a canonical decimal form fitting
+  in 29 characters.
 - **Errors**: the public API returns the typed `rrrdb::Error` enum
   (`InvalidSpec`, `DuplicateDataSource`, `UnsupportedDsType`, `FileExists`,
   `CorruptFile`, `InvalidTimestamp`, `Io`, and internal invariant errors).

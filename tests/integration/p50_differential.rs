@@ -150,6 +150,28 @@ fn assert_info_eq(oracle: &Path, ours: &Path, ctx: &str) {
     );
 }
 
+/// Compares `rrdtool info` while ignoring `rrd_version`: RRDtool 1.11.0
+/// stamps DCOUNTER/DDERIVE files as version `0005`, while the crate targets
+/// version `0003` (ADR-0001, ADR-0002) with the same on-disk layout. See
+/// accepted difference #6 in `docs/differential-tests.md`.
+fn assert_info_eq_ignoring_version(oracle: &Path, ours: &Path, ctx: &str) {
+    let strip = |s: String| -> String {
+        s.lines()
+            .filter(|line| !line.starts_with("rrd_version ="))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let oi = strip(normalize_info(&rrdtool(&[
+        "info",
+        oracle.to_str().unwrap(),
+    ])));
+    let mi = strip(normalize_info(&rrdtool(&["info", ours.to_str().unwrap()])));
+    assert_eq!(
+        oi, mi,
+        "info mismatch ({ctx}):\n--- oracle ---\n{oi}\n--- ours ---\n{mi}"
+    );
+}
+
 /// Compares `rrdtool fetch` of both files at the given resolution and CF.
 fn assert_fetch_eq(
     oracle: &Path,
@@ -960,9 +982,24 @@ fn create_negative_start_matches_oracle_now() {
 /// literal). Used to seed foreign `last_ds` values the oracle CLI itself can
 /// never store (it rejects non-integer update values).
 fn seed_last_ds(path: &Path, value: &str) {
-    const LAST_DS_LEN: usize = 30;
     let state = RrdState::open(path).unwrap();
     let off = state.layout.pdp_prep_off;
+    seed_last_ds_at(path, off, value);
+}
+
+/// Seeds the same `last_ds` field into both files. The oracle's DCOUNTER
+/// file is version `0005` (unreadable by `RrdState::open`), but its layout is
+/// identical to the crate's version `0003` file, so the offset comes from
+/// the crate file.
+fn seed_last_ds_pair(oracle: &Path, ours: &Path, value: &str) {
+    let state = RrdState::open(ours).unwrap();
+    let off = state.layout.pdp_prep_off;
+    seed_last_ds_at(oracle, off, value);
+    seed_last_ds_at(ours, off, value);
+}
+
+fn seed_last_ds_at(path: &Path, off: usize, value: &str) {
+    const LAST_DS_LEN: usize = 30;
     let mut buf = std::fs::read(path).unwrap();
     let mut field = [0u8; LAST_DS_LEN];
     let bytes = value.as_bytes();
@@ -1371,4 +1408,455 @@ fn counter_bounds_match_oracle() {
         10,
         "counter bounds fetch",
     );
+}
+
+// ============================================================================
+// DCOUNTER data source type (issue #15)
+// ============================================================================
+
+/// DCOUNTER first update and all direction-reversal / zero-crossing cases:
+/// positive decrease resets, negative increase resets, crossing or reaching
+/// zero is a normal signed difference.
+#[test]
+fn dcounter_first_update_and_direction_reversals_match_oracle() {
+    let dir = temp_dir("p50", "dcounter_dirs");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dc",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10".into()]),    // no previous → NaN
+            (BASE + 20, vec!["10.5".into()]),  // +0.5, rate 0.05
+            (BASE + 30, vec!["10.4".into()]),  // positive decrease → reset NaN
+            (BASE + 40, vec!["-10".into()]),   // crossing zero → -20.4
+            (BASE + 50, vec!["-10.5".into()]), // negative further → -0.5
+            (BASE + 60, vec!["-10.4".into()]), // negative toward zero → reset NaN
+            (BASE + 70, vec!["0".into()]),     // negative to zero → +10.4
+            (BASE + 80, vec!["10".into()]),    // zero to positive → +10
+            (BASE + 90, vec!["-10".into()]),   // crossing zero → -20
+            (BASE + 100, vec!["0".into()]),    // negative to zero → +10
+            (BASE + 110, vec!["0".into()]),    // stagnation → 0
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter direction reversals info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 120,
+        10,
+        "dcounter direction reversals fetch",
+    );
+}
+
+/// DCOUNTER values above 2^53 and precision-loss tokens: the oracle parses
+/// canonical decimal strings with its naive `rrd_strtod`, which can round
+/// differently from the Rust `f64` parser. The crate re-parses its canonical
+/// token the same way, so both files stay identical.
+#[test]
+fn dcounter_above_2_53_and_precision_loss_match_oracle() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "above2_53",
+            &[
+                "9007199254740992",
+                "9007199254740994",
+                "9007199254740996",
+                "9007199254740992",
+            ],
+        ),
+        (
+            "fractional_loss",
+            &[
+                "123456789.12345679",
+                "123456789.1234568",
+                "123456789.12345679",
+            ],
+        ),
+        (
+            "large_int_loss",
+            &[
+                "1152921504606846000",
+                "1152921504606846800",
+                "1152921504606847500",
+            ],
+        ),
+        (
+            "mixed_large",
+            &[
+                "18014398509481996",
+                "36028797018963956",
+                "9223372036854775000",
+            ],
+        ),
+        (
+            "tiny",
+            &["0.00000000000000000001", "0.00000000000000000002"],
+        ),
+        ("pi", &["3.141592653589793", "3.141592653589794"]),
+    ];
+    for (i, (tag, values)) in cases.iter().enumerate() {
+        let dir = temp_dir("p50", &format!("dcounter_prec_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "dcp",
+            BASE,
+            10,
+            &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+            &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+        );
+        let updates: Vec<(i64, Vec<String>)> = values
+            .iter()
+            .enumerate()
+            .map(|(j, v)| (BASE + 10 * (j as i64 + 1), vec![(*v).to_string()]))
+            .collect();
+        apply_updates(&oracle, &ours, &updates);
+        let ctx = format!("dcounter precision {tag}");
+        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        let end = BASE + 10 * (values.len() as i64 + 1);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, end, 10, &ctx);
+    }
+}
+
+/// The 29-character `last_ds` boundary is accepted and identical on both
+/// sides.
+#[test]
+fn dcounter_29_char_boundary_matches_oracle() {
+    let dir = temp_dir("p50", "dcounter_29");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dc29",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10000000000000000000000000000".into()]),
+            (BASE + 20, vec!["20000000000000000000000000000".into()]),
+            (BASE + 30, vec!["10000000000000000000000000000".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter 29-char info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "dcounter 29-char fetch",
+    );
+}
+
+/// A 30-character canonical DCOUNTER value would be silently truncated by
+/// the oracle CLI; the crate rejects it with `Error::InvalidSpec` (accepted
+/// difference #4 extended to DCOUNTER).
+#[test]
+fn dcounter_overlong_value_rejected_by_crate() {
+    let dir = temp_dir("p50", "dcounter_overlong");
+    let ours = dir.path().join("ours.rrd");
+    rrrdb::create(&spec(
+        &ours,
+        BASE,
+        10,
+        vec![ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        vec![(ConsolidationFunction::Average, 0.5, 1, 100)],
+    ))
+    .unwrap();
+    update(&ours, Timestamp::At(BASE + 10), &[UpdateValue::Value(10.0)]).unwrap();
+    let before = std::fs::read(&ours).unwrap();
+    for bad in [1e29, 1e-29] {
+        let err = update(&ours, Timestamp::At(BASE + 20), &[UpdateValue::Value(bad)]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref m) if m.contains("DCOUNTER")),
+            "{bad}: got {err:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&ours).unwrap(),
+        before,
+        "failed update leaves file untouched"
+    );
+}
+
+/// DCOUNTER interleaved U: U breaks the baseline chain, the next known value
+/// starts a new baseline, and the one after computes the difference.
+#[test]
+fn dcounter_interleaved_unknown_matches_oracle() {
+    let dir = temp_dir("p50", "dcounter_u");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dcu",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100.5".into()]),  // baseline
+            (BASE + 20, vec!["200.75".into()]), // rate 10.025
+            (BASE + 30, vec!["U".into()]),      // unknown, breaks chain
+            (BASE + 40, vec!["300".into()]),    // new baseline → NaN
+            (BASE + 50, vec!["350".into()]),    // rate 5
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter interleaved U info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "dcounter interleaved U fetch",
+    );
+}
+
+/// DCOUNTER min/max bounds are checked on the signed rate.
+#[test]
+fn dcounter_bounds_and_heartbeat_match_oracle() {
+    let dir = temp_dir("p50", "dcounter_bounds");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dcb",
+        BASE,
+        10,
+        &[ds_spec(
+            "dcnt",
+            DsType::DCounter,
+            600,
+            Some(0.0),
+            Some(20.0),
+        )],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]),   // baseline
+            (BASE + 20, vec!["250.5".into()]), // rate 15.05, within [0, 20]
+            (BASE + 30, vec!["400".into()]),   // rate 14.95, within [0, 20]
+            (BASE + 40, vec!["700".into()]),   // rate 30 > max → NaN
+            (BASE + 50, vec!["-100".into()]),  // crossing → rate -80 < min → NaN
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter bounds info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "dcounter bounds fetch",
+    );
+
+    let dir = temp_dir("p50", "dcounter_hb");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dchb",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 20, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]), // baseline
+            (BASE + 40, vec!["250".into()]), // elapsed 30 > hb 20 → NaN
+            (BASE + 50, vec!["300".into()]), // elapsed 10 → rate 5
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter heartbeat info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "dcounter heartbeat fetch",
+    );
+}
+
+/// Foreign `last_ds` strings seeded byte-identically into both files, then
+/// consumed by DCOUNTER updates: fractions, exponents, whitespace, special
+/// tokens and a `U`-prefixed foreign value.
+#[test]
+fn dcounter_seeded_foreign_last_ds_matches_oracle() {
+    for (i, seed) in [
+        "1.5", "-1.5", "1e3", " 5", "5.", ".5", "+5", "inf", "nan", "-nan", "Infinity", "nanfoo",
+        "Uforeign",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = temp_dir("p50", &format!("dcounter_seed_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "dcs",
+            BASE,
+            10,
+            &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+            &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+        );
+        seed_last_ds_pair(&oracle, &ours, seed);
+        apply_updates(
+            &oracle,
+            &ours,
+            &[
+                (BASE + 10, vec!["10".into()]),
+                (BASE + 20, vec!["20".into()]),
+            ],
+        );
+        let ctx = format!("dcounter seeded last_ds={seed:?}");
+        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 30, 10, &ctx);
+    }
+}
+
+/// An unparseable stored `last_ds` aborts the update in the oracle; the crate
+/// returns `Error::CorruptFile` and leaves its file untouched.
+#[test]
+fn dcounter_unparseable_foreign_last_ds_rejected_by_both() {
+    for (i, seed) in ["garbage", "5abc", "1e1025", "1e-1022", "5 "]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = temp_dir("p50", &format!("dcounter_bad_seed_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "dcbad",
+            BASE,
+            10,
+            &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+            &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+        );
+        seed_last_ds_pair(&oracle, &ours, seed);
+        let ts = BASE + 10;
+        let (ok, err) = rrdtool_status(&["update", oracle.to_str().unwrap(), &format!("{ts}:10")]);
+        assert!(!ok, "oracle must reject seeded last_ds {seed:?}: {err}");
+        let before = std::fs::read(&ours).unwrap();
+        let err = update(&ours, Timestamp::At(ts), &[UpdateValue::Value(10.0)]).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref m) if m.contains("last_ds")),
+            "{seed:?}: got {err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&ours).unwrap(),
+            before,
+            "failed update leaves file untouched for seed {seed:?}"
+        );
+    }
+}
+
+/// An unparseable `last_ds` is never parsed when the update is `U` or when
+/// the heartbeat is exceeded; both sides succeed and replace the baseline.
+#[test]
+fn dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle() {
+    let dir = temp_dir("p50", "dcounter_bad_skip_u");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dcskipu",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    seed_last_ds_pair(&oracle, &ours, "garbage");
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["U".into()]),
+            (BASE + 20, vec!["10".into()]),
+            (BASE + 30, vec!["20".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter skipped parse on U info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "dcounter skipped parse on U fetch",
+    );
+
+    let dir = temp_dir("p50", "dcounter_bad_skip_hb");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dcskiphb",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 20, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    seed_last_ds_pair(&oracle, &ours, "garbage");
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 40, vec!["10".into()]),
+            (BASE + 50, vec!["20".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter skipped parse on heartbeat info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "dcounter skipped parse on heartbeat fetch",
+    );
+}
+
+/// Canonical non-finite DCOUNTER readings (`NaN`, `inf`) are accepted by the
+/// oracle parser and by the crate.
+#[test]
+fn dcounter_nonfinite_readings_match_oracle() {
+    for (i, values) in [["NaN", "10", "20"], ["inf", "10", "20"]]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = temp_dir("p50", &format!("dcounter_nonfinite_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "dcnf",
+            BASE,
+            10,
+            &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+            &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+        );
+        let updates: Vec<(i64, Vec<String>)> = values
+            .iter()
+            .enumerate()
+            .map(|(j, v)| (BASE + 10 * (j as i64 + 1), vec![(*v).to_string()]))
+            .collect();
+        apply_updates(&oracle, &ours, &updates);
+        let ctx = format!("dcounter nonfinite {values:?}");
+        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
+    }
 }
