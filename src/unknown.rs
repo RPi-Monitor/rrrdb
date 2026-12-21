@@ -388,7 +388,10 @@ mod tests {
     #[test]
     fn classify_counter_32bit_wrap_is_known() {
         let ds = counter_ds(600);
-        let pdp = pdp_with_last("4294967200", 0.0);
+        // Baseline just below the 32-bit wrap threshold: COUNTER_WRAP_32 - 95.
+        // diff = 100 + COUNTER_WRAP_32 - (COUNTER_WRAP_32 - 95) = 195
+        let baseline = format!("{}", crate::pdp::COUNTER_WRAP_32 - 95.0);
+        let pdp = pdp_with_last(&baseline, 0.0);
         let r = classify_pdp(&ds, &pdp, UpdateValue::Value(100.0), &resolved(1020, 10));
         assert_eq!(r, None);
         let (_, pdp_new) = decide_pdp(&ds, &pdp, UpdateValue::Value(100.0), 10.0);
@@ -664,6 +667,8 @@ mod tests {
     #[test]
     fn classify_matches_compute_pdp_new_nan() {
         use crate::pdp::compute_pdp_new;
+        // Baseline just below the 32-bit wrap threshold, for the wrap test case.
+        let wrap_baseline = format!("{}", crate::pdp::COUNTER_WRAP_32 - 95.0);
         let cases: Vec<(DsDefInfo, PdpPrepState, UpdateValue, ResolvedTime)> = vec![
             (
                 gauge_ds(600, None, None),
@@ -721,7 +726,7 @@ mod tests {
             ),
             (
                 counter_ds(600),
-                pdp_with_last("4294967200", 0.0),
+                pdp_with_last(&wrap_baseline, 0.0),
                 UpdateValue::Value(100.0),
                 resolved(1020, 10),
             ),

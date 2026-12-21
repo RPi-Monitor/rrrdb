@@ -106,11 +106,11 @@ pub(crate) fn derive_diff(new: f64, last: f64) -> f64 {
 /// 2^32 - 1 as f64, the 32-bit counter wrap threshold (maximum 32-bit
 /// unsigned value). Probed against the RRDtool 1.11.0 oracle: the effective
 /// wrap adjustment is `2^32 - 1`, not `2^32`.
-const COUNTER_WRAP_32: f64 = 4294967295.0;
+pub(crate) const COUNTER_WRAP_32: f64 = 4294967295.0;
 
 /// 2^64 as f64, the 64-bit counter wrap threshold. (2^64-1 is not exactly
 /// representable as f64; 2^64 is a power of two and is exact.)
-const COUNTER_WRAP_64: f64 = 18446744073709551616.0;
+pub(crate) const COUNTER_WRAP_64: f64 = 18446744073709551616.0;
 
 /// COUNTER difference with 32/64-bit wrap-around detection (RRDtool 1.11.0
 /// `update_pdp_prep`, COUNTER case).
@@ -417,8 +417,10 @@ mod tests {
     #[test]
     fn counter_diff_32bit_wrap_takes_precedence_over_64bit() {
         // When both 32-bit and 64-bit wraps would work, 32-bit is tried first.
-        // v=100, last=4294967200: 100 + (2^32-1) >= 4294967200 → 32-bit wrap
-        let result = counter_diff(100.0, 4294967200.0);
+        // last = COUNTER_WRAP_32 - 95 (just below the 32-bit threshold):
+        // 100 + COUNTER_WRAP_32 >= last → 32-bit wrap, diff = 195
+        let last = COUNTER_WRAP_32 - 95.0;
+        let result = counter_diff(100.0, last);
         assert_eq!(result, 195.0);
     }
 
@@ -668,11 +670,12 @@ mod tests {
     #[test]
     fn counter_32bit_wrap_is_detected() {
         let ds = counter_ds(600, None, None);
-        // v_prev = 2^32 - 96, v = 100 → 32-bit wrap detected
-        // diff = 100 + (2^32-1) - (2^32 - 96) = 195
+        // Baseline just below the 32-bit wrap threshold: COUNTER_WRAP_32 - 95.
+        // diff = 100 + COUNTER_WRAP_32 - (COUNTER_WRAP_32 - 95) = 195
+        let baseline = format!("{}", COUNTER_WRAP_32 - 95.0);
         let r = compute_pdp_new(
             &ds,
-            &pdp_with("4294967200", 0.0, 0.0), // 2^32 - 96
+            &pdp_with(&baseline, 0.0, 0.0),
             UpdateValue::Value(100.0),
             10.0,
         );

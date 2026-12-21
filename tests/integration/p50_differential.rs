@@ -1283,13 +1283,14 @@ fn counter_32bit_wrap_matches_oracle() {
         &[ds_spec("cnt", DsType::Counter, 600, None, None)],
         &[(ConsolidationFunction::Average, 0.5, 1, 100)],
     );
+    // Baseline just below the 32-bit wrap threshold (2^32 - 1): threshold - 95.
+    // diff = 100 + (2^32-1) - ((2^32-1) - 95) = 195, rate = 19.5
+    let wrap_threshold: u64 = (1u64 << 32) - 1; // 2^32 - 1 = 4294967295
+    let baseline = (wrap_threshold - 95).to_string();
     apply_updates(
         &oracle,
         &ours,
-        &[
-            (BASE + 10, vec!["4294967200".into()]), // baseline: 2^32 - 96
-            (BASE + 20, vec!["100".into()]),        // wrap: diff = 195
-        ],
+        &[(BASE + 10, vec![baseline]), (BASE + 20, vec!["100".into()])],
     );
     assert_info_eq(&oracle, &ours, "counter 32-bit wrap info");
     assert_fetch_eq(
