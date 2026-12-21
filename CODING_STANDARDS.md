@@ -15,9 +15,26 @@ are in [`AGENTS.md`](AGENTS.md).
 - **Borrow before cloning.** Avoid unnecessary `.clone()`; justify any clone
   that is required.
 - **Document public items.** Every public type, trait and function has rustdoc,
-  with an `Examples` section when useful.
+  with an `Examples` section when useful. See the [Comments](#comments) section
+  for when doc comments may be omitted on self-explanatory items.
 - **Strong typing.** Prefer newtypes and dedicated types over catch-all
   primitives when the type can enforce an invariant.
+
+## Comments
+
+- **Comments explain why, not what.** A comment should only be added when it
+  explains something non-obvious that cannot be understood by reading the
+  code alone — typically an invariant, a constraint from an external system
+  (RRDtool oracle, file format), or a subtle interaction between modules.
+- **No restating the code.** Do not add comments that merely repeat what the
+  adjacent code already says (e.g. `// set x to 1` before `x = 1;`).
+- **Doc comments on self-explanatory items are optional.** Public items whose
+  names fully convey their purpose (simple enum variants, getters) do not
+  need doc comments; add them only when the purpose is not obvious from the
+  name.
+- **Invariant comments are kept.** Comments justifying `unreachable!()`,
+  `debug_assert!`, or safety-critical assumptions must be preserved — they
+  explain why a guard can be omitted.
 
 ## Safety and linting
 

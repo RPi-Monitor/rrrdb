@@ -91,6 +91,16 @@ pub(crate) fn decide_pdp(
             let pdp_new = derive_diff(v, last_v);
             (pdp_new, pdp_new / interval)
         }
+        // Invariant: validation (DataSourceSpec::validate, plan_update)
+        // rejects unimplemented types before compute_pdp_new is called.
+        DsType::Absolute
+        | DsType::DDerive
+        | DsType::Counter
+        | DsType::DCounter
+        | DsType::Compute => unreachable!(
+            "DS type {} has no PDP computation; validation should have rejected it",
+            ds.ds_type.as_str()
+        ),
     };
 
     // 4. Min/max bounds are checked on the rate; NaN rate → unknown (a NaN

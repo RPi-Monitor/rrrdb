@@ -27,7 +27,7 @@ pub enum Error {
     InternalInvariant(String),
     /// Two data sources share the same name.
     DuplicateDataSource(String),
-    /// A data source type is not supported in V1 (ADR-0003).
+    /// A data source type name is not a recognized RRDtool type.
     UnsupportedDsType(String),
     /// The target file already exists and `overwrite` was not requested (ADR-0005).
     FileExists(String),
@@ -46,7 +46,7 @@ impl fmt::Display for Error {
             Error::InvalidSpec(msg) => write!(f, "invalid specification: {msg}"),
             Error::InternalInvariant(msg) => write!(f, "internal invariant violated: {msg}"),
             Error::DuplicateDataSource(name) => write!(f, "duplicate data source name: {name}"),
-            Error::UnsupportedDsType(t) => write!(f, "unsupported data source type in V1: {t}"),
+            Error::UnsupportedDsType(t) => write!(f, "unsupported data source type: {t}"),
             Error::FileExists(path) => write!(f, "file already exists: {path}"),
             Error::CorruptFile(path) => write!(f, "corrupt RRD file: {path}"),
             Error::InvalidTimestamp(msg) => write!(f, "invalid timestamp: {msg}"),
@@ -91,7 +91,7 @@ mod tests {
         );
         assert_eq!(
             Error::UnsupportedDsType("COUNTER".into()).to_string(),
-            "unsupported data source type in V1: COUNTER"
+            "unsupported data source type: COUNTER"
         );
         assert_eq!(
             Error::FileExists("/tmp/x.rrd".into()).to_string(),

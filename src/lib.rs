@@ -13,10 +13,12 @@
 //!   (test oracle) and the `javascriptrrd` reader embedded in RPi-Monitor 2.13
 //!   (ADR-0001, ADR-0002). Other format versions and big-endian hosts are
 //!   rejected (big-endian at compile time).
-//! - **Data source types**: `GAUGE` and `DERIVE` (ADR-0003). The other RRDtool
-//!   types (`ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`) are not
-//!   implemented yet and are rejected with [`Error::UnsupportedDsType`], never
-//!   treated as `GAUGE`.
+//! - **Data source types**: all seven RRDtool types are represented in
+//!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
+//!   `DCOUNTER`, `COMPUTE`). Only `GAUGE` and `DERIVE` have PDP computation
+//!   implemented (ADR-0003); the others are accepted by [`std::str::FromStr`]
+//!   but rejected by [`DataSourceSpec::validate`] with
+//!   [`Error::UnsupportedDsType`], never treated as `GAUGE`.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
 //!   ([`ConsolidationFunction`]).
 //! - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf
