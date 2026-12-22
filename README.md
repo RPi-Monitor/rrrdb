@@ -122,8 +122,13 @@ cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 cargo test --doc                 # rustdoc examples only, no rrdtool needed
-./scripts/generate-reports.sh   # HTML reports in reports/
+./scripts/generate-reports.sh   # coverage HTML reports in reports/
 ```
+
+Mutation testing is not part of day-to-day development. The full x86_64 and
+scoped i686 campaigns run nightly in CI (and on manual `workflow_dispatch`);
+for an explicit local run, use `./scripts/generate-reports.sh --mutation` or
+`./run-tests.sh --mutation`.
 
 The toolchain is pinned in `rust-toolchain.toml`. The same commands run in
 CI (`.github/workflows/ci.yml`, pinned environment and prebuilt image defined
@@ -132,13 +137,14 @@ in `docker/ci/Dockerfile`) on every push and pull request; see
 
 ## HTML reports
 
-`./scripts/generate-reports.sh` (also run by `./run-tests.sh` in full mode) generates in
-`reports/` (excluded from version control):
+`./scripts/generate-reports.sh` (also run by `./run-tests.sh` in full mode)
+generates coverage reports in `reports/` (excluded from version control); add
+`--mutation` to also generate the mutation report:
 
 - `reports/index.html` — entry page;
 - `reports/coverage/html/index.html` — code coverage (cargo-llvm-cov);
 - `reports/coverage/lcov.info` — lcov coverage for external tools / CI;
-- `reports/mutation/index.html` — mutation campaign (cargo-mutants).
+- `reports/mutation/index.html` — mutation campaign (cargo-mutants, `--mutation` only).
 
 ## License
 

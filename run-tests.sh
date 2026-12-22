@@ -2,12 +2,14 @@
 # run-tests.sh — run all rrrdb tests and print the report to stdout.
 #
 # Usage:
-#   ./run-tests.sh                 # local tests + HTML reports + multi-arch Docker tests
+#   ./run-tests.sh                 # local tests + coverage HTML + multi-arch Docker tests
+#   ./run-tests.sh --mutation      # same, plus full mutation campaign report
 #   ./run-tests.sh --skip-docker   # local tests only (fast, no reports, no Docker)
 #   ./run-tests.sh --help
 #
-# The report is printed to stdout only; the HTML coverage and mutation
-# reports are written to reports/ (directory excluded from version control).
+# The report is printed to stdout only; the HTML coverage reports (and the
+# mutation report with --mutation) are written to reports/ (directory excluded
+# from version control).
 #
 # Docker cache: the rrrdb-env:{amd64,arm64,armhf} environment images are
 # rebuilt only when the Dockerfile changes (hash in
@@ -22,11 +24,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 SKIP_DOCKER=0
+RUN_MUTATION=0
 for arg in "$@"; do
     case "$arg" in
         --skip-docker) SKIP_DOCKER=1 ;;
+        --mutation) RUN_MUTATION=1 ;;
         --help|-h)
-            sed -n '2,15p' "${BASH_SOURCE[0]}"
+            sed -n '2,19p' "${BASH_SOURCE[0]}"
             exit 0
             ;;
         *)
@@ -35,6 +39,10 @@ for arg in "$@"; do
             ;;
     esac
 done
+if [ "$SKIP_DOCKER" -eq 1 ] && [ "$RUN_MUTATION" -eq 1 ]; then
+    echo "--mutation cannot be combined with --skip-docker (reports are skipped)" >&2
+    exit 2
+fi
 
 REPORT_DIR="reports"
 mkdir -p "$REPORT_DIR"
@@ -88,7 +96,11 @@ run_step "cargo clippy --all-targets --all-features -- -D warnings" cargo clippy
 run_step "cargo test (local)" cargo test
 
 if [ "$SKIP_DOCKER" -eq 0 ]; then
-    run_step "HTML reports (coverage + mutation)" ./scripts/generate-reports.sh
+    if [ "$RUN_MUTATION" -eq 1 ]; then
+        run_step "HTML reports (coverage + mutation)" ./scripts/generate-reports.sh --mutation
+    else
+        run_step "HTML reports (coverage)" ./scripts/generate-reports.sh
+    fi
 fi
 
 if [ "$SKIP_DOCKER" -eq 0 ] && command -v docker >/dev/null 2>&1; then

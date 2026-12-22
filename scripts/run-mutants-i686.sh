@@ -3,7 +3,7 @@
 # target i686-unknown-linux-gnu (audit action A14 / MU-2).
 #
 # Usage:
-#   ./scripts/run-mutants-i686.sh           # scoped to src/format.rs (default, CI gate)
+#   ./scripts/run-mutants-i686.sh           # scoped to src/format.rs (default, nightly/manual campaign)
 #   ./scripts/run-mutants-i686.sh --full    # whole crate (evidence run)
 #
 # Outputs (reports/ is excluded from version control):

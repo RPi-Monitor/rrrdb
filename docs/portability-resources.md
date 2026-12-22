@@ -21,8 +21,9 @@ endianness). Each architecture therefore produces a different binary layout:
 All four targets are validated: x86_64, arm64 and arm/v7 through
 `./run-tests.sh` via Docker/QEMU, and i686 natively (or under QEMU) through
 the 32-bit test run of `./scripts/generate-reports.sh`, run locally and in CI;
-the scoped i686 mutation campaign (`./scripts/run-mutants-i686.sh`) runs in CI
-on every push and pull request (ADR-0007, `docs/testing-strategy.md` §2 and §6).
+the scoped i686 mutation campaign (`./scripts/run-mutants-i686.sh`) runs in the
+nightly/manual CI campaign (not on push or pull request) and locally on explicit
+request (ADR-0007, `docs/testing-strategy.md` §2 and §6).
 
 ## Permissions
 

@@ -161,18 +161,26 @@ On every push and pull request:
 
 1. the code checks in [`CODING_STANDARDS.md`](../CODING_STANDARDS.md);
 2. integration and differential tests;
-3. combined coverage report with the strict line/region/branch check;
-4. targeted mutation on changed `src/*.rs` files
-   (`cargo mutants -f <files>`), with zero untriaged survivor;
-5. the scoped i686 mutation campaign (`./scripts/run-mutants-i686.sh`,
-   covering `src/format.rs` on the 32-bit target), with zero untriaged
-   survivor.
+3. combined coverage report with the strict line/region/branch check.
 
-The full mutation campaign runs as a non-blocking nightly/manual job, and as the
-**last development ticket** before the final human review and the reproducible
-build. The final campaign runs `./scripts/generate-reports.sh`, regenerates
-coverage and mutation reports, and triages every survivor/timeout in
-[`mutation-triage.md`](mutation-triage.md).
+No mutation campaign runs on push or pull request. Day-to-day development does
+not run mutation testing unless explicitly requested.
+
+Mutation testing runs in two off-PR modes:
+
+- **Nightly (cron, 03:23 UTC) and manual `workflow_dispatch`**:
+  - the full x86_64 campaign runs `./scripts/generate-reports.sh --mutation`,
+    regenerates coverage and mutation reports, and triages every
+    survivor/timeout in [`mutation-triage.md`](mutation-triage.md);
+  - the scoped i686 campaign runs `./scripts/run-mutants-i686.sh`
+    (covering `src/format.rs` on the 32-bit target), with the same triage
+    gate.
+  - Any failure fails the workflow and triggers GitHub's native Actions
+    notification email to the user associated with the scheduled workflow.
+- **Explicit request**: the same full campaign can be triggered manually
+  (`workflow_dispatch` or local scripts with `--mutation`). Local
+  `./scripts/generate-reports.sh` and `./run-tests.sh` default to coverage
+  only.
 
 The scoped i686 campaign kills the width-dependent `read_time_t` mutants
 that are equivalent on x86_64 and reuses the same triage gate
@@ -196,8 +204,6 @@ The rule requires:
    checks (the job `name:` values from `.github/workflows/ci.yml`):
    - `fmt, clippy, tests`
    - `combined coverage (100% gate)`
-   - `targeted mutants on changed src files`
-   - `i686 mutation campaign (scoped)`
 3. **Do not allow bypassing the above settings**.
 
 ## 7. Mutant triage process
@@ -224,6 +230,7 @@ Each completed ticket shows:
 - what changed and why;
 - the test results and the exact command;
 - line/region/branch coverage for the affected code and the crate;
-- killed, surviving, unviable and equivalent mutant counts;
+- killed, surviving, unviable and equivalent mutant counts when a mutation
+  campaign was run (nightly/manual or explicit request);
 - compatibility results if the ticket touches the format or calculations;
 - limits and the human decision still expected.
