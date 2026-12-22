@@ -1,8 +1,10 @@
 //! Reading and validating an existing RRD file (P40).
 //!
 //! [`RrdState::open`] loads a file from disk and [`RrdState::from_bytes`]
-//! parses an in-memory image. Both fully validate the structure — magic,
-//! version, `float_cookie`, section counts, every header structure, DS names
+//! parses an in-memory image. Both accept version `0003` and foreign version
+//! `0005` files (RRDtool's `DCOUNTER`/`DDERIVE` header; the layout is
+//! identical) and fully validate the structure — magic, version,
+//! `float_cookie`, section counts, every header structure, DS names
 //! (same rules as `create`), `last_up_usec` range, ring buffer indices and
 //! the exact input length against the computed layout — and reject anything
 //! inconsistent with [`Error::CorruptFile`] (read failures surface as
@@ -181,8 +183,10 @@ impl RrdState {
     /// Returns [`Error::Io`] when the file cannot be read (missing file,
     /// non-regular path such as a directory or a FIFO) and
     /// [`Error::CorruptFile`] when its content is not a valid version-`0003`
-    /// RRD file (ADR-0002, ADR-0005), including when it exceeds
-    /// [`MAX_FILE_SIZE`] bytes (P101 — checked before reading).
+    /// or foreign version-`0005` RRD file (ADR-0002, ADR-0005; version `0005`
+    /// is RRDtool's `DCOUNTER`/`DDERIVE` header with the identical layout),
+    /// including when it exceeds [`MAX_FILE_SIZE`] bytes (P101 — checked
+    /// before reading).
     ///
     /// # Example
     ///
@@ -235,11 +239,12 @@ impl RrdState {
 
     /// Parses and validates an in-memory RRD file image.
     ///
-    /// The whole structure is checked: magic/version/`float_cookie`, section
-    /// counts, every header structure, DS names (non-empty, at most 19 bytes
-    /// of `[A-Za-z0-9_-]`, NUL-padded), `last_up_usec` below one second, ring
-    /// buffer indices and the exact input length against the computed layout.
-    /// Any inconsistency is rejected with [`Error::CorruptFile`].
+    /// The whole structure is checked: magic/version (`0003` or foreign
+    /// `0005`)/`float_cookie`, section counts, every header structure, DS
+    /// names (non-empty, at most 19 bytes of `[A-Za-z0-9_-]`, NUL-padded),
+    /// `last_up_usec` below one second, ring buffer indices and the exact
+    /// input length against the computed layout. Any inconsistency is
+    /// rejected with [`Error::CorruptFile`].
     ///
     /// # Example
     ///
@@ -976,20 +981,25 @@ mod tests {
     }
 
     #[test]
-    fn from_bytes_accepts_all_ds_types() {
-        for type_name in [
-            "GAUGE", "DERIVE", "ABSOLUTE", "DDERIVE", "COUNTER", "DCOUNTER", "COMPUTE",
-        ] {
-            let rows = vec![10u64];
-            let mut p = build_parts(1, 1, &rows);
-            let mut def = DsDef::new("ds0", type_name, 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
-            if type_name == "COMPUTE" {
-                def = def.with_rpn(vec![format::RpnNode { op: 0, value: 1 }]);
+    fn from_bytes_accepts_all_ds_types_in_versions_0003_and_0005() {
+        for version in [None, Some(*b"0005\0")] {
+            for type_name in [
+                "GAUGE", "DERIVE", "ABSOLUTE", "DDERIVE", "COUNTER", "DCOUNTER", "COMPUTE",
+            ] {
+                let rows = vec![10u64];
+                let mut p = build_parts(1, 1, &rows);
+                let mut def = DsDef::new("ds0", type_name, 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
+                if type_name == "COMPUTE" {
+                    def = def.with_rpn(vec![format::RpnNode { op: 0, value: 1 }]);
+                }
+                p.ds[0] = def;
+                let mut buf = encode_file(&p, &rows);
+                if let Some(v) = version {
+                    buf[4..9].copy_from_slice(&v);
+                }
+                let state = RrdState::from_bytes(&buf).unwrap();
+                assert_eq!(state.ds_defs[0].ds_type.as_str(), type_name);
             }
-            p.ds[0] = def;
-            let buf = encode_file(&p, &rows);
-            let state = RrdState::from_bytes(&buf).unwrap();
-            assert_eq!(state.ds_defs[0].ds_type.as_str(), type_name);
         }
     }
 

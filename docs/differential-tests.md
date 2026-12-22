@@ -65,6 +65,7 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | `DCOUNTER` seeded foreign `last_ds` and error parity | `dcounter_seeded_foreign_last_ds_matches_oracle`, `dcounter_unparseable_foreign_last_ds_rejected_by_both`, `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle` |
 | `DDERIVE` fractional and negative differences, `U`, bounds, heartbeat and unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle`, `dderive_bounds_and_heartbeat_match_oracle` |
 | `DDERIVE` partial steps and time jump | `dderive_partial_steps_and_time_jump_match_oracle` |
+| `DDERIVE` overlong canonical value rejected by crate | `dderive_overlong_value_rejected_by_crate` |
 | `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |
 | `ABSOLUTE` partial steps, time jump and non-finite readings | `absolute_partial_steps_and_time_jump_match_oracle`, `absolute_nonfinite_readings_match_oracle` |
 | `COMPUTE` operators, unknown propagation and named references | `compute_operators_and_unknown_propagation_match_oracle`, `compute_named_references_follow_data_source_order` |
@@ -99,10 +100,10 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    corruption). The crate rejects such a reading with `Error::InvalidSpec`
    (P102, option A) instead of reproducing the truncation. For `DERIVE` /
    `COUNTER` this applies to non-integer, non-finite and over-long integers;
-   for `DCOUNTER` it applies when the canonical decimal form of the reading
-   exceeds 29 characters (fractional and non-finite canonical forms that fit
-   the field are accepted). Values that fit the field are byte- and
-   value-identical to the oracle.
+   for `DCOUNTER` and `DDERIVE` it applies when the canonical decimal form of
+   the reading exceeds 29 characters (fractional and non-finite canonical
+   forms that fit the field are accepted). Values that fit the field are
+   byte- and value-identical to the oracle.
 5. **Readings are canonicalized by the typed `f64` API**: a reading is stored
    as its shortest round-trip decimal (`7`, `-7`,
    `10000000000000000000000000000`), while the oracle CLI stores the submitted
@@ -127,10 +128,13 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    below `0003` and rejects versions above `0005`): RRDtool reads, updates
    and fetches crate `0003` `DCOUNTER` and `DDERIVE` files with identical
    results, and the
-   vendored `javascriptrrd` accepts `0003` but rejects `0005`. The
-   differential `info` comparison strips `rrd_version` for `DCOUNTER` and
-   `DDERIVE`
-   scenarios only; all other header fields and the full data match.
+   vendored `javascriptrrd` accepts `0003` but rejects `0005`. The crate
+   accepts foreign `0003` and `0005` files for reading and updating, keeping
+   the original version header on update; the differential `info` comparison
+   strips `rrd_version` for `DCOUNTER` and `DDERIVE` scenarios only, and
+   `foreign_oracle_files_are_read_and_updated_for_all_ds_types` verifies the
+   read/update path on oracle `0005` files. All other header fields and the
+   full data match.
 
 Non-positive `start` is **not** an accepted difference anymore: since P64
 (action D1 impl., REQ-2, decided 2026-12-05), any non-positive `start`

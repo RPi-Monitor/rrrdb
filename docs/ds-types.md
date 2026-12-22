@@ -122,7 +122,9 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
   `0005`, while the binary layout is identical to version `0003`; the crate
   writes `0003` (ADR-0001, ADR-0002), which RRDtool 1.11.0 reads, updates
   and fetches identically, and which `javascriptrrd` accepts (`0005` is not
-  accepted by the vendored reader).
+  accepted by the vendored reader). Foreign `0005` files are accepted by
+  `RrdState::open`/`from_bytes` and `update`; the version header is
+  preserved on update.
 
 ### `COMPUTE`
 

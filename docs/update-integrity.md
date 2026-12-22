@@ -23,6 +23,9 @@ published as one complete image. It:
 4. writes the new image to a temporary file **in the same directory**
    (same filesystem), fsync's it, then `rename(2)`s it over `path`.
 
+The file prefix (magic, version, `float_cookie`) is preserved byte-for-byte:
+updating a foreign version-`0005` file keeps version `0005` on disk.
+
 Because `rename` is atomic on the same filesystem, the file at `path` is
 **always either the complete previous state or the complete new state —
 never a partial mix**. In particular, a ring pointer (`rra_ptr.cur_row`)

@@ -1,4 +1,7 @@
 //! Private Rust model of the RRD file format, version `0003` (ADR-0002).
+//! Foreign files stamped `0005` by RRDtool for `DCOUNTER`/`DDERIVE` are
+//! accepted on read because their binary layout is identical; the crate still
+//! writes `0003`.
 //!
 //! Layout reference: the `rrdcreate` documentation and the fields actually
 //! read by the target consumer `javascriptrrd`. The format reuses the native C memory layout (ADR-007):
@@ -22,6 +25,12 @@ pub const RRD_MAGIC: [u8; 4] = *b"RRD\0";
 
 /// RRD format version written by this crate (ADR-0002): 4 characters + NUL.
 pub const RRD_VERSION: [u8; 5] = *b"0003\0";
+
+/// RRDtool 1.11.0 stamps files containing `DCOUNTER` or `DDERIVE` as version
+/// `0005`; the binary layout is identical to `0003` (accepted difference #6
+/// in `docs/differential-tests.md`), so foreign `0005` files are accepted on
+/// read, and `update` preserves the version field without rewriting it.
+pub(crate) const RRD_VERSION_0005: [u8; 5] = *b"0005\0";
 
 /// RRD format magic float. Readers (rrdtool, javascriptrrd) use it to detect
 /// the native integer size and the file endianness.
@@ -178,7 +187,7 @@ pub(crate) enum FormatError {
     },
     /// The 4-byte magic is not `RRD\0`.
     BadMagic,
-    /// The 5-byte version field is not `0003\0`.
+    /// The 5-byte version field is neither `0003\0` nor `0005\0`.
     BadVersion([u8; 5]),
     /// The `float_cookie` double does not match [`FLOAT_COOKIE`].
     BadFloatCookie(f64),
@@ -503,7 +512,7 @@ pub(crate) fn read_magic(r: &mut AlignedReader) -> Result<(), FormatError> {
         return Err(FormatError::BadMagic);
     }
     let version = r.read_bytes(RRD_VERSION.len())?;
-    if version != RRD_VERSION.as_slice() {
+    if version != RRD_VERSION.as_slice() && version != RRD_VERSION_0005.as_slice() {
         let mut v = [0u8; 5];
         v.copy_from_slice(version);
         return Err(FormatError::BadVersion(v));
@@ -1472,6 +1481,18 @@ mod tests {
             Err(FormatError::BadVersion(v)) => assert_eq!(&v, b"0004\0"),
             other => panic!("expected BadVersion, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn read_magic_accepts_version_0005() {
+        let mut w = AlignedWriter::new(Vec::new());
+        w.write_bytes(&RRD_MAGIC).unwrap();
+        w.write_bytes(b"0005\0").unwrap();
+        w.write_double(FLOAT_COOKIE).unwrap();
+        let buf = w.into_inner();
+        let mut r = AlignedReader::new(&buf);
+        read_magic(&mut r).unwrap();
+        assert_eq!(r.pos(), buf.len());
     }
 
     #[test]

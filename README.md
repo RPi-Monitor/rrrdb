@@ -57,8 +57,11 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
 
 ## Supported perimeter
 
-- **Format**: standard RRD binary version `0003` only, readable by RRDtool
+- **Format**: writes standard RRD binary version `0003`, readable by RRDtool
   1.11.0 and the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
+  Foreign `0003` and `0005` files are accepted for reading and updating; the
+  version header is preserved by `update` (`0005` is RRDtool's
+  `DCOUNTER`/`DDERIVE` stamp with the identical layout).
 - **Data source types**: `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
   `DCOUNTER`, `DDERIVE` and `COMPUTE` (ADR-0003). COMPUTE expressions use the
   typed RPN operators documented in [`docs/ds-types.md`](docs/ds-types.md).
@@ -77,9 +80,9 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   `unsigned long` / `time_t` ranges; total file size at most
   `MAX_FILE_SIZE` = 1 GiB (ADR-0015). `update` requires one value per DS and a
   timestamp strictly after `last_up`; `DERIVE`/`COUNTER` values must be finite
-  integers whose signed decimal form fits in 29 characters, and `DCOUNTER`
-  values may be fractional or non-finite with a canonical decimal form fitting
-  in 29 characters.
+  integers whose signed decimal form fits in 29 characters, and `DCOUNTER`/
+  `DDERIVE` values may be fractional or non-finite with a canonical decimal
+  form fitting in 29 characters.
 - **Errors**: the public API returns the typed `rrrdb::Error` enum
   (`InvalidSpec`, `DuplicateDataSource`, `UnsupportedDsType`, `FileExists`,
   `CorruptFile`, `InvalidTimestamp`, `Io`, and internal invariant errors).
