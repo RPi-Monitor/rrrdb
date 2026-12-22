@@ -42,9 +42,9 @@ Tests: `tests/integration/p51_javascriptrrd.rs` (`cargo test --test integration 
 | `p51_derive_multi_ds` | 2 DS (`DERIVE` with min bound, `GAUGE` with min/max), 2 RRAs, 30 updates, mixed known/unknown |
 | `p51_unknown_and_ring_rotation` | short heartbeat (30 s) + gaps + `U`: unknown propagation and ring rotation (25 updates over rings of 10 and 6 rows) |
 | `p51_absolute_ds` | 1 `ABSOLUTE` DS (heartbeat 600, min `0`), 2 RRAs `(1,20) (3,10)`, 30 updates with known/unknown values |
-| `p51_dderive_ds` | 1 `DDERIVE` DS (fractional signed readings), 2 RRAs `(1,20) (2,12)`, 30 updates with known/unknown values |
+| `p51_dderive_ds` | 1 `DDERIVE` DS (fractional readings with signed differences), 2 RRAs `(1,20) (2,12)`, 30 updates with known/unknown values |
 | `p51_counter_ds` | 1 `COUNTER` DS (min `0`, 32-bit wrap-around), 2 RRAs `(1,20) (4,8)`, 30 updates with known/unknown values |
-| `p51_dcounter_ds` | 1 `DCOUNTER` DS (fractional signed readings, direction changes), 2 RRAs `(1,20) (3,10)`, 30 updates with known/unknown values |
+| `p51_dcounter_ds` | 1 `DCOUNTER` DS (fractional signed readings, direction reversal), 2 RRAs `(1,20) (3,10)`, 30 updates with known/unknown values |
 | `p51_compute_ds` | 2 input `GAUGE` DS + 2 `COMPUTE` DS (`sum = a + b`, `flag = a > b`), 2 RRAs `(1,20) (3,10)`, 30 updates on the input DS with unknown propagation |
 
 ## Results
@@ -86,8 +86,8 @@ sees a zero exponent and returns `0.0`). The crate's file is correct
 accessors expose that non-bound value.
 
 Latest local run: 8/8 P51 tests pass; full suite 380 unit + 174 integration
-tests and 14 doc tests pass; `cargo fmt --check` and `cargo clippy
---all-targets -- -D warnings` clean.
+tests and 14 doc tests pass; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D
+warnings` clean.
 
 ## Notes and limits
 

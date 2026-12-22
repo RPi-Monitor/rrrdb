@@ -8,7 +8,9 @@
 //! asserts the full read path of the reader:
 //! - acceptance: `RRDFile` does not throw (magic, version `0003`,
 //!   `magic_float` endianness/width detection);
-//! - metadata: `min_step`, `last_update`, DS names/types/min/max, RRA
+//! - metadata: `min_step`, `last_update`, DS names/types and input-DS
+//!   min/max (for `COMPUTE`, the reader's fixed-offset RPN reinterpretation
+//!   is asserted as the documented accepted difference), RRA
 //!   cf/rows/pdp_per_row/step, `cur_row` bounds;
 //! - consolidated data: every ring element read by `javascriptrrd`
 //!   (`RRDRRA.getEl`) is compared, by timestamp, with `rrdtool fetch` on
@@ -138,14 +140,10 @@ fn apply_updates(file: &Path, updates: &[(i64, Vec<UpdateValue>)]) -> i64 {
 /// Reads `file` with the vendored `javascriptrrd` and checks the whole
 /// parcours: acceptance, metadata, and every ring element against
 /// `rrdtool fetch` on the same file.
-fn check_file(
-    file: &Path,
-    step: u64,
-    data_sources: &[DataSourceSpec],
-    rras: &[(u64, u64)],
-    last_up: i64,
-    ctx: &str,
-) {
+fn check_file(file: &Path, create_spec: &CreateSpec, last_up: i64, ctx: &str) {
+    let step = create_spec.step;
+    let data_sources = &create_spec.data_sources;
+    let rras = &create_spec.archives;
     let js = read_with_javascriptrrd(file);
 
     // Acceptance + header detection (magic, version, magic_float).
@@ -208,10 +206,12 @@ fn check_file(
     // RRA definitions + consolidated data.
     assert_eq!(js.u64("rra_cnt") as usize, rras.len(), "{ctx}: rra_cnt");
     let file_str = file.to_str().unwrap();
-    for (i, &(pdp_per_cdp, rows)) in rras.iter().enumerate() {
+    for (i, rra) in rras.iter().enumerate() {
+        let pdp_per_cdp = rra.pdp_per_cdp;
+        let rows = rra.rows;
         assert_eq!(
             js.get(&format!("rra[{i}].cf")),
-            "AVERAGE",
+            rra.cf.as_str(),
             "{ctx}: rra[{i}].cf"
         );
         assert_eq!(
@@ -289,7 +289,8 @@ fn p51_rpi_monitor_profile_gauge() {
     let dir = temp_dir("p51", "rpi_profile");
     let file = dir.path().join("load.rrd");
     let dss = vec![ds_spec("load", DsType::Gauge, 600, None, None)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &RPI_MONITOR_RRAS)).unwrap();
+    let create_spec = spec(&file, 10, dss, &RPI_MONITOR_RRAS);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     for i in 1..=40i64 {
@@ -303,7 +304,7 @@ fn p51_rpi_monitor_profile_gauge() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &RPI_MONITOR_RRAS, last_up, "rpi_profile");
+    check_file(&file, &create_spec, last_up, "rpi_profile");
 }
 
 /// Two DS (DERIVE with a lower bound, GAUGE with min/max), two RRAs,
@@ -317,7 +318,8 @@ fn p51_derive_multi_ds() {
         ds_spec("temp", DsType::Gauge, 600, Some(-40.0), Some(85.0)),
     ];
     let rras = [(1u64, 50u64), (6, 20)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     let mut counter = 1000.0f64;
@@ -338,7 +340,7 @@ fn p51_derive_multi_ds() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "multi_ds");
+    check_file(&file, &create_spec, last_up, "multi_ds");
 }
 
 /// Short heartbeat + gaps + unknowns: unknown propagation and ring
@@ -349,7 +351,8 @@ fn p51_unknown_and_ring_rotation() {
     let file = dir.path().join("m.rrd");
     let dss = vec![ds_spec("m", DsType::Gauge, 30, None, None)];
     let rras = [(1u64, 10u64), (3, 6)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     for i in 1..=25i64 {
@@ -366,7 +369,7 @@ fn p51_unknown_and_ring_rotation() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "rotation");
+    check_file(&file, &create_spec, last_up, "rotation");
 }
 
 /// `ABSOLUTE` DS: values are divided by elapsed time; min bound on the
@@ -377,7 +380,8 @@ fn p51_absolute_ds() {
     let file = dir.path().join("abs.rrd");
     let dss = vec![ds_spec("abs", DsType::Absolute, 600, Some(0.0), None)];
     let rras = [(1u64, 20u64), (3, 10)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     for i in 1..=30i64 {
@@ -391,18 +395,19 @@ fn p51_absolute_ds() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "absolute");
+    check_file(&file, &create_spec, last_up, "absolute");
 }
 
-/// `DDERIVE` DS: fractional and decreasing/increasing double-precision
-/// differences with unknown updates.
+/// `DDERIVE` DS: fractional readings producing signed double-precision
+/// differences, with unknown updates.
 #[test]
 fn p51_dderive_ds() {
     let dir = temp_dir("p51", "dderive");
     let file = dir.path().join("dd.rrd");
     let dss = vec![ds_spec("dd", DsType::DDerive, 600, None, None)];
     let rras = [(1u64, 20u64), (2, 12)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     for i in 1..=30i64 {
@@ -416,7 +421,7 @@ fn p51_dderive_ds() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "dderive");
+    check_file(&file, &create_spec, last_up, "dderive");
 }
 
 /// `COUNTER` DS: integer readings crossing the 32-bit wrap (overflow
@@ -427,7 +432,8 @@ fn p51_counter_ds() {
     let file = dir.path().join("cnt.rrd");
     let dss = vec![ds_spec("cnt", DsType::Counter, 600, Some(0.0), None)];
     let rras = [(1u64, 20u64), (4, 8)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut raw = 4_294_966_000u64;
     let mut updates = Vec::new();
@@ -447,10 +453,10 @@ fn p51_counter_ds() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "counter");
+    check_file(&file, &create_spec, last_up, "counter");
 }
 
-/// `DCOUNTER` DS: fractional signed readings, direction changes and
+/// `DCOUNTER` DS: fractional signed readings, direction reversal and
 /// unknown updates.
 #[test]
 fn p51_dcounter_ds() {
@@ -458,13 +464,16 @@ fn p51_dcounter_ds() {
     let file = dir.path().join("dcnt.rrd");
     let dss = vec![ds_spec("dcnt", DsType::DCounter, 600, None, None)];
     let rras = [(1u64, 20u64), (3, 10)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     for i in 1..=30i64 {
         let ts = BASE + 10 * i;
         let v = if i == 11 || i == 24 {
             UpdateValue::Unknown
+        } else if i == 8 {
+            UpdateValue::Value(10.0) // lower positive: direction reversal => U
         } else if i <= 10 {
             UpdateValue::Value(50.0 + i as f64 * 1.5)
         } else if i <= 20 {
@@ -476,7 +485,7 @@ fn p51_dcounter_ds() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "dcounter");
+    check_file(&file, &create_spec, last_up, "dcounter");
 }
 
 /// `COMPUTE` DS (sum and comparison over two input DS): only the input DS
@@ -506,7 +515,8 @@ fn p51_compute_ds() {
         ),
     ];
     let rras = [(1u64, 20u64), (3, 10)];
-    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+    let create_spec = spec(&file, 10, dss, &rras);
+    rrrdb::create(&create_spec).unwrap();
 
     let mut updates = Vec::new();
     for i in 1..=30i64 {
@@ -525,5 +535,5 @@ fn p51_compute_ds() {
     }
     let last_up = apply_updates(&file, &updates);
 
-    check_file(&file, 10, &dss, &rras, last_up, "compute");
+    check_file(&file, &create_spec, last_up, "compute");
 }
