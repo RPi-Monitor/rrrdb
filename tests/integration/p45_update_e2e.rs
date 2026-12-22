@@ -12,7 +12,7 @@ use rrrdb::{
 };
 
 // ============================================================================
-// Scénarios complets (create → update → relecture)
+// Full scenarios (create → update → re-read)
 // ============================================================================
 
 #[test]
@@ -119,7 +119,7 @@ fn e2e_update_foreign_version_0005_preserves_version_and_integrity() {
 // public-API copy in p44_rra_update.rs (the ring-focused file).
 
 // ============================================================================
-// Erreurs sans corruption du fichier
+// Errors without corrupting the file
 // ============================================================================
 
 #[test]
@@ -216,10 +216,10 @@ fn error_no_temp_file_leak_after_rejected_update() {
 }
 
 // ============================================================================
-// Tests différentiels avec l'oracle rrdtool
-// P64 A10/TA-4 (marqués, non supprimés) : ces différentiels par étape sont
-// subsumés par la suite systématique P50 (p50_differential.rs) ; ils sont
-// conservés comme tests de régression de l'étape P45.
+// Differential tests against the rrdtool oracle
+// P64 A10/TA-4 (marked, not removed): these per-step differentials are
+// subsumed by the systematic P50 suite (p50_differential.rs); they are
+// kept as P45 step regression tests.
 // ============================================================================
 
 #[test]

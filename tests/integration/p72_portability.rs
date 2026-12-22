@@ -254,9 +254,9 @@ fn create_and_update_with_spaces_in_path() {
 #[test]
 fn create_and_update_with_unicode_path() {
     let dir = temp_dir("p72_it", "unicode");
-    let sub = dir.path().join("données_µ");
+    let sub = dir.path().join("data_µ");
     std::fs::create_dir(&sub).unwrap();
-    let path = sub.join("fichier_été.rrd");
+    let path = sub.join("summer_file.rrd");
     let base = 1_700_000_000i64;
     create_det(&minimal_spec_at(&path, base)).unwrap();
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(2.0)]).unwrap();
@@ -334,7 +334,7 @@ fn spec_over_max_file_size_is_rejected_before_fs_access() {
 }
 
 // ============================================================================
-// Accès concurrents
+// Concurrent access
 // ============================================================================
 
 /// N threads call `update` concurrently on the same file with distinct

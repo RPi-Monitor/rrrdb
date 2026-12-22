@@ -64,7 +64,7 @@ fn rrdtool_raw(args: &[&str]) -> (bool, String, String) {
 }
 
 // ============================================================================
-// Reprise après une mise à jour rejetée (API publique)
+// Recovery after a rejected update (public API)
 // ============================================================================
 
 #[test]
@@ -105,7 +105,7 @@ fn rejected_update_leaves_file_valid_and_next_update_recovers() {
 }
 
 // ============================================================================
-// Échec réel du système de fichiers : répertoire en lecture seule
+// Real filesystem failure: read-only directory
 // ============================================================================
 
 #[test]
@@ -201,7 +201,7 @@ fn update_with_long_file_name_succeeds() {
 }
 
 // ============================================================================
-// Fichiers temporaires orphelins et fuites
+// Orphaned temporary files and leaks
 // ============================================================================
 
 #[test]
@@ -246,7 +246,7 @@ fn no_temp_leak_after_mixed_success_and_failure() {
 }
 
 // ============================================================================
-// Lisibilité externe après échec + parité de rejet avec l'oracle
+// External readability after failure + rejection parity with the oracle
 // ============================================================================
 
 #[test]
