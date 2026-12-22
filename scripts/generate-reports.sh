@@ -2,10 +2,11 @@
 # generate-reports.sh — generate the HTML coverage and mutation reports.
 #
 # Usage:
-#   ./scripts/generate-reports.sh               coverage + full mutants + HTML
-#   ./scripts/generate-reports.sh --coverage-only  combined coverage only
-#       (CI pull-request gate; the full mutants campaign runs nightly, and
-#       targeted mutants on changed src files run in the PR job — see docs/testing-strategy.md)
+#   ./scripts/generate-reports.sh               coverage + HTML (no mutation)
+#   ./scripts/generate-reports.sh --mutation    coverage + full mutants + HTML
+#   ./scripts/generate-reports.sh --coverage-only  explicit coverage-only alias
+#       (CI push/PR gate; mutation runs nightly/manual only — see
+#       docs/testing-strategy.md §6)
 #
 # Outputs (reports/ is excluded from version control):
 #   reports/index.html                        report entry page
@@ -13,17 +14,18 @@
 #   reports/coverage/lcov.x86_64.info         lcov, host run (x86_64)
 #   reports/coverage/lcov.i686.info           lcov, 32-bit proxy run (i686)
 #   reports/coverage/lcov.info                COMBINED lcov = reference metric (docs/testing-strategy.md)
-#   reports/mutation/index.html               cargo-mutants campaign summary
-#   reports/mutation/mutants.out/             raw cargo-mutants output (json, logs, diffs)
+#   reports/mutation/index.html               cargo-mutants campaign summary (--mutation only)
+#   reports/mutation/mutants.out/             raw cargo-mutants output (--mutation only)
 #
 # The combined coverage gate (P123, scripts/check_coverage_gate.py) fails the
 # script when production src/ coverage is below 100% lines/branches.
 #
 # Prerequisites: pinned toolchain (rust-toolchain.toml), nightly toolchain
-# (branch coverage), cargo-llvm-cov, cargo-mutants, python3, and the
-# i686-unknown-linux-gnu target installed for both toolchains (added below
-# via rustup; i686 is a measurement proxy only, not a supported target —
-# ADR-007; docs/testing-strategy.md §2). Exit code: 0 on success, 1 otherwise.
+# (branch coverage), cargo-llvm-cov, python3, and the i686-unknown-linux-gnu
+# target installed for both toolchains (added below via rustup; i686 is a
+# measurement proxy only, not a supported target — ADR-007;
+# docs/testing-strategy.md §2). cargo-mutants is only needed with --mutation.
+# Exit code: 0 on success, 1 otherwise.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,15 +34,20 @@ cd "$(dirname "$0")/.."
 # dated nightly in CI (RRRDB_NIGHTLY=nightly-YYYY-MM-DD) for reproducibility.
 NIGHTLY="${RRRDB_NIGHTLY:-nightly}"
 
-COVERAGE_ONLY=0
+COVERAGE_ONLY=1
 if [ "${1:-}" = "--coverage-only" ]; then
     COVERAGE_ONLY=1
+elif [ "${1:-}" = "--mutation" ]; then
+    COVERAGE_ONLY=0
 elif [ $# -gt 0 ]; then
-    echo "Unknown option: $1 (usage: $0 [--coverage-only])" >&2
+    echo "Unknown option: $1 (usage: $0 [--coverage-only|--mutation])" >&2
     exit 2
 fi
 
-mkdir -p reports/coverage reports/mutation
+mkdir -p reports/coverage
+if [ "$COVERAGE_ONLY" -eq 0 ]; then
+    mkdir -p reports/mutation
+fi
 
 echo "==> cargo llvm-cov (combined multi-width coverage, docs/testing-strategy.md)"
 rustup target add i686-unknown-linux-gnu
@@ -68,7 +75,7 @@ awk -F: -f scripts/merge-lcov.awk \
 python3 scripts/check_coverage_gate.py reports/coverage/lcov.info
 
 if [ "$COVERAGE_ONLY" -eq 1 ]; then
-    echo "==> OK (coverage only)"
+    echo "==> OK (coverage only; pass --mutation to run cargo mutants)"
     echo "  Coverage  : reports/coverage/html/index.html"
     echo "  Combined  : reports/coverage/lcov.info"
     exit 0

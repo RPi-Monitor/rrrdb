@@ -1,11 +1,15 @@
 name: CI
 
 on:
+  # Feature-branch pushes are covered by pull_request; restricting push to main
+  # avoids two identical runs on the same SHA.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
-    # Full mutation campaign, off the PR path (docs/testing-strategy.md §6): nightly at 03:23 UTC.
+    # Nightly mutation campaign (full x86_64 + scoped i686), off the PR path:
+    # docs/testing-strategy.md §6. Also runs on manual workflow_dispatch.
     - cron: "23 3 * * *"
 
 permissions:
@@ -62,57 +66,9 @@ jobs:
       - name: Combined x86_64 + i686 coverage
         run: ./scripts/generate-reports.sh --coverage-only
 
-  mutants-targeted:
-    name: targeted mutants on changed src files
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/xavierberger/rrrdb/ci:latest
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-      - name: Compute changed src/*.rs files
-        id: changed
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-          else
-            BASE="${{ github.event.before }}"
-          fi
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
-              || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "changed=" >> "$GITHUB_OUTPUT"
-            echo "No usable base for the diff; targeted mutants skipped."
-            exit 0
-          fi
-          CHANGED=$(git diff --name-only "$BASE"...HEAD -- 'src/*.rs' | paste -sd' ' -)
-          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
-          echo "Changed src files: ${CHANGED:-<none>}"
-      - name: Targeted mutants (changed src files)
-        if: steps.changed.outputs.changed != ''
-        env:
-          CHANGED: ${{ steps.changed.outputs.changed }}
-        run: |
-          ARGS=()
-          for f in $CHANGED; do ARGS+=(-f "$f"); done
-          echo "cargo mutants ${ARGS[*]}"
-          rc=0
-          cargo mutants "${ARGS[@]}" --output /tmp/mutants-targeted || rc=$?
-          case "$rc" in
-            0) ;;
-            2|3) echo "  some mutants survived or timed out — checking triage in docs/mutation-triage.md" ;;
-            *) echo "cargo mutants failed (rc=$rc)" >&2; exit "$rc" ;;
-          esac
-          bash scripts/check-mutant-triage.sh /tmp/mutants-targeted/mutants.out
-
   mutants-i686:
-    name: i686 mutation campaign (scoped)
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    name: i686 mutation campaign (scoped, nightly/manual)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/xavierberger/rrrdb/ci:latest
@@ -126,7 +82,7 @@ jobs:
         run: ./scripts/run-mutants-i686.sh
 
   mutants-full:
-    name: full mutation campaign (nightly)
+    name: full mutation campaign (nightly/manual)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
@@ -140,4 +96,4 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Combined coverage and full mutation campaign
-        run: ./scripts/generate-reports.sh
+        run: ./scripts/generate-reports.sh --mutation

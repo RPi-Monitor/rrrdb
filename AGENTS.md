@@ -1,111 +1,111 @@
-# Directives de dépôt et d’architecture pour les agents IA
+# Repository and architecture directives for AI agents
 
-Ce document décrit l’organisation du dépôt et les consignes applicables à toute IA intervenant sur le crate Rust `rrrdb`.
+This document describes the repository organization and the rules that apply to any AI working on the `rrrdb` Rust crate.
 
-## 1. Projet
+## 1. Project
 
-`rrrdb` est une bibliothèque Rust pure (std-only, sans FFI, sans `rrdtool` à l’exécution) qui crée et met à jour des fichiers RRD au format standard `0003`. Sur le périmètre supporté, un fichier produit par `rrrdb` ne doit pas pouvoir être distingué de celui produit par l’oracle RRDtool 1.11.0 par les mêmes opérations ; les différences acceptées sont documentées dans `docs/differential-tests.md`. Le portage Rust complet de RPi-Monitor est un projet séparé qui liera `rrrdb` statiquement ; `javascriptrrd` (RPi-Monitor 2.13) est le consommateur cible des fichiers.
+`rrrdb` is a pure Rust library (std-only, no FFI, no `rrdtool` at runtime) that creates and updates RRD files in standard `0003` format. Within the supported perimeter, a file produced by `rrrdb` must not be distinguishable from one produced by the RRDtool 1.11.0 oracle by the same operations; accepted differences are documented in `docs/differential-tests.md`. The full Rust port of RPi-Monitor is a separate project that will link `rrrdb` statically; `javascriptrrd` (RPi-Monitor 2.13) is the target consumer of the files.
 
-Objectifs permanents : couverture 100 % (lignes/régions/branches) et mutation testing 100 % sur les mutants éligibles non équivalents. Tous les types de sources de données RRDtool sont visés, ajoutés progressivement ; les plateformes supportées sont Linux x86_64, i686, arm64 et armhf.
+Permanent goals: 100% coverage (lines/regions/branches) and 100% mutation testing on eligible non-equivalent mutants. All RRDtool data source types are targeted, added progressively; supported platforms are Linux x86_64, i686, arm64 and armhf.
 
-## 2. Structure du dépôt
+## 2. Repository structure
 
 ```text
 rrrdb/
 ├── .github/workflows/           # CI (ci.yml) + CI image publication (ci-image.yml)
 ├── docker/ci/Dockerfile         # CI environment image (published to GHCR)
 ├── docs/
-│   ├── adr/                     # Décisions d’architecture (0001-…)
-│   ├── agents/                  # Conventions des skills (issues, triage, domaine)
-│   ├── differential-tests.md    # Protocole différentiel et différences acceptées
-│   ├── javascriptrrd-compat.md  # Compatibilité javascriptrrd
-│   ├── mutation-triage.md       # Registre de triage des mutants
-│   ├── oracle-notes.md          # Faits vérifiés contre l’oracle RRDtool
-│   ├── implementation-notes.md  # Notes d’implémentation (bornes ressources)
-│   ├── portability-resources.md # Portabilité et ressources
-│   ├── run-tests.md             # Prérequis et commandes de test
-│   ├── testing-strategy.md      # Objectifs de tests, couverture et mutation
-│   └── update-integrity.md      # Garanties et limites d’intégrité
-├── reports/                     # Rapports générés, ignorés par Git
-├── scripts/                     # Scripts de rapport, couverture, mutants, triage
-├── src/                         # Code Rust
-├── tests/                       # Tests unitaires et d’intégration
-├── AGENTS.md                    # Présentes directives
-├── CODING_STANDARDS.md          # Règles de code non négociables
-├── GLOSSARY.md                  # Vocabulaire du domaine
+│   ├── adr/                     # Architecture decisions (0001-…)
+│   ├── agents/                  # Skill conventions (issues, triage, domain)
+│   ├── differential-tests.md    # Differential protocol and accepted differences
+│   ├── javascriptrrd-compat.md  # javascriptrrd compatibility
+│   ├── mutation-triage.md       # Mutation triage registry
+│   ├── oracle-notes.md          # Facts verified against the RRDtool oracle
+│   ├── implementation-notes.md  # Implementation notes (resource bounds)
+│   ├── portability-resources.md # Portability and resources
+│   ├── run-tests.md             # Test prerequisites and commands
+│   ├── testing-strategy.md      # Test, coverage and mutation goals
+│   └── update-integrity.md      # Integrity guarantees and limits
+├── reports/                     # Generated reports, ignored by Git
+├── scripts/                     # Report, coverage, mutant and triage scripts
+├── src/                         # Rust code
+├── tests/                       # Unit and integration tests
+├── AGENTS.md                    # These directives
+├── CODING_STANDARDS.md          # Non-negotiable coding rules
+├── GLOSSARY.md                  # Domain vocabulary
 ├── README.md
 └── Cargo.toml
 ```
 
-## 3. Prise de contexte obligatoire
+## 3. Mandatory context
 
-- Avant toute modification, lire `GLOSSARY.md`, les ADR de `docs/adr/` applicables, `CODING_STANDARDS.md` et `docs/testing-strategy.md`.
-- Avant d’écrire des tests, lire `docs/testing-strategy.md` et, si le format ou le moteur d’update est concerné, `docs/differential-tests.md` et `docs/oracle-notes.md`.
-- Le suivi du travail est dans GitHub Issues ; il n’existe plus de roadmap ni de plans locaux dans le dépôt.
+- Before any modification, read `GLOSSARY.md`, the applicable ADRs in `docs/adr/`, `CODING_STANDARDS.md` and `docs/testing-strategy.md`.
+- Before writing tests, read `docs/testing-strategy.md` and, if the format or update engine is involved, `docs/differential-tests.md` and `docs/oracle-notes.md`.
+- Work tracking lives in GitHub Issues; there is no longer a roadmap or local plans in the repository.
 
-## 4. Travail piloté par les issues et les skills
+## 4. Issue- and skill-driven work
 
-- Le travail suit le modèle de Matt Pocock : les issues GitHub sont la source unique du suivi, et les skills s’invoquent par mention (`@implement`, `@code-review`, `@grill-with-docs`, etc.).
-- Traiter une issue à la fois, dans l’ordre de ses dépendances (`blocked-by`). Ne pas commencer une issue bloquée.
-- Ne pas créer de nouveaux identifiants `Pxxx` ; les mentions `Pxxx` encore présentes dans le code, les tests et les documents historiques sont conservées telles quelles (nettoyage opportuniste seulement).
-- Une recommandation d’audit ne vaut pas ordre de modifier le code : vérifier le constat, présenter les options et demander une décision lorsqu’un point est discutable ou hors périmètre.
-- Les simplifications de code déjà décidées sont hors du périmètre documentaire : elles font l’objet de tickets dédiés.
+- Work follows Matt Pocock's model: GitHub issues are the single source of tracking, and skills are invoked by mention (`@implement`, `@code-review`, `@grill-with-docs`, etc.).
+- Handle one issue at a time, in dependency order (`blocked-by`). Do not start a blocked issue.
+- Do not create new `Pxxx` identifiers; `Pxxx` mentions still present in code, tests and historical documents are kept as-is (opportunistic cleanup only).
+- An audit recommendation is not an order to modify code: verify the finding, present the options and ask for a decision when a point is debatable or out of scope.
+- Code simplifications already decided are out of scope for documentation: they are handled in dedicated tickets.
 
-## 5. Règles de code, tests et validation
+## 5. Code, test and validation rules
 
-- Les règles de code sont définies dans `CODING_STANDARDS.md`.
-- Les objectifs et la procédure de tests, de couverture et de mutation sont définis dans `docs/testing-strategy.md`.
-- Respecter les couches, interfaces, conventions et pratiques de test déjà présentes dans le dépôt.
-- Chaque ticket modifiant `src/*.rs` exécute au minimum `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, la couverture combinée (100 % production) et `cargo mutants` ciblé sur les fichiers modifiés, avec triage dans `docs/mutation-triage.md`.
-- La campagne complète de mutation est le dernier ticket de développement, juste avant la revue humaine finale et le build reproductible ; les campagnes complètes intermédiaires ne sont pas exigées.
-- Un test doit échouer sans le comportement visé et vérifier l’état attendu, pas seulement l’absence de panique. Pour un comportement concurrent, provoquer un **instantané périmé** (fichier relu puis réécrit) plutôt qu’une course entre threads, pour rester déterministe.
-- La documentation et le test du même commit disent la même chose : une garantie écrite dans `docs/` est vérifiée par un test du commit.
+- Code rules are defined in `CODING_STANDARDS.md`.
+- Test, coverage and mutation goals and procedures are defined in `docs/testing-strategy.md`.
+- Follow the layers, interfaces, conventions and test practices already present in the repository.
+- Each ticket modifying `src/*.rs` runs at minimum `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` and combined coverage (100% production).
+- Mutation testing is not part of day-to-day development: the full x86_64 campaign and the scoped i686 campaign run every night in CI, and on explicit request (`workflow_dispatch` or local scripts with `--mutation`), with triage in `docs/mutation-triage.md`. Do not run `cargo mutants` by default during development.
+- A test must fail without the intended behavior and verify the expected state, not merely the absence of a panic. For concurrent behavior, provoke a **stale snapshot** (file reread then rewritten) rather than a race between threads, to stay deterministic.
+- Documentation and tests in the same commit say the same thing: a guarantee written in `docs/` is verified by a test in that commit.
 
-## 6. Langue et commandes shell
+## 6. Language and shell commands
 
-- Interaction avec l’utilisateur et documents de pilotage (`AGENTS.md`, consignes) : français.
-- Code, commentaires de code, messages d’erreur et documentation de référence (`README.md`, `docs/`, `GLOSSARY.md`, `CODING_STANDARDS.md`) : anglais.
-- Préfixer les commandes shell avec `rtk` lorsque c’est pertinent (ex. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`).
+- Interaction with the user: French.
+- Code, code comments, error messages, steering documents (`AGENTS.md`, instructions) and reference documentation (`README.md`, `docs/`, `GLOSSARY.md`, `CODING_STANDARDS.md`): English.
+- Prefix shell commands with `rtk` where relevant (e.g. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`).
 
-## 7. ADR avant rédaction
+## 7. ADR before writing
 
-Toute décision d’architecture consignée dans `docs/adr/` suit deux validations distinctes :
+Every architecture decision recorded in `docs/adr/` goes through two distinct validations:
 
-1. **Explication** : la décision est présentée en langage clair — problème posé, options comparées, choix retenu, pourquoi, conséquences et risques, alternative écartée. L’utilisateur doit pouvoir se faire un avis avant de décider.
-2. **Validation du texte** : le texte complet de l’ADR est présenté à l’utilisateur avant toute écriture dans `docs/adr/`. Aucune entrée n’est créée ou modifiée avant cette validation explicite du texte.
+1. **Explanation**: the decision is presented in plain language — problem, options compared, chosen option, why, consequences and risks, rejected alternative. The user must be able to form an opinion before deciding.
+2. **Text validation**: the full ADR text is presented to the user before any write to `docs/adr/`. No entry is created or modified before this explicit validation of the text.
 
-Un accord sur le principe ne vaut pas validation du texte. Chaque décision occupe un fichier `docs/adr/NNNN-titre-court.md` (numéro à 4 chiffres, jamais renuméroté, une décision par fichier) au format bref des ADR existantes. Les preuves de triage de mutants vont dans `docs/mutation-triage.md`, les faits vérifiés contre l’oracle dans `docs/oracle-notes.md`, les règles de processus dans `CODING_STANDARDS.md` ou `docs/testing-strategy.md` : ce ne sont pas des ADR.
+Agreement on the principle is not validation of the text. Each decision occupies a file `docs/adr/NNNN-short-title.md` (4-digit number, never renumbered, one decision per file) in the brief format of existing ADRs. Mutant triage evidence goes in `docs/mutation-triage.md`, oracle-verified facts in `docs/oracle-notes.md`, process rules in `CODING_STANDARDS.md` or `docs/testing-strategy.md`: these are not ADRs.
 
 ## 8. Commits
 
-- Un commit atomique par unité logique, sans mélanger des changements non liés.
-- Un commit porte une seule unité logique : un refactor ne mélange ni nettoyage de style ni remappage de liens extérieurs. Les corrections issues de la revue suivent dans le même commit ou dans un commit `fix:` distinct.
-- Un changement de conception ou une décision d’architecture hors du périmètre d’une issue exige un accord explicite de l’utilisateur, et l’ADR correspondante suit la procédure du §7.
+- One atomic commit per logical unit, without mixing unrelated changes.
+- A commit carries a single logical unit: a refactor mixes neither style cleanup nor external link remapping. Review fixes follow in the same commit or in a separate `fix:` commit.
+- A design change or architecture decision outside the scope of an issue requires explicit user agreement, and the corresponding ADR follows the procedure in §7.
 
-### Workflow branches + PR
+### Branch + PR workflow
 
-Tout travail sur une issue se fait sur une **branche dédiée**, jamais directement sur `main` :
+All issue work happens on a **dedicated branch**, never directly on `main`:
 
 1. `git checkout main && git pull`
-2. `git checkout -b feat/issue-N-slug` (préfixes : `feat/`, `fix/`, `docs/`, `chore/`)
-3. `@implement` implémente et commit sur la branche
+2. `git checkout -b feat/issue-N-slug` (prefixes: `feat/`, `fix/`, `docs/`, `chore/`)
+3. `@implement` implements and commits on the branch
 4. `git push -u origin feat/issue-N-slug`
-5. Créer la PR (`gh pr create --title "..." --body "..."`)
-6. `@code-review` relit la PR (axes Standards + Spec)
-7. Merge via la PR
+5. Create the PR (`gh pr create --title "..." --body "..."`)
+6. `@code-review` reviews the PR (Standards + Spec axes)
+7. Merge via the PR
 
-La règle de protection de branche sur `main` (créée, active au passage du repo en public) rendra cette étape obligatoire : PR + status checks requis avant merge.
+The branch protection rule on `main` (created, becomes active when the repo becomes public) will make this step mandatory: PR + required status checks before merge.
 
 ## Agent skills
 
 ### Issue tracker
 
-Les issues et specs vivent dans GitHub Issues (`XavierBerger/rrrdb`). Voir `docs/agents/issue-tracker.md`.
+Issues and specs live in GitHub Issues (`XavierBerger/rrrdb`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Vocabulaire par défaut des cinq rôles de triage (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). Voir `docs/agents/triage-labels.md`.
+Default vocabulary of the five triage roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Layout `single-context` (`GLOSSARY.md` et `docs/adr/` à la racine). Voir `docs/agents/domain.md`.
+`single-context` layout (`GLOSSARY.md` and `docs/adr/` at the root). See `docs/agents/domain.md`.

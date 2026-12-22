@@ -37,8 +37,11 @@ sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
 
   ```sh
   cargo install cargo-llvm-cov --locked                  # 0.9.1
-  cargo install cargo-mutants --version 27.1.0 --locked  # 27.1.0
+  cargo install cargo-mutants --version 27.1.0 --locked  # 27.1.0, only for --mutation
   ```
+
+  `cargo-mutants` is only needed for the explicit `--mutation` mode and the
+  nightly/manual mutation campaigns; the default report path is coverage only.
 
   Keep `cargo-llvm-cov` recent enough for the installed nightly: releases
   <= 0.8.x fail with `failed to collect object files` because recent cargo
@@ -61,17 +64,20 @@ sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
 ## All tests in one command
 
 ```sh
-./run-tests.sh                # local tests + HTML reports + multi-arch Docker tests
+./run-tests.sh                # local tests + coverage HTML + multi-arch Docker tests
+./run-tests.sh --mutation     # same, plus the full mutation campaign report
 ./run-tests.sh --skip-docker  # local tests only (fast, no reports, no Docker)
 ```
 
 The script runs `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
 `cargo test` (unit, integration and rustdoc examples), then the HTML
-coverage/mutation reports and the multi-architecture
-Docker tests (amd64, arm64, arm/v7); `--skip-docker` skips both the expensive
-reports and Docker. It **prints the report to stdout only** (no `.md` file is saved in `reports/`;
-the HTML coverage/mutation reports are written there instead). Exit code: 0 if
-everything passes, 1 otherwise.
+coverage reports and the multi-architecture Docker tests (amd64, arm64,
+arm/v7); `--skip-docker` skips both the expensive reports and Docker.
+`--mutation` adds the full `cargo-mutants` campaign to the report step and
+cannot be combined with `--skip-docker`. By default no mutation testing runs.
+It **prints the report to stdout only** (no `.md` file is saved in `reports/`;
+the HTML coverage reports — and the mutation report with `--mutation` — are
+written there instead). Exit code: 0 if everything passes, 1 otherwise.
 
 **Docker cache:** the `rrrdb-env:*` environment images are rebuilt only when
 `tests/docker/Dockerfile` changes (hash in `reports/.docker-env-hash`).
@@ -80,15 +86,17 @@ code changes**.
 
 ## HTML reports (coverage & mutation)
 
-`./run-tests.sh` (full mode, without `--skip-docker`) also generates the HTML
-reports in `reports/` (git-ignored):
+`./run-tests.sh` (full mode, without `--skip-docker`) generates the HTML
+coverage reports in `reports/` (git-ignored); adding `--mutation` also generates
+the mutation report:
 
 - `reports/index.html` — entry page;
 - `reports/coverage/html/index.html` — code coverage (cargo-llvm-cov);
 - `reports/coverage/lcov.info` — lcov coverage for external tools / CI;
-- `reports/mutation/index.html` — mutation campaign (cargo-mutants).
+- `reports/mutation/index.html` — mutation campaign (cargo-mutants, `--mutation` only).
 
-Locally only: `./scripts/generate-reports.sh` — see
+Locally only: `./scripts/generate-reports.sh` — coverage by default; add
+`--mutation` for the full mutation campaign. See
 [Prerequisites](#prerequisites) for the required system packages and cargo
 subcommands (including the 32-bit link files needed by the i686 coverage run).
 Reports are generated locally only, not inside the multi-arch Docker
@@ -107,25 +115,30 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
 the GitHub Container Registry on pushes to `main` that touch `docker/**` (or
 on manual dispatch). Source code is not baked into the image.
 
-On every push and pull request:
+On every push to `main` and every pull request:
 
 - **quality** job: `cargo fmt --check`,
   `cargo clippy --all-targets --all-features -- -D warnings` and `cargo test`;
 - **coverage** job: dated nightly (`nightly-2026-10-29`, passed to the script
   as `RRRDB_NIGHTLY`), `cargo-llvm-cov 0.9.1`, then
   `./scripts/generate-reports.sh --coverage-only` — the combined x86_64 +
-  i686 coverage (100 % lines/branches gate);
-- **mutants-targeted** job: `cargo-mutants 27.1.0` runs only on the
-  `src/*.rs` files changed by the push/PR (skipped when there are none),
-  with the triage gate (`scripts/check-mutant-triage.sh`);
-- **mutants-i686** job: `cargo-mutants 27.1.0` with the 32-bit link
-  files (`gcc-multilib`), then `./scripts/run-mutants-i686.sh` — the scoped
-  i686 mutation campaign on `src/format.rs`, with the same triage gate.
+  i686 coverage (100 % lines/branches gate).
 
-The **full** mutation campaign is off the PR path: the `mutants-full` job
-runs the complete `./scripts/generate-reports.sh` nightly (cron, 03:23 UTC)
-and on manual `workflow_dispatch`, so a slow campaign never blocks a pull
-request. Targeted mutants in the PR still catch regressions in changed files.
+No mutation campaign runs on push or pull request. Mutation testing is
+restricted to the nightly and manual campaign:
+
+- **mutants-full** job: runs nightly (cron, 03:23 UTC) and on manual
+  `workflow_dispatch`, executing `./scripts/generate-reports.sh --mutation`
+  (combined coverage + full `cargo-mutants` campaign with the triage gate);
+- **mutants-i686** job: runs in the same nightly/manual campaign, executing
+  `./scripts/run-mutants-i686.sh` — the scoped i686 campaign on
+  `src/format.rs` with the same triage gate.
+
+Any failure in the nightly/manual campaign fails the workflow and triggers
+GitHub's native Actions notification email (no custom SMTP step). The
+notification recipient is the user who created the workflow or last modified
+its cron syntax, provided Actions email notifications are enabled on that
+account.
 
 The multi-architecture Docker tests (`./run-tests.sh`) remain local for now.
 The Docker test image itself is pinned: `debian:bookworm` by digest and the
