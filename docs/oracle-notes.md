@@ -78,8 +78,9 @@ sign flag, not with `strtod`:
 The crate reproduces this parser (`parse_last_ds` / `derive_diff`) and rejects
 non-finite, non-integer or 29+-character DERIVE and COUNTER readings at
 `update` time instead of reproducing the oracle CLI's silent 29-character
-truncation (ADR-032; accepted difference documented in
-`docs/differential-tests.md`).
+truncation. `DCOUNTER` and `DDERIVE` accept fractional and non-finite readings
+but reject a canonical decimal form longer than 29 characters; see ADR-032 and
+the accepted difference documented in `docs/differential-tests.md`.
 
 ## Double-reading parser and format version `0005`
 

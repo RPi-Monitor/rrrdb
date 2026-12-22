@@ -509,22 +509,22 @@ fn create_both(
     (oracle, ours)
 }
 
+/// Converts one oracle-style update token into an [`UpdateValue`].
+fn parse_update_value(token: &str) -> UpdateValue {
+    if token == "U" {
+        UpdateValue::Unknown
+    } else {
+        UpdateValue::Value(token.parse().unwrap())
+    }
+}
+
 /// Applies the same updates to both files. `updates` are (timestamp, values)
 /// where values are strings ("U" or a number), one per DS.
 fn apply_updates(oracle: &Path, ours: &Path, updates: &[(i64, Vec<String>)]) {
     for (ts, vals) in updates {
         let upd = format!("{}:{}", ts, vals.join(":"));
         rrdtool(&["update", oracle.to_str().unwrap(), &upd]);
-        let uvs: Vec<UpdateValue> = vals
-            .iter()
-            .map(|v| {
-                if v == "U" {
-                    UpdateValue::Unknown
-                } else {
-                    UpdateValue::Value(v.parse().unwrap())
-                }
-            })
-            .collect();
+        let uvs: Vec<UpdateValue> = vals.iter().map(|v| parse_update_value(v)).collect();
         update(ours, Timestamp::At(*ts), &uvs).unwrap();
     }
 }
@@ -3253,16 +3253,8 @@ fn foreign_oracle_files_are_read_and_updated_for_all_ds_types() {
                 oracle.to_str().unwrap(),
                 &format!("{ts}:{values}"),
             ]);
-            let update_values: Vec<UpdateValue> = values
-                .split(':')
-                .map(|v| {
-                    if v == "U" {
-                        UpdateValue::Unknown
-                    } else {
-                        UpdateValue::Value(v.parse().unwrap())
-                    }
-                })
-                .collect();
+            let update_values: Vec<UpdateValue> =
+                values.split(':').map(parse_update_value).collect();
             update(&ours, Timestamp::At(ts), &update_values).unwrap();
         }
 

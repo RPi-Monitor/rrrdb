@@ -80,9 +80,9 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   `unsigned long` / `time_t` ranges; total file size at most
   `MAX_FILE_SIZE` = 1 GiB (ADR-0015). `update` requires one value per DS and a
   timestamp strictly after `last_up`; `DERIVE`/`COUNTER` values must be finite
-  integers whose signed decimal form fits in 29 characters, and `DCOUNTER`
-  values may be fractional or non-finite with a canonical decimal form fitting
-  in 29 characters.
+  integers whose signed decimal form fits in 29 characters, and `DCOUNTER`/
+  `DDERIVE` values may be fractional or non-finite with a canonical decimal
+  form fitting in 29 characters.
 - **Errors**: the public API returns the typed `rrrdb::Error` enum
   (`InvalidSpec`, `DuplicateDataSource`, `UnsupportedDsType`, `FileExists`,
   `CorruptFile`, `InvalidTimestamp`, `Io`, and internal invariant errors).

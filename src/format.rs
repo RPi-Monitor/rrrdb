@@ -29,7 +29,7 @@ pub const RRD_VERSION: [u8; 5] = *b"0003\0";
 /// RRDtool 1.11.0 stamps files containing `DCOUNTER` or `DDERIVE` as version
 /// `0005`; the binary layout is identical to `0003` (accepted difference #6
 /// in `docs/differential-tests.md`), so foreign `0005` files are accepted on
-/// read and updated in place without rewriting the version field.
+/// read, and `update` preserves the version field without rewriting it.
 pub(crate) const RRD_VERSION_0005: [u8; 5] = *b"0005\0";
 
 /// RRD format magic float. Readers (rrdtool, javascriptrrd) use it to detect

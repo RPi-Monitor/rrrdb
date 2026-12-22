@@ -100,10 +100,10 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    corruption). The crate rejects such a reading with `Error::InvalidSpec`
    (P102, option A) instead of reproducing the truncation. For `DERIVE` /
    `COUNTER` this applies to non-integer, non-finite and over-long integers;
-   for `DCOUNTER` it applies when the canonical decimal form of the reading
-   exceeds 29 characters (fractional and non-finite canonical forms that fit
-   the field are accepted). Values that fit the field are byte- and
-   value-identical to the oracle.
+   for `DCOUNTER` and `DDERIVE` it applies when the canonical decimal form of
+   the reading exceeds 29 characters (fractional and non-finite canonical
+   forms that fit the field are accepted). Values that fit the field are
+   byte- and value-identical to the oracle.
 5. **Readings are canonicalized by the typed `f64` API**: a reading is stored
    as its shortest round-trip decimal (`7`, `-7`,
    `10000000000000000000000000000`), while the oracle CLI stores the submitted
