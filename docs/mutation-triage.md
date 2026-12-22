@@ -34,7 +34,7 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/pdp.rs:234` | `oracle_strtod`: `exponent < 0` → `exponent <= 0` | The branch is inside `if n & 1 != 0`, where `n = exponent.unsigned_abs()`. When `exponent == 0`, `n == 0` and the enclosing `while n != 0` loop body never executes, so the `<=` branch is unreachable; for every reachable `exponent` the condition is unchanged. |
+| `src/pdp.rs:318` | `oracle_strtod`: `exponent < 0` → `exponent <= 0` | The branch is inside `if n & 1 != 0`, where `n = exponent.unsigned_abs()`. When `exponent == 0`, `n == 0` and the enclosing `while n != 0` loop body never executes, so the `<=` branch is unreachable; for every reachable `exponent` the condition is unchanged. |
 
 ### `src/atomic.rs`
 
@@ -63,9 +63,9 @@ the mutation score as killed.
 
 | Coordinate | Mutation | Why it times out |
 | :--- | :--- | :--- |
-| `src/pdp.rs:75`, `src/pdp.rs:83` | `i += 1` → `i *= 1` in `parse_last_ds` | The loop never advances, so the parser loops forever. |
-| `src/pdp.rs:160`, `src/pdp.rs:180`, `src/pdp.rs:188`, `src/pdp.rs:217` | `p += 1` → `p *= 1` in `oracle_strtod` | `p` stays `0`, so the whitespace/digit/exponent scanning loop never advances and the parser loops forever. |
-| `src/pdp.rs:232` | `n != 0` → `n == 0` in `oracle_strtod` | For `exponent == 0` (`n == 0`, e.g. `"42"`), the scaling loop never terminates (`n >>= 1` keeps zero), so the parser loops forever. |
+| `src/pdp.rs:158`, `src/pdp.rs:166` | `i += 1` → `i *= 1` in `parse_last_ds` | The loop never advances, so the parser loops forever. |
+| `src/pdp.rs:244`, `src/pdp.rs:264`, `src/pdp.rs:272`, `src/pdp.rs:301` | `p += 1` → `p *= 1` in `oracle_strtod` | `p` stays `0`, so the whitespace/digit/exponent scanning loop never advances and the parser loops forever. |
+| `src/pdp.rs:316` | `n != 0` → `n == 0` in `oracle_strtod` | For `exponent == 0` (`n == 0`, e.g. `"42"`), the scaling loop never terminates (`n >>= 1` keeps zero), so the parser loops forever. |
 
 ## Reference campaigns
 
@@ -82,6 +82,7 @@ the mutation score as killed.
 | 2026-12-22 | Focused `DDERIVE` mutations in `src/api.rs`, `src/pdp.rs`, `src/unknown.rs`, `src/update.rs` (#13) | 44 | 41 | 0 | 3 | 0 | 41/41 |
 | 2026-12-22 | Focused COMPUTE validation/evaluation mutations in `src/api.rs`, `src/pdp.rs` (#17) | 64 | 62 | 0 | 2 | 0 | 62/62 |
 | 2026-12-22 | COMPUTE coverage follow-up mutations in changed lines of `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/reader.rs`, `src/update.rs` (#17) | 32 | 29 | 0 | 3 | 0 | 29/29 |
+| 2026-12-22 | Targeted `src/pdp.rs` (#18) | 261 | 247 | 7 | 6 | 1 | 254/254 |
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible

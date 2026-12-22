@@ -54,13 +54,19 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | Heartbeat, min/max, time boundaries | `heartbeat_min_max_and_boundaries_match_oracle`, `non_aligned_base_matches_oracle` |
 | Multiple RRAs and ring rotation | `multi_rra_ring_rotation_and_time_jump_match_oracle`, `full_profile_updates_match_oracle` |
 | Invalid inputs and existing file | `invalid_updates_rejected_by_both`, `invalid_create_rejected_by_both`, `create_on_existing_file_parity` |
+| `COUNTER` first update, `U`, bounds and heartbeat | `counter_first_update_matches_oracle`, `counter_interleaved_unknown_matches_oracle`, `counter_bounds_match_oracle`, `counter_heartbeat_exceeded_match_oracle` |
+| `COUNTER` 32/64-bit wrap and decrease beyond the additive wrap | `counter_32bit_wrap_matches_oracle`, `counter_64bit_wrap_and_large_decrease_match_oracle` |
+| `COUNTER` partial steps and time jump | `counter_partial_steps_and_time_jump_match_oracle` |
 | `DCOUNTER` direction reversals, zero crossings, bounds and heartbeat | `dcounter_first_update_and_direction_reversals_match_oracle`, `dcounter_bounds_and_heartbeat_match_oracle`, `dcounter_interleaved_unknown_matches_oracle` |
+| `DCOUNTER` partial steps and time jump | `dcounter_partial_steps_and_time_jump_match_oracle` |
 | `DCOUNTER` values above 2^53, precision loss and 29-char boundary | `dcounter_above_2_53_and_precision_loss_match_oracle`, `dcounter_29_char_boundary_matches_oracle`, `dcounter_overlong_value_rejected_by_crate`, `dcounter_nonfinite_readings_match_oracle` |
 | `DCOUNTER` seeded foreign `last_ds` and error parity | `dcounter_seeded_foreign_last_ds_matches_oracle`, `dcounter_unparseable_foreign_last_ds_rejected_by_both`, `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle` |
-| `DDERIVE` fractional and negative differences, `U`, unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle` |
+| `DDERIVE` fractional and negative differences, `U`, bounds, heartbeat and unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle`, `dderive_bounds_and_heartbeat_match_oracle` |
+| `DDERIVE` partial steps and time jump | `dderive_partial_steps_and_time_jump_match_oracle` |
 | `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |
 | `ABSOLUTE` partial steps, time jump and non-finite readings | `absolute_partial_steps_and_time_jump_match_oracle`, `absolute_nonfinite_readings_match_oracle` |
 | `COMPUTE` operators, unknown propagation and named references | `compute_operators_and_unknown_propagation_match_oracle`, `compute_named_references_follow_data_source_order` |
+| `COMPUTE` partial steps, operand heartbeat and time jump | `compute_handles_midstep_updates_and_jkammler_split`, `compute_heartbeat_exceeded_and_time_jump_match_oracle` |
 
 The five RRA families are the RPi-Monitor profiles:
 `(pdp_cnt, rows)` = (1, 8640), (6, 2880), (60, 2016), (180, 1488),
@@ -169,6 +175,28 @@ readings are rejected with `Error::InvalidSpec`; `derive_29_digit_integer_matche
 covers the accepted boundary and `derive_non_integer_values_rejected_by_both`
 the rejection parity.
 
+`COUNTER` mirrors the oracle's `DST_COUNTER` branch: the overflow catcher
+is sequential (`diff = new - last`, `+ (2^32 - 1)` if negative, then
+`+ (2^64 - 2^32)` if still negative), with no reset-to-NaN branch. The suite
+covers first update, `U`, min/max bounds on the rate, heartbeat boundaries,
+32-bit and 64-bit wraps, a decrease beyond the additive wrap (negative rate
+preserved without bounds), and partial-step/time-jump updates
+(`counter_first_update_matches_oracle`,
+`counter_interleaved_unknown_matches_oracle`, `counter_bounds_match_oracle`,
+`counter_heartbeat_exceeded_match_oracle`,
+`counter_32bit_wrap_matches_oracle`,
+`counter_64bit_wrap_and_large_decrease_match_oracle`,
+`counter_partial_steps_and_time_jump_match_oracle`).
+
+`DDERIVE` mirrors the oracle's `DST_DDERIVE` branch: fractional and negative
+differences use the replicated `rrd_strtod` parser, `U` and heartbeat breaks
+reset the baseline, and min/max bounds apply to the rate. The suite covers
+those boundaries as well as partial-step JKammler splits, multi-step time
+jumps and an unreadable seeded baseline
+(`dderive_fractional_negative_and_unknown_match_oracle`,
+`dderive_bounds_and_heartbeat_match_oracle`,
+`dderive_partial_steps_and_time_jump_match_oracle`).
+
 `DCOUNTER` mirrors the oracle's `DST_DCOUNTER` branch: direction reversal
 resets to unknown while zero crossings remain signed differences; both
 readings are parsed with the replicated `rrd_strtod` parser. The suite covers
@@ -181,11 +209,18 @@ including special tokens and unparseable baselines
 (`dcounter_seeded_foreign_last_ds_matches_oracle`,
 `dcounter_unparseable_foreign_last_ds_rejected_by_both`,
 `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle`), and
-non-finite canonical readings (`dcounter_nonfinite_readings_match_oracle`).
+non-finite canonical readings (`dcounter_nonfinite_readings_match_oracle`),
+and partial-step/multi-step time-jump updates
+(`dcounter_partial_steps_and_time_jump_match_oracle`).
 
 `COMPUTE` compares the stored RPN expression and updated/fetched values with
 RRDtool for `+`, `-`, `*`, `/`, `UN`, `GT` and `IF`. It also checks unknown
-propagation, zero/equal comparisons and named references. The API rejects
+propagation, zero/equal comparisons, named references, partial-step JKammler
+splits, an operand's heartbeat-forced `U`, and multi-step time jumps
+(`compute_operators_and_unknown_propagation_match_oracle`,
+`compute_named_references_follow_data_source_order`,
+`compute_handles_midstep_updates_and_jkammler_split`,
+`compute_heartbeat_exceeded_and_time_jump_match_oracle`). The API rejects
 invalid stack programs and forward or self references before writing a file.
 
 `ABSOLUTE` mirrors the oracle's `DST_ABSOLUTE` branch (`rate = v / Δt`,

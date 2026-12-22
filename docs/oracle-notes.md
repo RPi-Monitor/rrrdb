@@ -14,6 +14,19 @@ seven RRDtool data source types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`,
 table previously present in `src/api.rs` (P22), which contained an
 inaccuracy on `ABSOLUTE` (it is `v / Δt`, not `(v − v_prev) / Δt`).
 
+## `COUNTER` overflow catcher
+
+RRDtool 1.11.0 `update_pdp_prep` (`rrd_update.c`) computes the difference with
+`rrd_diff`; if it is negative, it adds `4294967295.0` (`2^32 - 1`); if it is
+still negative, it adds `18446744069414584320.0` (`2^64 - 2^32`) — a total
+adjustment of `2^64 - 1`. All operations are `f64` in that exact order. There
+is no reset-to-NaN branch: a decrease larger than both adjustments leaves a
+negative difference, which is accepted unless a `min` bound rejects the
+negative rate. Verified against the oracle by
+`counter_32bit_wrap_matches_oracle`,
+`counter_64bit_wrap_and_large_decrease_match_oracle`, and
+`counter_bounds_match_oracle` in `tests/integration/p50_differential.rs`.
+
 ## Binary layout
 
 For `COMPUTE`, RRDtool stores RPN nodes in the existing `ds_def.par` union:

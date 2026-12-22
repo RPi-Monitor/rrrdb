@@ -77,10 +77,13 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 
 - **PDP**: `(v − v_prev) / Δt` with wrap-around detection.
 - **First value**: PDP = U (no baseline).
-- **Decreasing (counter reset)**: RRDtool detects a possible 32-bit or
-  64-bit wrap-around. If `v < v_prev`, it adds 2^32 or 2^64 to `v` and
-  computes the rate. Example: `v_prev = 4294967200`, `v = 100` (step 10)
-  → rate ≈ 19.5 (wrap detected).
+- **Decreasing (wrap-around)**: RRDtool computes `diff = v − v_prev` in
+  `f64`, then if `diff < 0` adds `2^32 − 1`, and if it is still negative adds
+  `2^64 − 2^32` (a total adjustment of `2^64 − 1`). Example:
+  `v_prev = 4294967200`, `v = 100` (step 10) → rate ≈ 19.5. A decrease larger
+  than that total keeps its negative remainder as the difference; it is
+  not forced to `U`, and becomes unknown only when a non-negative `min`
+  bound rejects the resulting negative rate.
 - **Min/max bounds**: apply to the computed rate.
 - **`U` handling**: same as `DERIVE` — breaks the baseline chain.
 - **Storage**: `dst[20]` = `"COUNTER"`. `last_ds` stores the previous
@@ -214,7 +217,7 @@ already does so).
 | Scenario | `GAUGE` | `DERIVE` | `ABSOLUTE` | `DDERIVE` | `COUNTER` | `DCOUNTER` | `COMPUTE` |
 |---|---|---|---|---|---|---|---|
 | First value | PDP = v | PDP = U, baseline set | PDP = v/Δt | PDP = U, baseline set | PDP = U, baseline set | PDP = U, baseline set | computed |
-| Decreasing / reversal | PDP = v | negative rate | PDP = v/Δt | negative rate | wrap detected | direction reversal → PDP = U | n/a |
+| Decreasing / reversal | PDP = v | negative rate | PDP = v/Δt | negative rate | additive 32/64-bit wrap (negative remainder beyond 2^64) | direction reversal → PDP = U | n/a |
 | Zero crossing | normal | mixed signs → U | normal | signed diff | wrap detection applies | allowed (signed diff) | computed |
 | `U` then value | normal | new baseline (PDP=U) | normal | new baseline (PDP=U) | new baseline (PDP=U) | new baseline (PDP=U) | U if operand U |
 | Heartbeat exceeded | PDP = U | PDP = U (submitted value stored) | PDP = U | PDP = U (submitted value stored) | PDP = U (submitted value stored) | PDP = U (submitted value stored) | U if operand U |

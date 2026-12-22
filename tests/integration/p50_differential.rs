@@ -378,6 +378,101 @@ fn compute_handles_midstep_updates_and_jkammler_split() {
     );
 }
 
+/// COMPUTE propagates an operand's heartbeat-forced `U` and is evaluated per
+/// step across a multi-step time jump.
+#[test]
+fn compute_heartbeat_exceeded_and_time_jump_match_oracle() {
+    let dir = temp_dir("p50", "compute_heartbeat");
+    let (oracle, ours) = create_both(
+        &dir,
+        "compute_hb",
+        BASE,
+        10,
+        &[
+            gauge("a", 20, None, None),
+            DataSourceSpec::compute(
+                "twice",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::Constant(2),
+                    ComputeExpression::Multiply,
+                ],
+            ),
+        ],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:5", BASE + 10),
+    ]);
+    update(&ours, Timestamp::At(BASE + 10), &[UpdateValue::Value(5.0)]).unwrap();
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:7", BASE + 40),
+    ]);
+    update(&ours, Timestamp::At(BASE + 40), &[UpdateValue::Value(7.0)]).unwrap();
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:8", BASE + 50),
+    ]);
+    update(&ours, Timestamp::At(BASE + 50), &[UpdateValue::Value(8.0)]).unwrap();
+    assert_info_eq(&oracle, &ours, "COMPUTE heartbeat exceeded info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "COMPUTE heartbeat exceeded fetch",
+    );
+
+    let dir = temp_dir("p50", "compute_time_jump");
+    let (oracle, ours) = create_both(
+        &dir,
+        "compute_jump",
+        BASE,
+        10,
+        &[
+            gauge("a", 600, None, None),
+            DataSourceSpec::compute(
+                "twice",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::Constant(2),
+                    ComputeExpression::Multiply,
+                ],
+            ),
+        ],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:2", BASE + 10),
+    ]);
+    update(&ours, Timestamp::At(BASE + 10), &[UpdateValue::Value(2.0)]).unwrap();
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:5", BASE + 100),
+    ]);
+    update(&ours, Timestamp::At(BASE + 100), &[UpdateValue::Value(5.0)]).unwrap();
+    assert_info_eq(&oracle, &ours, "COMPUTE time jump info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "COMPUTE time jump fetch",
+    );
+}
+
 /// Builds the rrdtool CLI RRA definition string, e.g. `RRA:AVERAGE:0.5:1:10`.
 fn oracle_rra(cf: ConsolidationFunction, xff: f64, pdp_cnt: u64, rows: u64) -> String {
     let cf_s = match cf {
@@ -1683,7 +1778,8 @@ fn counter_interleaved_unknown_matches_oracle() {
     );
 }
 
-/// COUNTER min/max bounds are checked on the computed rate.
+/// COUNTER min/max bounds are checked on the computed rate, including both
+/// boundaries and out-of-range rates below min and above max.
 #[test]
 fn counter_bounds_match_oracle() {
     let dir = temp_dir("p50", "counter_bounds");
@@ -1692,7 +1788,7 @@ fn counter_bounds_match_oracle() {
         "cb",
         BASE,
         10,
-        &[ds_spec("cnt", DsType::Counter, 600, Some(0.0), Some(20.0))],
+        &[ds_spec("cnt", DsType::Counter, 600, Some(10.0), Some(20.0))],
         &[(ConsolidationFunction::Average, 0.5, 1, 100)],
     );
     apply_updates(
@@ -1700,9 +1796,11 @@ fn counter_bounds_match_oracle() {
         &ours,
         &[
             (BASE + 10, vec!["100".into()]), // baseline
-            (BASE + 20, vec!["250".into()]), // rate 15, within [0, 20]
-            (BASE + 30, vec!["400".into()]), // rate 15, within [0, 20]
-            (BASE + 40, vec!["700".into()]), // rate 30 > max 20 → NaN
+            (BASE + 20, vec!["250".into()]), // rate 15, within [10, 20]
+            (BASE + 30, vec!["400".into()]), // rate 15, within [10, 20]
+            (BASE + 40, vec!["500".into()]), // rate 10 == min → known
+            (BASE + 50, vec!["550".into()]), // rate 5 < min → NaN
+            (BASE + 60, vec!["800".into()]), // rate 25 > max → NaN
         ],
     );
     assert_info_eq(&oracle, &ours, "counter bounds info");
@@ -1711,9 +1809,172 @@ fn counter_bounds_match_oracle() {
         &ours,
         "AVERAGE",
         BASE,
-        BASE + 50,
+        BASE + 70,
         10,
         "counter bounds fetch",
+    );
+}
+
+/// COUNTER heartbeat exceeded yields `U`, stores the submitted value as the
+/// next baseline, and accepts `interval == heartbeat` at the boundary.
+#[test]
+fn counter_heartbeat_exceeded_match_oracle() {
+    let dir = temp_dir("p50", "counter_heartbeat");
+    let (oracle, ours) = create_both(
+        &dir,
+        "chb",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 20, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]),  // baseline
+            (BASE + 40, vec!["250".into()]),  // elapsed 30 > hb 20 → U
+            (BASE + 50, vec!["300".into()]),  // elapsed 10 → rate 5
+            (BASE + 70, vec!["350".into()]),  // elapsed 20 == hb → rate 5
+            (BASE + 91, vec!["400".into()]),  // elapsed 21 > hb → U
+            (BASE + 101, vec!["450".into()]), // elapsed 10 → rate 5
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter heartbeat info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "counter heartbeat fetch",
+    );
+}
+
+/// COUNTER 64-bit wrap and oversized decrease: a smaller reading above 2^32
+/// wraps through the sequential 32/64-bit adjustments, while a decrease
+/// larger than both keeps the negative remainder instead of a reset to `U`.
+#[test]
+fn counter_64bit_wrap_and_large_decrease_match_oracle() {
+    let dir = temp_dir("p50", "counter_wrap64");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cw64",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10000000000".into()]), // > 2^32 baseline
+            (BASE + 20, vec!["5".into()]),           // 64-bit wrap
+            (BASE + 30, vec!["15".into()]),          // normal rate 1
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter 64-bit wrap info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "counter 64-bit wrap fetch",
+    );
+
+    let dir = temp_dir("p50", "counter_large_decrease");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cld",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100000000000000000000".into()]), // > 2^64
+            (BASE + 20, vec!["0".into()]),                     // negative remainder
+            (BASE + 30, vec!["100".into()]),                   // rate 10
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter oversized decrease info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "counter oversized decrease fetch",
+    );
+}
+
+/// COUNTER partial-step updates use the JKammler split and a multi-step time
+/// jump spreads the rate across every intervening PDP.
+#[test]
+fn counter_partial_steps_and_time_jump_match_oracle() {
+    let dir = temp_dir("p50", "counter_partial");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cp",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 5, vec!["100".into()]),
+            (BASE + 15, vec!["150".into()]),
+            (BASE + 35, vec!["180".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter partial info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "counter partial fetch",
+    );
+
+    let dir = temp_dir("p50", "counter_time_jump");
+    let (oracle, ours) = create_both(
+        &dir,
+        "cj",
+        BASE,
+        10,
+        &[ds_spec("cnt", DsType::Counter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100".into()]),
+            (BASE + 100, vec!["200".into()]),
+        ],
+    );
+    assert_info_eq(&oracle, &ours, "counter time jump info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "counter time jump fetch",
     );
 }
 
@@ -1805,6 +2066,136 @@ fn dderive_fractional_negative_and_unknown_match_oracle() {
     assert!(
         matches!(ours_error, Error::CorruptFile(ref message) if message.contains("DDERIVE last_ds")),
         "{ours_error:?}"
+    );
+}
+
+/// DDERIVE checks min/max bounds on the computed rate and enforces the
+/// heartbeat on fractional readings.
+#[test]
+fn dderive_bounds_and_heartbeat_match_oracle() {
+    let dir = temp_dir("p50", "dderive_bounds");
+    let (oracle, ours) = create_both(
+        &dir,
+        "ddb",
+        BASE,
+        10,
+        &[ds_spec("dd", DsType::DDerive, 600, Some(0.0), Some(20.0))],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10.25".into()]), // baseline
+            (BASE + 20, vec!["8.5".into()]),   // rate -0.175 < min → U
+            (BASE + 30, vec!["12".into()]),    // rate 0.35 within bounds
+            (BASE + 40, vec!["213".into()]),   // rate 20.1 > max → U
+            (BASE + 50, vec!["223".into()]),   // rate 1 within bounds
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE bounds info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 60,
+        10,
+        "DDERIVE bounds fetch",
+    );
+
+    let dir = temp_dir("p50", "dderive_heartbeat");
+    let (oracle, ours) = create_both(
+        &dir,
+        "ddhb",
+        BASE,
+        10,
+        &[ds_spec("dd", DsType::DDerive, 20, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10.25".into()]),  // baseline
+            (BASE + 40, vec!["30.75".into()]),  // elapsed 30 > hb 20 → U
+            (BASE + 50, vec!["35.75".into()]),  // elapsed 10 → rate 0.5
+            (BASE + 70, vec!["40.75".into()]),  // elapsed 20 == hb → rate 0.25
+            (BASE + 91, vec!["45.75".into()]),  // elapsed 21 > hb → U
+            (BASE + 101, vec!["50.75".into()]), // elapsed 10 → rate 0.5
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE heartbeat info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "DDERIVE heartbeat fetch",
+    );
+}
+
+/// DDERIVE partial-step updates use the JKammler split and a multi-step time
+/// jump spreads the fractional difference across every intervening PDP.
+#[test]
+fn dderive_partial_steps_and_time_jump_match_oracle() {
+    let dir = temp_dir("p50", "dderive_partial");
+    let (oracle, ours) = create_both(
+        &dir,
+        "ddp",
+        BASE,
+        10,
+        &[ds_spec("dd", DsType::DDerive, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 5, vec!["10.25".into()]),
+            (BASE + 15, vec!["20.25".into()]),
+            (BASE + 35, vec!["25.25".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE partial info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "DDERIVE partial fetch",
+    );
+
+    let dir = temp_dir("p50", "dderive_time_jump");
+    let (oracle, ours) = create_both(
+        &dir,
+        "ddj",
+        BASE,
+        10,
+        &[ds_spec("dd", DsType::DDerive, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100.5".into()]),
+            (BASE + 100, vec!["200.5".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE time jump info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "DDERIVE time jump fetch",
     );
 }
 
@@ -2045,6 +2436,68 @@ fn dcounter_bounds_and_heartbeat_match_oracle() {
         BASE + 60,
         10,
         "dcounter heartbeat fetch",
+    );
+}
+
+/// DCOUNTER partial-step updates use the JKammler split and a multi-step time
+/// jump spreads the signed difference across every intervening PDP.
+#[test]
+fn dcounter_partial_steps_and_time_jump_match_oracle() {
+    let dir = temp_dir("p50", "dcounter_partial");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dcp",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 5, vec!["10.25".into()]),
+            (BASE + 15, vec!["20.25".into()]),
+            (BASE + 35, vec!["25.25".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DCOUNTER partial info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 40,
+        10,
+        "DCOUNTER partial fetch",
+    );
+
+    let dir = temp_dir("p50", "dcounter_time_jump");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dcj",
+        BASE,
+        10,
+        &[ds_spec("dcnt", DsType::DCounter, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["100.5".into()]),
+            (BASE + 100, vec!["200.5".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DCOUNTER time jump info");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 110,
+        10,
+        "DCOUNTER time jump fetch",
     );
 }
 
