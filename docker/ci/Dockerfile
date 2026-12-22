@@ -19,6 +19,7 @@ RUN apt-get update \
         curl \
         gcc-multilib \
         git \
+        nodejs \
         python3 \
         rrdtool \
     && rm -rf /var/lib/apt/lists/*
