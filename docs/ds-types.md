@@ -18,7 +18,7 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 | `DDERIVE` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | negative rate allowed | n/a | `U` breaks baseline chain |
 | `COUNTER` | `(v − v_prev) / Δt` | PDP = U (no baseline) | wrap-around detected (32/64-bit) | yes, 32/64-bit | `U` breaks baseline chain |
 | `DCOUNTER` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | direction reversal → PDP = U (no wrap) | no | `U` breaks baseline chain |
-| `COMPUTE` | RPN expr over other DS PDPs | computed from other DS | n/a (derived) | n/a | U if any operand is U |
+| `COMPUTE` | RPN expr over other DS PDPs | computed from other DS | n/a (derived) | n/a | operator-specific RPN semantics |
 
 ## Per-type details
 
@@ -128,13 +128,18 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 - **Syntax**: `DS:name:COMPUTE:rpn-expression` — note: **no** `heartbeat:min:max`
   fields (unlike other types).
 - **First value**: computed from the other DS PDPs at each step.
-- **RPN restrictions**: `COUNT`, `PREV`, `TIME`, `LTIME` are not supported.
-  The expression may only reference DS defined **before** the COMPUTE DS
-  in the create command.
+- **RPN restrictions**: the typed API supports data-source references,
+  integer constants, `+`, `-`, `*`, `/`, `UN`, `GT` and `IF`. `COUNT`,
+  `PREV`, `TIME` and `LTIME` are not supported. The expression may only
+  reference DS defined **before** the COMPUTE DS in the create command.
+  Expressions contain 1..=19 instructions and must leave exactly one value
+  on the RPN stack. Self references and forward references are rejected.
 - **Min/max bounds**: not applicable (no `min:max` fields in the syntax).
   Bounds would apply to the computed PDP if they were set, but the CLI
   syntax does not allow it.
-- **`U` handling**: if any operand DS has a U PDP, the COMPUTE PDP is U.
+- **`U` handling**: arithmetic and `GT` propagate unknown operands as U;
+  `UN` returns 1 for U and 0 otherwise. `IF` treats a U or zero condition as
+  false and selects the false branch.
 - **Storage**: `dst[20]` = `"COMPUTE"`. The RPN expression is stored in
   the `par` union of the DS definition (overlapping with the
   heartbeat/min/max fields used by other types). It is exposed by
@@ -158,9 +163,12 @@ For non-COMPUTE types, `par` holds:
 - `par[0]` (as `unsigned long`): heartbeat
 - `par[2]`, `par[3]` (as doubles): min, max
 
-For `COMPUTE`, `par` holds the RPN expression (encoded by the oracle;
-not a simple string — see the hexdump probes). The expression is
-retrievable via `rrdtool info` (`ds[N].cdef`).
+For `COMPUTE`, `par` holds up to 20 compact RPN nodes: each node consists of
+an opcode byte, one padding byte, and a little-endian `i16` operand. Nineteen
+expression nodes are followed by `OP_END` (opcode 32); the remaining bytes in
+the 80-byte union are zero. The expression is retrievable via `rrdtool info`
+(`ds[N].cdef`). This representation fits the existing DS definition and adds
+no header bytes.
 
 The `pdp_prep` section per DS holds:
 - `last_ds[30]` — previous reading as a decimal string (for DERIVE-family

@@ -32,8 +32,8 @@ use crate::common::{
     ring_value, rrdtool, rrdtool_status, seed_last_up, temp_dir, TempDir, BASE, RPI_MONITOR_RRAS,
 };
 use rrrdb::{
-    update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Error,
-    RrdState, Timestamp, UpdateValue,
+    update, ArchiveSpec, ComputeExpression, ConsolidationFunction, CreateSpec, DataSourceSpec,
+    DsType, Error, RrdState, Timestamp, UpdateValue,
 };
 
 // --- spec builders ---
@@ -65,10 +65,317 @@ fn spec(
 
 /// Builds the rrdtool CLI DS definition string, e.g. `DS:v:GAUGE:600:U:U`.
 fn oracle_ds(ds: &DataSourceSpec) -> String {
-    let ty = ds.ds_type.as_str();
-    let min = ds.min.map(|v| v.to_string()).unwrap_or_else(|| "U".into());
-    let max = ds.max.map(|v| v.to_string()).unwrap_or_else(|| "U".into());
-    format!("DS:{}:{}:{}:{}:{}", ds.name, ty, ds.heartbeat, min, max)
+    if let Some(program) = ds.expression() {
+        let rpn = program
+            .iter()
+            .map(|node| match node {
+                ComputeExpression::DataSource(name) => name.clone(),
+                ComputeExpression::Constant(value) => value.to_string(),
+                ComputeExpression::Add => "+".into(),
+                ComputeExpression::Subtract => "-".into(),
+                ComputeExpression::Multiply => "*".into(),
+                ComputeExpression::Divide => "/".into(),
+                ComputeExpression::IsUnknown => "UN".into(),
+                ComputeExpression::GreaterThan => "GT".into(),
+                ComputeExpression::If => "IF".into(),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        return format!("DS:{}:COMPUTE:{rpn}", ds.name());
+    }
+    let ty = ds.ds_type().as_str();
+    let min = ds
+        .min()
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "U".into());
+    let max = ds
+        .max()
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "U".into());
+    format!(
+        "DS:{}:{}:{}:{}:{}",
+        ds.name(),
+        ty,
+        ds.heartbeat().unwrap_or(1),
+        min,
+        max
+    )
+}
+
+#[test]
+fn compute_operators_and_unknown_propagation_match_oracle() {
+    let cases = [
+        (
+            "add",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::Add,
+            ],
+            5.0,
+        ),
+        (
+            "subtract",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::Subtract,
+            ],
+            1.0,
+        ),
+        (
+            "multiply",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::Multiply,
+            ],
+            6.0,
+        ),
+        (
+            "divide",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::Divide,
+            ],
+            1.5,
+        ),
+        (
+            "unknown_test",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::IsUnknown,
+            ],
+            0.0,
+        ),
+        (
+            "greater_than",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::GreaterThan,
+            ],
+            1.0,
+        ),
+        (
+            "greater_than_equal_values",
+            vec![
+                ComputeExpression::Constant(3),
+                ComputeExpression::Constant(3),
+                ComputeExpression::GreaterThan,
+            ],
+            0.0,
+        ),
+        (
+            "if_zero_condition",
+            vec![
+                ComputeExpression::Constant(0),
+                ComputeExpression::Constant(1),
+                ComputeExpression::Constant(2),
+                ComputeExpression::If,
+            ],
+            2.0,
+        ),
+        (
+            "if",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::Constant(1),
+                ComputeExpression::Constant(2),
+                ComputeExpression::If,
+            ],
+            1.0,
+        ),
+    ];
+    for (tag, expression, expected) in cases {
+        let dir = temp_dir("p50", &format!("compute_{tag}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "compute",
+            BASE,
+            10,
+            &[
+                gauge("a", 600, None, None),
+                gauge("b", 600, None, None),
+                DataSourceSpec::compute("c", expression),
+            ],
+            &[(ConsolidationFunction::Average, 0.5, 1, 10)],
+        );
+        rrdtool(&[
+            "update",
+            oracle.to_str().unwrap(),
+            &format!("{}:3:2", BASE + 10),
+        ]);
+        update(
+            &ours,
+            Timestamp::At(BASE + 10),
+            &[UpdateValue::Value(3.0), UpdateValue::Value(2.0)],
+        )
+        .unwrap();
+        assert_info_eq(&oracle, &ours, tag);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 10, 10, tag);
+        assert_approx_eq(ring_value(&ours, 0, 2), expected, tag);
+    }
+
+    let dir = temp_dir("p50", "compute_unknown");
+    let (oracle, ours) = create_both(
+        &dir,
+        "compute",
+        BASE,
+        10,
+        &[
+            gauge("a", 600, None, None),
+            gauge("b", 600, None, None),
+            DataSourceSpec::compute(
+                "c",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::DataSource("b".into()),
+                    ComputeExpression::Add,
+                ],
+            ),
+            DataSourceSpec::compute(
+                "gt_unknown",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::DataSource("b".into()),
+                    ComputeExpression::GreaterThan,
+                ],
+            ),
+            DataSourceSpec::compute(
+                "is_unknown",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::IsUnknown,
+                ],
+            ),
+            DataSourceSpec::compute(
+                "if_unknown",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::Constant(1),
+                    ComputeExpression::Constant(2),
+                    ComputeExpression::If,
+                ],
+            ),
+        ],
+        &[(ConsolidationFunction::Average, 0.5, 1, 10)],
+    );
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:U:2", BASE + 10),
+    ]);
+    update(
+        &ours,
+        Timestamp::At(BASE + 10),
+        &[UpdateValue::Unknown, UpdateValue::Value(2.0)],
+    )
+    .unwrap();
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 10,
+        10,
+        "COMPUTE U propagation",
+    );
+    assert!(ring_value(&ours, 0, 2).is_nan());
+    assert!(ring_value(&ours, 0, 3).is_nan());
+    assert_approx_eq(ring_value(&ours, 0, 4), 1.0, "COMPUTE UN on unknown");
+    assert_approx_eq(ring_value(&ours, 0, 5), 2.0, "COMPUTE IF unknown condition");
+}
+
+#[test]
+fn compute_named_references_follow_data_source_order() {
+    let dir = temp_dir("p50", "compute_order");
+    let (oracle, ours) = create_both(
+        &dir,
+        "compute",
+        BASE,
+        10,
+        &[
+            gauge("b", 600, None, None),
+            gauge("a", 600, None, None),
+            DataSourceSpec::compute(
+                "sum",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::DataSource("b".into()),
+                    ComputeExpression::Add,
+                ],
+            ),
+        ],
+        &[(ConsolidationFunction::Average, 0.5, 1, 10)],
+    );
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:2:3", BASE + 10),
+    ]);
+    update(
+        &ours,
+        Timestamp::At(BASE + 10),
+        &[UpdateValue::Value(2.0), UpdateValue::Value(3.0)],
+    )
+    .unwrap();
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 10,
+        10,
+        "COMPUTE named DS order",
+    );
+    assert_approx_eq(ring_value(&ours, 0, 2), 5.0, "COMPUTE named DS order");
+}
+
+#[test]
+fn compute_handles_midstep_updates_and_jkammler_split() {
+    let dir = temp_dir("p50", "compute_partial_split");
+    let (oracle, ours) = create_both(
+        &dir,
+        "compute",
+        BASE,
+        10,
+        &[
+            gauge("a", 600, None, None),
+            DataSourceSpec::compute(
+                "twice",
+                vec![
+                    ComputeExpression::DataSource("a".into()),
+                    ComputeExpression::Constant(2),
+                    ComputeExpression::Multiply,
+                ],
+            ),
+        ],
+        &[(ConsolidationFunction::Average, 0.5, 1, 10)],
+    );
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:2", BASE + 5),
+    ]);
+    update(&ours, Timestamp::At(BASE + 5), &[UpdateValue::Value(2.0)]).unwrap();
+    rrdtool(&[
+        "update",
+        oracle.to_str().unwrap(),
+        &format!("{}:4", BASE + 35),
+    ]);
+    update(&ours, Timestamp::At(BASE + 35), &[UpdateValue::Value(4.0)]).unwrap();
+    assert_info_eq(&oracle, &ours, "COMPUTE partial PDP split");
+    assert_fetch_eq(
+        &oracle,
+        &ours,
+        "AVERAGE",
+        BASE,
+        BASE + 35,
+        10,
+        "COMPUTE partial PDP split",
+    );
 }
 
 /// Builds the rrdtool CLI RRA definition string, e.g. `RRA:AVERAGE:0.5:1:10`.
@@ -746,8 +1053,8 @@ fn invalid_create_rejected_by_both() {
         );
         // Emulate the invalid case through the closest crate API misuse.
         match i {
-            0 => spec.data_sources[0].name = "bad name".into(),
-            1 => spec.data_sources[0].heartbeat = 0,
+            0 => spec.data_sources[0] = ds_spec("bad name", DsType::Gauge, 600, None, None),
+            1 => spec.data_sources[0] = ds_spec("v", DsType::Gauge, 0, None, None),
             2 => spec.archives[0].xff = 1.0,
             3 => spec.archives[0].rows = 0,
             _ => spec.data_sources.push(gauge("v", 600, None, None)),

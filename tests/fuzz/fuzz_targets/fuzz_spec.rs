@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
         } else {
             DsType::Derive
         };
-        data_sources.push(DataSourceSpec {
+        data_sources.push(DataSourceSpec::Input {
             name,
             ds_type,
             heartbeat: c.u64(),

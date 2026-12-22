@@ -4,8 +4,8 @@ Native Rust library that creates and updates RRD files in the standard `0003`
 format. On the supported perimeter, a file produced by `rrrdb` cannot be
 distinguished from one produced by RRDtool 1.11.0 by the same operations;
 accepted differences are documented in [`docs/differential-tests.md`](docs/differential-tests.md).
-The crate supports the `GAUGE`, `DERIVE`, `COUNTER` and `DCOUNTER` data source
-types; the other RRDtool types are added progressively (ADR-0003).
+The crate supports the `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`, `DCOUNTER`,
+`DDERIVE` and `COMPUTE` data source types (ADR-0003).
 
 It is the foundation for a separate Rust port of RPi-Monitor, and its files are
 read by the `javascriptrrd` reader embedded in RPi-Monitor 2.13. The crate is a
@@ -27,13 +27,9 @@ fn main() -> Result<(), rrrdb::Error> {
         path: path.clone(),
         start: Timestamp::At(1_700_000_000),
         step: 10,
-        data_sources: vec![DataSourceSpec {
-            name: "temperature".into(),
-            ds_type: DsType::Gauge,
-            heartbeat: 600,
-            min: None,
-            max: None,
-        }],
+        data_sources: vec![DataSourceSpec::input(
+            "temperature", DsType::Gauge, 600, None, None,
+        )],
         archives: vec![ArchiveSpec {
             cf: ConsolidationFunction::Average,
             xff: 0.5,
@@ -63,9 +59,9 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
 
 - **Format**: standard RRD binary version `0003` only, readable by RRDtool
   1.11.0 and the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
-- **Data source types**: `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER` and
-  `DCOUNTER` (ADR-0003). `DDERIVE` and `COMPUTE` are not implemented yet and
-  are rejected with `Error::UnsupportedDsType`, never treated as `GAUGE`.
+- **Data source types**: `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
+  `DCOUNTER`, `DDERIVE` and `COMPUTE` (ADR-0003). COMPUTE expressions use the
+  typed RPN operators documented in [`docs/ds-types.md`](docs/ds-types.md).
 - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`.
 - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf (ADR-0006/
   0007); the layout follows the native `unsigned long` / `time_t` widths.

@@ -146,7 +146,7 @@ struct Scenario {
 }
 
 fn gauge(name: &str) -> DataSourceSpec {
-    DataSourceSpec {
+    DataSourceSpec::Input {
         name: name.into(),
         ds_type: DsType::Gauge,
         heartbeat: 600,

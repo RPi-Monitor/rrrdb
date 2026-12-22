@@ -185,6 +185,7 @@ mod tests {
 
     fn gauge_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "v".into(),
             ds_type: DsType::Gauge,
             heartbeat,
@@ -195,6 +196,7 @@ mod tests {
 
     fn derive_ds(heartbeat: u64) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "c".into(),
             ds_type: DsType::Derive,
             heartbeat,
@@ -205,6 +207,7 @@ mod tests {
 
     fn counter_ds(heartbeat: u64) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "cnt".into(),
             ds_type: DsType::Counter,
             heartbeat,
@@ -215,6 +218,7 @@ mod tests {
 
     fn dcounter_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "dcnt".into(),
             ds_type: DsType::DCounter,
             heartbeat,
@@ -225,6 +229,7 @@ mod tests {
 
     fn absolute_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "abs".into(),
             ds_type: DsType::Absolute,
             heartbeat,
@@ -503,6 +508,7 @@ mod tests {
         let pdp = pdp_with_last("10.25", 0.0);
         let (reason, pdp_new) = decide_pdp(
             &DsDefInfo {
+                expression: None,
                 ds_type: DsType::DDerive,
                 ..ds
             },
@@ -518,6 +524,7 @@ mod tests {
     #[test]
     fn classify_dderive_checks_bounds_on_rate() {
         let ds = DsDefInfo {
+            expression: None,
             ds_type: DsType::DDerive,
             min: Some(-0.2),
             max: Some(0.2),
@@ -533,6 +540,7 @@ mod tests {
     #[test]
     fn classify_dderive_missing_baseline_is_unknown() {
         let ds = DsDefInfo {
+            expression: None,
             ds_type: DsType::DDerive,
             ..dcounter_ds(600, None, None)
         };
@@ -546,6 +554,7 @@ mod tests {
     #[test]
     fn classify_dderive_unreadable_baseline_is_rejected() {
         let ds = DsDefInfo {
+            expression: None,
             ds_type: DsType::DDerive,
             ..dcounter_ds(600, None, None)
         };
@@ -718,6 +727,7 @@ mod tests {
     fn decide_pdp_unimplemented_types_hit_invariant() {
         let pdp = fresh_pdp();
         let ds = DsDefInfo {
+            expression: None,
             name: "u".into(),
             ds_type: DsType::Compute,
             heartbeat: 600,
@@ -783,6 +793,7 @@ mod tests {
     #[test]
     fn classify_derive_rate_out_of_bounds() {
         let ds = DsDefInfo {
+            expression: None,
             name: "c".into(),
             ds_type: DsType::Derive,
             heartbeat: 600,
@@ -803,6 +814,7 @@ mod tests {
     #[test]
     fn classify_derive_rate_within_bounds_distinguishes_operators() {
         let ds = DsDefInfo {
+            expression: None,
             name: "c".into(),
             ds_type: DsType::Derive,
             heartbeat: 600,

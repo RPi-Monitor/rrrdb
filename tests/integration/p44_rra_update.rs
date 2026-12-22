@@ -121,7 +121,7 @@ fn e2e_multi_ds_multi_rra_rra_major_cdp() {
             (ConsolidationFunction::Maximum, 0.5, 2, 5),
         ],
     );
-    s.data_sources.push(DataSourceSpec {
+    s.data_sources.push(DataSourceSpec::Input {
         name: "w".into(),
         ds_type: DsType::Gauge,
         heartbeat: 600,

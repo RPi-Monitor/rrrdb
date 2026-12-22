@@ -12,7 +12,10 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
-use crate::api::{ds_name_error, ConsolidationFunction, DsType, Timestamp, MAX_FILE_SIZE};
+use crate::api::{
+    ds_name_error, ComputeExpression, ConsolidationFunction, DataSourceSpec, DsType, Timestamp,
+    MAX_FILE_SIZE,
+};
 use crate::error::Error;
 use crate::format::{
     self, AlignedReader, CdpPrep, DsDef, FileLayout, LiveHead, PdpPrep, RraDef, RraPtr, StatHead,
@@ -39,6 +42,8 @@ pub struct DsDefInfo {
     pub min: Option<f64>,
     /// Upper bound (`None` = unknown `U`, stored as NaN in the file).
     pub max: Option<f64>,
+    /// Validated RPN expression for a `COMPUTE` data source.
+    pub expression: Option<Vec<ComputeExpression>>,
 }
 
 /// One round robin archive definition read from an RRD file.
@@ -197,7 +202,7 @@ impl RrdState {
     ///     path: path.clone(),
     ///     start: Timestamp::At(1_700_000_000),
     ///     step: 10,
-    ///     data_sources: vec![DataSourceSpec {
+    ///     data_sources: vec![DataSourceSpec::Input {
     ///         name: "value".into(),
     ///         ds_type: DsType::Gauge,
     ///         heartbeat: 600,
@@ -254,7 +259,7 @@ impl RrdState {
     ///     path: path.clone(),
     ///     start: Timestamp::At(1_700_000_000),
     ///     step: 10,
-    ///     data_sources: vec![DataSourceSpec {
+    ///     data_sources: vec![DataSourceSpec::Input {
     ///         name: "value".into(),
     ///         ds_type: DsType::Gauge,
     ///         heartbeat: 600,
@@ -373,6 +378,7 @@ impl RrdState {
 
         // Convert the raw structures to the public types.
         let mut names = HashSet::with_capacity(ds_cnt);
+        let mut ds_names: Vec<String> = Vec::with_capacity(ds_cnt);
         let mut ds_defs = Vec::with_capacity(ds_cnt);
         for (i, d) in ds_raw.iter().enumerate() {
             let name_bytes = d.name.as_bytes();
@@ -416,12 +422,54 @@ impl RrdState {
                     )));
                 }
             }
+            let expression = if let Some(nodes) = &d.rpn {
+                let mut expression = Vec::new();
+                for node in nodes {
+                    let value = match node.op {
+                        0 => ComputeExpression::Constant(node.value),
+                        1 => {
+                            let index = usize::try_from(node.value).map_err(|_| {
+                                corrupt(format!("ds_def[{i}]: negative COMPUTE DS index"))
+                            })?;
+                            if index >= i {
+                                return Err(corrupt(format!(
+                                    "ds_def[{i}]: COMPUTE may reference only earlier data sources"
+                                )));
+                            }
+                            ComputeExpression::DataSource(ds_names[index].clone())
+                        }
+                        8 => ComputeExpression::Add,
+                        10 => ComputeExpression::Subtract,
+                        11 => ComputeExpression::Multiply,
+                        12 => ComputeExpression::Divide,
+                        22 => ComputeExpression::GreaterThan,
+                        25 => ComputeExpression::If,
+                        31 => ComputeExpression::IsUnknown,
+                        other => {
+                            return Err(corrupt(format!(
+                                "ds_def[{i}]: unsupported COMPUTE RPN opcode {other}"
+                            )))
+                        }
+                    };
+                    expression.push(value);
+                }
+                Some(expression)
+            } else {
+                None
+            };
+            if let Some(program) = &expression {
+                DataSourceSpec::validate_expression(&name, program).map_err(|e| {
+                    corrupt(format!("ds_def[{i}]: invalid COMPUTE expression: {e}"))
+                })?;
+            }
+            ds_names.push(name.clone());
             ds_defs.push(DsDefInfo {
                 name,
                 ds_type,
                 heartbeat: d.heartbeat,
                 min,
                 max,
+                expression,
             });
         }
 
@@ -501,7 +549,7 @@ impl RrdState {
     ///     path: path.clone(),
     ///     start: Timestamp::At(1_700_000_000),
     ///     step: 10,
-    ///     data_sources: vec![DataSourceSpec {
+    ///     data_sources: vec![DataSourceSpec::Input {
     ///         name: "value".into(),
     ///         ds_type: DsType::Gauge,
     ///         heartbeat: 600,
@@ -934,10 +982,62 @@ mod tests {
         ] {
             let rows = vec![10u64];
             let mut p = build_parts(1, 1, &rows);
-            p.ds[0] = DsDef::new("ds0", type_name, 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
+            let mut def = DsDef::new("ds0", type_name, 600, NAN_UNKNOWN, NAN_UNKNOWN).unwrap();
+            if type_name == "COMPUTE" {
+                def = def.with_rpn(vec![format::RpnNode { op: 0, value: 1 }]);
+            }
+            p.ds[0] = def;
             let buf = encode_file(&p, &rows);
             let state = RrdState::from_bytes(&buf).unwrap();
             assert_eq!(state.ds_defs[0].ds_type.as_str(), type_name);
+        }
+    }
+
+    #[test]
+    fn from_bytes_rejects_compute_rpn_without_terminator() {
+        let rows = vec![10u64];
+        let mut parts = build_parts(1, 1, &rows);
+        parts.ds[0] = DsDef::new("derived", "COMPUTE", 1, NAN_UNKNOWN, NAN_UNKNOWN)
+            .unwrap()
+            .with_rpn(vec![format::RpnNode { op: 0, value: 1 }]);
+        let mut bytes = encode_file(&parts, &rows);
+        let layout = format::compute_layout(1, 1, &rows).unwrap();
+        let terminator_offset = layout.ds_def_off + 40 + 4;
+        bytes[terminator_offset] = 0;
+        let err = RrdState::from_bytes(&bytes).unwrap_err();
+        assert!(
+            matches!(err, Error::CorruptFile(ref message) if message.contains("no terminator")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_bytes_rejects_invalid_compute_opcodes_indexes_and_stack_programs() {
+        let rows = vec![10u64];
+        for (node, expected) in [
+            (
+                format::RpnNode { op: 1, value: -1 },
+                "negative COMPUTE DS index",
+            ),
+            (format::RpnNode { op: 1, value: 0 }, "earlier data sources"),
+            (
+                format::RpnNode { op: 99, value: 0 },
+                "unsupported COMPUTE RPN opcode",
+            ),
+            (
+                format::RpnNode { op: 8, value: 0 },
+                "invalid COMPUTE expression",
+            ),
+        ] {
+            let mut parts = build_parts(1, 1, &rows);
+            parts.ds[0] = DsDef::new("derived", "COMPUTE", 1, NAN_UNKNOWN, NAN_UNKNOWN)
+                .unwrap()
+                .with_rpn(vec![node]);
+            let err = RrdState::from_bytes(&encode_file(&parts, &rows)).unwrap_err();
+            assert!(
+                matches!(err, Error::CorruptFile(ref message) if message.contains(expected)),
+                "expected {expected}, got {err:?}"
+            );
         }
     }
 
@@ -1138,7 +1238,7 @@ mod tests {
             path: path.clone(),
             start: crate::Timestamp::At(10),
             step: 10,
-            data_sources: vec![crate::DataSourceSpec {
+            data_sources: vec![crate::DataSourceSpec::Input {
                 name: "value".into(),
                 ds_type: DsType::Gauge,
                 heartbeat: 600,
@@ -1304,7 +1404,7 @@ mod tests {
             path: path.clone(),
             start: Timestamp::At(1_000),
             step: 10,
-            data_sources: vec![crate::DataSourceSpec {
+            data_sources: vec![crate::DataSourceSpec::Input {
                 name: "value".into(),
                 ds_type: DsType::Gauge,
                 heartbeat: 600,

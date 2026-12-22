@@ -60,6 +60,7 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | `DDERIVE` fractional and negative differences, `U`, unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle` |
 | `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |
 | `ABSOLUTE` partial steps, time jump and non-finite readings | `absolute_partial_steps_and_time_jump_match_oracle`, `absolute_nonfinite_readings_match_oracle` |
+| `COMPUTE` operators, unknown propagation and named references | `compute_operators_and_unknown_propagation_match_oracle`, `compute_named_references_follow_data_source_order` |
 
 The five RRA families are the RPi-Monitor profiles:
 `(pdp_cnt, rows)` = (1, 8640), (6, 2880), (60, 2016), (180, 1488),
@@ -181,6 +182,11 @@ including special tokens and unparseable baselines
 `dcounter_unparseable_foreign_last_ds_rejected_by_both`,
 `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle`), and
 non-finite canonical readings (`dcounter_nonfinite_readings_match_oracle`).
+
+`COMPUTE` compares the stored RPN expression and updated/fetched values with
+RRDtool for `+`, `-`, `*`, `/`, `UN`, `GT` and `IF`. It also checks unknown
+propagation, zero/equal comparisons and named references. The API rejects
+invalid stack programs and forward or self references before writing a file.
 
 `ABSOLUTE` mirrors the oracle's `DST_ABSOLUTE` branch (`rate = v / Δt`,
 `pdp_new = v`, no baseline needed so `last_ds` is never read back): the suite

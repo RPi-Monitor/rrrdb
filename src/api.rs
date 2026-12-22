@@ -3,7 +3,7 @@
 //!
 //! No RRDtool-style string parsing is exposed: every input is a Rust type.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::error::Error;
@@ -20,11 +20,11 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 
 /// Data source type (ADR-0003). All seven RRDtool DS types are represented;
-/// `Gauge`, `Derive`, `Absolute`, `Counter` and `DCounter` have PDP
-/// computation implemented. The others are accepted by [`std::str::FromStr`]
-/// (round-trip with [`DsType::as_str`]). `COMPUTE` is currently rejected by
-/// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`] because its
-/// RPN PDP computation is not implemented.
+/// `Gauge`, `Derive`, `Absolute`, `Counter`, `DCounter`, `DDerive` and
+/// `Compute` have PDP computation implemented. All types are accepted by
+/// [`std::str::FromStr`] (round-trip with [`DsType::as_str`]). Construct a
+/// `COMPUTE` data source with [`DataSourceSpec::compute`] and a typed RPN
+/// expression.
 ///
 /// # Extension contract (P22)
 ///
@@ -39,7 +39,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | ✓ |
 /// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection | ✓ |
 /// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no wrap) | ✓ |
-/// | `COMPUTE` | RPN expression over the other DS PDPs of the same file | — |
+/// | `COMPUTE` | typed RPN expression over earlier DS PDPs | ✓ |
 ///
 /// Each future type must arrive with its own PDP semantics tests **and** a
 /// differential comparison against the rrdtool oracle before being accepted;
@@ -66,6 +66,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// assert!(DsType::Counter.is_supported());
 /// assert!(DsType::DCounter.is_supported());
 /// assert!(DsType::DDerive.is_supported());
+/// assert!(DsType::Compute.is_supported());
 /// # Ok::<(), Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,8 +105,8 @@ impl DsType {
     /// Whether this DS type has PDP computation implemented.
     ///
     /// Returns `true` for `Gauge`, `Derive`, `Absolute`, `Counter`,
-    /// `DCounter` and `DDerive`. Types returning `false` are rejected by
-    /// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`].
+    /// `DCounter`, `DDerive` and `Compute`. `COMPUTE` must be constructed
+    /// with [`DataSourceSpec::compute`]; using it as an input type is rejected.
     pub fn is_supported(&self) -> bool {
         matches!(
             self,
@@ -115,6 +116,7 @@ impl DsType {
                 | DsType::Counter
                 | DsType::DCounter
                 | DsType::DDerive
+                | DsType::Compute
         )
     }
 }
@@ -204,18 +206,184 @@ impl std::str::FromStr for ConsolidationFunction {
 
 /// Specification of one data source (DS).
 #[derive(Debug, Clone, PartialEq)]
-pub struct DataSourceSpec {
-    /// DS name (1..=19 bytes, no NUL).
-    pub name: String,
-    /// DS type.
-    pub ds_type: DsType,
-    /// Heartbeat in seconds: maximum delay between two updates before the
-    /// value becomes unknown.
-    pub heartbeat: u64,
-    /// Optional lower bound (`None` = unknown/unbounded).
-    pub min: Option<f64>,
-    /// Optional upper bound (`None` = unknown/unbounded).
-    pub max: Option<f64>,
+pub enum DataSourceSpec {
+    /// Data source updated by the caller.
+    Input {
+        /// DS name (1..=19 bytes, no NUL).
+        name: String,
+        /// Input DS type.
+        ds_type: DsType,
+        /// Heartbeat in seconds.
+        heartbeat: u64,
+        /// Optional lower bound (`None` = unknown/unbounded).
+        min: Option<f64>,
+        /// Optional upper bound (`None` = unknown/unbounded).
+        max: Option<f64>,
+    },
+    /// Data source computed from earlier DS PDPs using a typed RPN program.
+    Compute {
+        /// DS name (1..=19 bytes, no NUL).
+        name: String,
+        /// RPN expression (at most 19 instructions).
+        expression: Vec<ComputeExpression>,
+    },
+}
+
+/// One typed RPN instruction for a `COMPUTE` data source.
+///
+/// A program is evaluated from left to right with a stack. RRDtool stores at
+/// most 19 instructions plus its terminator in the fixed `ds_def.par` area.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComputeExpression {
+    /// Push the current PDP for the named data source.
+    DataSource(String),
+    /// Push a signed integer constant (the on-disk RPN node stores an `i16`).
+    Constant(i16),
+    /// Add the top two stack values.
+    Add,
+    /// Subtract the top stack value from the value below it.
+    Subtract,
+    /// Multiply the top two stack values.
+    Multiply,
+    /// Divide the value below the top by the top value.
+    Divide,
+    /// Push 1 when the top stack value is unknown, otherwise 0.
+    IsUnknown,
+    /// Push 1 when the second-to-top value is greater than the top value.
+    GreaterThan,
+    /// Pop false value, true value, then condition; push the selected value.
+    If,
+}
+
+impl DataSourceSpec {
+    /// Builds an input data source with a type, heartbeat and optional bounds.
+    pub fn input(
+        name: impl Into<String>,
+        ds_type: DsType,
+        heartbeat: u64,
+        min: Option<f64>,
+        max: Option<f64>,
+    ) -> Self {
+        Self::Input {
+            name: name.into(),
+            ds_type,
+            heartbeat,
+            min,
+            max,
+        }
+    }
+
+    /// Builds a computed data source with a typed RPN expression.
+    pub fn compute(name: impl Into<String>, expression: Vec<ComputeExpression>) -> Self {
+        Self::Compute {
+            name: name.into(),
+            expression,
+        }
+    }
+
+    /// Name of this data source.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Input { name, .. } | Self::Compute { name, .. } => name,
+        }
+    }
+
+    /// Data source type represented on disk.
+    pub fn ds_type(&self) -> DsType {
+        match self {
+            Self::Input { ds_type, .. } => *ds_type,
+            Self::Compute { .. } => DsType::Compute,
+        }
+    }
+
+    /// Heartbeat for input data sources; COMPUTE has no heartbeat.
+    pub fn heartbeat(&self) -> Option<u64> {
+        match self {
+            Self::Input { heartbeat, .. } => Some(*heartbeat),
+            Self::Compute { .. } => None,
+        }
+    }
+
+    /// Lower bound for input data sources.
+    pub fn min(&self) -> Option<f64> {
+        match self {
+            Self::Input { min, .. } => *min,
+            Self::Compute { .. } => None,
+        }
+    }
+
+    /// Upper bound for input data sources.
+    pub fn max(&self) -> Option<f64> {
+        match self {
+            Self::Input { max, .. } => *max,
+            Self::Compute { .. } => None,
+        }
+    }
+
+    /// RPN expression for a COMPUTE data source.
+    pub fn expression(&self) -> Option<&[ComputeExpression]> {
+        match self {
+            Self::Input { .. } => None,
+            Self::Compute { expression, .. } => Some(expression),
+        }
+    }
+
+    pub(crate) fn validate_expression(
+        name: &str,
+        program: &[ComputeExpression],
+    ) -> Result<(), Error> {
+        if program.is_empty() || program.len() > 19 {
+            return Err(Error::InvalidSpec(format!(
+                "COMPUTE expression for '{}' must contain 1..=19 RPN instructions",
+                name
+            )));
+        }
+        let mut depth = 0usize;
+        for instruction in program {
+            match instruction {
+                ComputeExpression::DataSource(_) | ComputeExpression::Constant(_) => {
+                    depth += 1;
+                }
+                ComputeExpression::IsUnknown => {
+                    if depth < 1 {
+                        return Err(Error::InvalidSpec(format!(
+                            "COMPUTE expression for '{}' has an RPN stack underflow",
+                            name
+                        )));
+                    }
+                }
+                ComputeExpression::Add
+                | ComputeExpression::Subtract
+                | ComputeExpression::Multiply
+                | ComputeExpression::Divide
+                | ComputeExpression::GreaterThan => {
+                    if depth < 2 {
+                        return Err(Error::InvalidSpec(format!(
+                            "COMPUTE expression for '{}' has an RPN stack underflow",
+                            name
+                        )));
+                    }
+                    depth -= 1;
+                }
+                ComputeExpression::If => {
+                    if depth < 3 {
+                        return Err(Error::InvalidSpec(format!(
+                            "COMPUTE expression for '{}' has an RPN stack underflow",
+                            name
+                        )));
+                    }
+                    depth -= 2;
+                }
+            }
+        }
+        if depth != 1 {
+            return Err(Error::InvalidSpec(format!(
+                "COMPUTE expression for '{}' leaves {depth} values on the RPN stack",
+                name
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Returns why `name` is not a valid data source name, or `None` when it is.
@@ -260,7 +428,7 @@ impl DataSourceSpec {
     /// ```
     /// use rrrdb::{DataSourceSpec, DsType};
     ///
-    /// let ds = DataSourceSpec {
+    /// let ds = DataSourceSpec::Input {
     ///     name: "temperature".into(),
     ///     ds_type: DsType::Gauge,
     ///     heartbeat: 600,
@@ -271,44 +439,52 @@ impl DataSourceSpec {
     /// # Ok::<(), rrrdb::Error>(())
     /// ```
     pub fn validate(&self) -> Result<(), Error> {
-        if !self.ds_type.is_supported() {
-            return Err(Error::UnsupportedDsType(self.ds_type.as_str().to_string()));
-        }
-        if let Some(msg) = ds_name_error(&self.name) {
+        if let Some(msg) = ds_name_error(self.name()) {
             return Err(Error::InvalidSpec(msg));
         }
-        if self.heartbeat == 0 {
-            return Err(Error::InvalidSpec(format!(
-                "heartbeat must be > 0 for data source '{}'",
-                self.name
-            )));
-        }
-        if !crate::fits_ulong(self.heartbeat, crate::ULONG_SIZE) {
-            return Err(Error::InvalidSpec(format!(
-                "heartbeat ({}) exceeds the native unsigned long range for data source '{}'",
-                self.heartbeat, self.name
-            )));
-        }
-        for v in [self.min, self.max].into_iter().flatten() {
-            if v.is_nan() {
-                return Err(Error::InvalidSpec(format!(
-                    "bound of data source '{}' must not be NaN",
-                    self.name
-                )));
+        match self {
+            Self::Input {
+                name,
+                ds_type,
+                heartbeat,
+                min,
+                max,
+            } => {
+                if *ds_type == DsType::Compute {
+                    return Err(Error::UnsupportedDsType(ds_type.as_str().to_string()));
+                }
+                if *heartbeat == 0 {
+                    return Err(Error::InvalidSpec(format!(
+                        "heartbeat must be > 0 for data source '{name}'"
+                    )));
+                }
+                if !crate::fits_ulong(*heartbeat, crate::ULONG_SIZE) {
+                    return Err(Error::InvalidSpec(format!(
+                        "heartbeat ({heartbeat}) exceeds the native unsigned long range for data source '{name}'"
+                    )));
+                }
+                for v in [*min, *max].into_iter().flatten() {
+                    if v.is_nan() {
+                        return Err(Error::InvalidSpec(format!(
+                            "bound of data source '{name}' must not be NaN"
+                        )));
+                    }
+                }
+                if let (Some(min), Some(max)) = (min, max) {
+                    if min >= max {
+                        return Err(Error::InvalidSpec(format!(
+                            "min ({min}) must be < max ({max}) for data source '{name}'"
+                        )));
+                    }
+                }
             }
-        }
-        if let (Some(min), Some(max)) = (self.min, self.max) {
-            if min >= max {
-                return Err(Error::InvalidSpec(format!(
-                    "min ({min}) must be < max ({max}) for data source '{}'",
-                    self.name
-                )));
+            Self::Compute { name, expression } => {
+                Self::validate_expression(name, expression)?;
             }
         }
         Ok(())
     }
 }
-
 /// Specification of one round robin archive (RRA).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArchiveSpec {
@@ -435,7 +611,7 @@ impl CreateSpec {
     ///     path: "example.rrd".into(),
     ///     start: Timestamp::At(1_700_000_000),
     ///     step: 10,
-    ///     data_sources: vec![DataSourceSpec {
+    ///     data_sources: vec![DataSourceSpec::Input {
     ///         name: "value".into(),
     ///         ds_type: DsType::Gauge,
     ///         heartbeat: 600,
@@ -497,9 +673,36 @@ impl CreateSpec {
         }
         let mut names = HashSet::new();
         for ds in &self.data_sources {
-            if !names.insert(ds.name.as_str()) {
-                return Err(Error::DuplicateDataSource(ds.name.clone()));
+            if !names.insert(ds.name()) {
+                return Err(Error::DuplicateDataSource(ds.name().to_string()));
             }
+        }
+        let mut available = HashMap::new();
+        for (index, ds) in self.data_sources.iter().enumerate() {
+            if let Some(program) = ds.expression() {
+                for node in program {
+                    if let ComputeExpression::DataSource(name) = node {
+                        if name == ds.name() {
+                            return Err(Error::InvalidSpec(format!(
+                                "COMPUTE data source '{}' cannot reference itself",
+                                ds.name()
+                            )));
+                        }
+                        let Some(source_index) = available.get(name.as_str()) else {
+                            return Err(Error::InvalidSpec(format!(
+                                "COMPUTE data source '{}' may reference only earlier data sources; '{}' is unavailable",
+                                ds.name(), name
+                            )));
+                        };
+                        if *source_index > i16::MAX as usize {
+                            return Err(Error::InvalidSpec(format!(
+                                "COMPUTE reference '{name}' exceeds the RRDtool on-disk DS index range"
+                            )));
+                        }
+                    }
+                }
+            }
+            available.insert(ds.name(), index);
         }
         for rra in &self.archives {
             rra.validate()?;
@@ -554,13 +757,11 @@ mod tests {
     use super::*;
 
     fn ds(name: &str) -> DataSourceSpec {
-        DataSourceSpec {
-            name: name.into(),
-            ds_type: DsType::Gauge,
-            heartbeat: 600,
-            min: None,
-            max: None,
-        }
+        DataSourceSpec::input(name, DsType::Gauge, 600, None, None)
+    }
+
+    fn ds_with_type(name: &str, ds_type: DsType) -> DataSourceSpec {
+        DataSourceSpec::input(name, ds_type, 600, None, None)
     }
 
     fn rra() -> ArchiveSpec {
@@ -667,16 +868,124 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_ds_types_are_rejected_by_validation() {
-        // FromStr accepts all types, but DataSourceSpec::validate rejects
-        // types without PDP computation.
-        let mut spec = ds("value");
-        spec.ds_type = DsType::Compute;
+    fn compute_cannot_be_submitted_as_an_input_data_source() {
+        let spec = DataSourceSpec::input("value", DsType::Compute, 600, None, None);
         let err = spec.validate().unwrap_err();
-        match err {
-            Error::UnsupportedDsType(t) => assert_eq!(t, "COMPUTE"),
-            other => panic!("expected UnsupportedDsType for COMPUTE, got {other:?}"),
+        assert!(matches!(err, Error::UnsupportedDsType(ref name) if name == "COMPUTE"));
+    }
+
+    #[test]
+    fn compute_expression_validation_rejects_bad_rpn_and_references() {
+        let mut spec = create_spec();
+        spec.data_sources.push(DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::DataSource("missing".into())],
+        ));
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("unavailable"))
+        );
+        spec.data_sources[1] = DataSourceSpec::compute("derived", vec![ComputeExpression::Add]);
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("underflow"))
+        );
+        spec.data_sources[1] =
+            DataSourceSpec::compute("derived", vec![ComputeExpression::IsUnknown]);
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("underflow"))
+        );
+        spec.data_sources[1] = DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::Constant(1), ComputeExpression::If],
+        );
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("underflow"))
+        );
+        spec.data_sources[1] = DataSourceSpec::compute(
+            "derived",
+            vec![
+                ComputeExpression::Constant(1),
+                ComputeExpression::Constant(2),
+                ComputeExpression::Constant(3),
+                ComputeExpression::If,
+            ],
+        );
+        assert!(spec.validate().is_ok());
+        let mut deep_if = vec![ComputeExpression::Constant(1); 6];
+        deep_if.push(ComputeExpression::If);
+        deep_if.extend([
+            ComputeExpression::Add,
+            ComputeExpression::Add,
+            ComputeExpression::Add,
+        ]);
+        spec.data_sources[1] = DataSourceSpec::compute("derived", deep_if);
+        assert!(spec.validate().is_ok());
+        spec.data_sources[1] = DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::DataSource("derived".into())],
+        );
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("cannot reference itself"))
+        );
+        spec.data_sources[1] = DataSourceSpec::compute(
+            "derived",
+            vec![
+                ComputeExpression::Constant(1),
+                ComputeExpression::Constant(2),
+            ],
+        );
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("leaves 2 values"))
+        );
+    }
+
+    #[test]
+    fn compute_expressions_are_limited_to_nineteen_rpn_instructions() {
+        let empty = DataSourceSpec::compute("derived", Vec::new());
+        assert!(matches!(
+            empty.validate(),
+            Err(Error::InvalidSpec(ref m)) if m.contains("1..=19")
+        ));
+        let ds = DataSourceSpec::compute("derived", vec![ComputeExpression::Constant(1); 20]);
+        assert!(matches!(ds.validate(), Err(Error::InvalidSpec(ref m)) if m.contains("1..=19")));
+        let mut valid = vec![ComputeExpression::Constant(1)];
+        for _ in 0..9 {
+            valid.push(ComputeExpression::Constant(1));
+            valid.push(ComputeExpression::Add);
         }
+        let ds = DataSourceSpec::compute("derived", valid);
+        assert_eq!(ds.expression().unwrap().len(), 19);
+        assert!(ds.validate().is_ok());
+    }
+
+    #[test]
+    fn compute_references_must_fit_the_rrd_index_field() {
+        let mut spec = create_spec();
+        spec.data_sources.clear();
+        for index in 0..=i16::MAX as usize + 1 {
+            spec.data_sources.push(DataSourceSpec::input(
+                format!("d{index}"),
+                DsType::Gauge,
+                600,
+                None,
+                None,
+            ));
+        }
+        spec.data_sources.push(DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::DataSource(format!(
+                "d{}",
+                i16::MAX as usize + 1
+            ))],
+        ));
+        assert!(matches!(
+            spec.validate(),
+            Err(Error::InvalidSpec(ref message)) if message.contains("on-disk DS index range")
+        ));
+        *spec.data_sources.last_mut().unwrap() = DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::DataSource(format!("d{}", i16::MAX))],
+        );
+        assert!(spec.validate().is_ok());
     }
 
     #[test]
@@ -689,48 +998,45 @@ mod tests {
             DsType::DCounter,
             DsType::DDerive,
         ] {
-            let mut spec = ds("value");
-            spec.ds_type = variant;
+            let spec = ds_with_type("value", variant);
             assert!(
                 spec.validate().is_ok(),
                 "{} should be supported",
                 variant.as_str()
             );
         }
+        assert!(DsType::Compute.is_supported());
     }
 
     #[test]
     fn ds_heartbeat_must_be_positive() {
-        let mut spec = ds("value");
-        spec.heartbeat = 0;
+        let spec = DataSourceSpec::input("value", DsType::Gauge, 0, None, None);
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
     }
 
     #[test]
     #[cfg(target_pointer_width = "32")]
     fn heartbeat_above_the_native_ulong_range_is_rejected_on_32_bit() {
-        let mut spec = ds("value");
-        spec.heartbeat = u64::from(u32::MAX) + 1;
+        let mut spec =
+            DataSourceSpec::input("value", DsType::Gauge, u64::from(u32::MAX) + 1, None, None);
         let err = spec.validate().unwrap_err();
         assert!(
             matches!(err, Error::InvalidSpec(ref msg) if msg.contains("heartbeat") && msg.contains("native unsigned long")),
             "got {err:?}"
         );
-        spec.heartbeat = u64::from(u32::MAX);
+        spec = DataSourceSpec::input("value", DsType::Gauge, u64::from(u32::MAX), None, None);
         assert!(spec.validate().is_ok());
     }
 
     #[test]
     fn ds_bounds_must_be_ordered_and_not_nan() {
-        let mut spec = ds("value");
-        spec.min = Some(f64::NAN);
+        let mut spec = DataSourceSpec::input("value", DsType::Gauge, 600, Some(f64::NAN), None);
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
-        spec.min = Some(10.0);
-        spec.max = Some(5.0);
+        spec = DataSourceSpec::input("value", DsType::Gauge, 600, Some(10.0), Some(5.0));
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
-        spec.max = Some(10.0);
+        spec = DataSourceSpec::input("value", DsType::Gauge, 600, Some(10.0), Some(10.0));
         assert!(matches!(spec.validate(), Err(Error::InvalidSpec(_))));
-        spec.max = Some(20.0);
+        spec = DataSourceSpec::input("value", DsType::Gauge, 600, Some(10.0), Some(20.0));
         assert!(spec.validate().is_ok());
     }
 

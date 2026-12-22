@@ -18,14 +18,14 @@ fn multi_spec(path: &Path) -> CreateSpec {
         start: Timestamp::At(1_700_000_000),
         step: 60,
         data_sources: vec![
-            DataSourceSpec {
+            DataSourceSpec::Input {
                 name: "cpu".into(),
                 ds_type: DsType::Derive,
                 heartbeat: 300,
                 min: Some(0.0),
                 max: Some(100.0),
             },
-            DataSourceSpec {
+            DataSourceSpec::Input {
                 name: "mem".into(),
                 ds_type: DsType::Gauge,
                 heartbeat: 600,
