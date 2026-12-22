@@ -20,6 +20,8 @@
 //!   read as a signed integer (a `-` before it sets the sign) and the diff is
 //!   unknown when the two values have different signs; a string without
 //!   digits (`inf`, `nan`, garbage) yields an unknown PDP;
+//! - `DDERIVE` computes a signed double-precision difference and allows
+//!   negative rates; an unparseable stored baseline aborts the update;
 //! - `DCOUNTER` parses both the submitted canonical decimal and `last_ds` with
 //!   the oracle's `rrd_strtod` parser and treats a direction reversal
 //!   (positive decreasing or negative increasing) as a reset; crossing zero
@@ -30,7 +32,8 @@
 use crate::api::{DsType, UpdateValue};
 use crate::error::Error;
 use crate::pdp::{
-    counter_diff, dcounter_diff, derive_diff, format_last_ds, parse_dcounter_values, parse_last_ds,
+    counter_diff, dcounter_diff, dderive_diff, derive_diff, format_last_ds, parse_dcounter_values,
+    parse_last_ds,
 };
 use crate::reader::{DsDefInfo, PdpPrepState};
 #[cfg(test)]
@@ -55,8 +58,8 @@ pub enum UnknownReason {
     HeartbeatExceeded,
     /// The computed rate is NaN, below `min` or above `max`.
     OutOfBounds,
-    /// `DERIVE`, `COUNTER` or `DCOUNTER` with no previous known value
-    /// (`last_ds == "U"` or, for `DCOUNTER`, starting with `U`).
+    /// `DERIVE`, `COUNTER`, `DCOUNTER` or `DDERIVE` with no previous known
+    /// value (`last_ds == "U"` or, for `DCOUNTER`, starting with `U`).
     NoPreviousValue,
 }
 
@@ -129,9 +132,17 @@ pub(crate) fn decide_pdp(
             let pdp_new = dcounter_diff(newval, oldval);
             (pdp_new, pdp_new / interval)
         }
+        DsType::DDerive => {
+            if pdp.last_ds.starts_with('U') {
+                return Ok((Some(UnknownReason::NoPreviousValue), f64::NAN));
+            }
+            let new_text = format_last_ds(v);
+            let pdp_new = dderive_diff(&new_text, &pdp.last_ds)?;
+            (pdp_new, pdp_new / interval)
+        }
         // Invariant: validation (DataSourceSpec::validate, plan_update)
         // rejects unimplemented types before compute_pdp_new is called.
-        DsType::DDerive | DsType::Compute => unreachable!(
+        DsType::Compute => unreachable!(
             "DS type {} has no PDP computation; validation should have rejected it",
             ds.ds_type.as_str()
         ),
@@ -487,6 +498,65 @@ mod tests {
     }
 
     #[test]
+    fn classify_dderive_uses_signed_fractional_difference() {
+        let ds = dcounter_ds(600, None, None);
+        let pdp = pdp_with_last("10.25", 0.0);
+        let (reason, pdp_new) = decide_pdp(
+            &DsDefInfo {
+                ds_type: DsType::DDerive,
+                ..ds
+            },
+            &pdp,
+            UpdateValue::Value(8.5),
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(reason, None);
+        assert_eq!(pdp_new, -1.75);
+    }
+
+    #[test]
+    fn classify_dderive_checks_bounds_on_rate() {
+        let ds = DsDefInfo {
+            ds_type: DsType::DDerive,
+            min: Some(-0.2),
+            max: Some(0.2),
+            ..dcounter_ds(600, None, None)
+        };
+        let pdp = pdp_with_last("10.25", 0.0);
+        assert_eq!(
+            classify_pdp(&ds, &pdp, UpdateValue::Value(8.5), &resolved(1020, 10)),
+            None
+        );
+    }
+
+    #[test]
+    fn classify_dderive_missing_baseline_is_unknown() {
+        let ds = DsDefInfo {
+            ds_type: DsType::DDerive,
+            ..dcounter_ds(600, None, None)
+        };
+        let pdp = pdp_with_last("U", 0.0);
+        assert_eq!(
+            classify_pdp(&ds, &pdp, UpdateValue::Value(8.5), &resolved(1020, 10)),
+            Some(UnknownReason::NoPreviousValue)
+        );
+    }
+
+    #[test]
+    fn classify_dderive_unreadable_baseline_is_rejected() {
+        let ds = DsDefInfo {
+            ds_type: DsType::DDerive,
+            ..dcounter_ds(600, None, None)
+        };
+        let pdp = pdp_with_last("bad", 0.0);
+        assert!(matches!(
+            decide_pdp(&ds, &pdp, UpdateValue::Value(8.5), 10.0),
+            Err(Error::CorruptFile(_))
+        ));
+    }
+
+    #[test]
     fn classify_dcounter_last_ds_starting_with_u_no_previous() {
         let ds = dcounter_ds(600, None, None);
         let pdp = pdp_with_last("Uforeign", 0.0);
@@ -647,19 +717,17 @@ mod tests {
     #[test]
     fn decide_pdp_unimplemented_types_hit_invariant() {
         let pdp = fresh_pdp();
-        for ty in [DsType::DDerive, DsType::Compute] {
-            let ds = DsDefInfo {
-                name: "u".into(),
-                ds_type: ty,
-                heartbeat: 600,
-                min: None,
-                max: None,
-            };
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                decide_pdp(&ds, &pdp, UpdateValue::Value(1.0), 10.0)
-            }));
-            assert!(result.is_err(), "expected invariant panic for {ty:?}");
-        }
+        let ds = DsDefInfo {
+            name: "u".into(),
+            ds_type: DsType::Compute,
+            heartbeat: 600,
+            min: None,
+            max: None,
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            decide_pdp(&ds, &pdp, UpdateValue::Value(1.0), 10.0)
+        }));
+        assert!(result.is_err(), "expected invariant panic for Compute");
     }
 
     // 5. Outside min/max bounds → OutOfBounds

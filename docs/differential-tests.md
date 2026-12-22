@@ -38,7 +38,7 @@ stripped before comparison:
 
 - `filename = ...` (path differs between the two files);
 - `rra[N].cur_row = ...` (see accepted differences below);
-- for `DCOUNTER` scenarios only, `rrd_version = ...` (accepted difference
+- for `DCOUNTER` and `DDERIVE` scenarios, `rrd_version = ...` (accepted difference
   #6 below; all other scenarios compare it).
 
 Decimal commas (FR locale) are normalized to dots before comparison.
@@ -57,6 +57,7 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | `DCOUNTER` direction reversals, zero crossings, bounds and heartbeat | `dcounter_first_update_and_direction_reversals_match_oracle`, `dcounter_bounds_and_heartbeat_match_oracle`, `dcounter_interleaved_unknown_matches_oracle` |
 | `DCOUNTER` values above 2^53, precision loss and 29-char boundary | `dcounter_above_2_53_and_precision_loss_match_oracle`, `dcounter_29_char_boundary_matches_oracle`, `dcounter_overlong_value_rejected_by_crate`, `dcounter_nonfinite_readings_match_oracle` |
 | `DCOUNTER` seeded foreign `last_ds` and error parity | `dcounter_seeded_foreign_last_ds_matches_oracle`, `dcounter_unparseable_foreign_last_ds_rejected_by_both`, `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle` |
+| `DDERIVE` fractional and negative differences, `U`, unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle` |
 | `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |
 | `ABSOLUTE` partial steps, time jump and non-finite readings | `absolute_partial_steps_and_time_jump_match_oracle`, `absolute_nonfinite_readings_match_oracle` |
 
@@ -99,7 +100,10 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    token verbatim (`007`, `-007`, ...). For `DERIVE`/`COUNTER`, rates and
    subsequent differences are identical (`rrd_diff` ignores leading zeros and
    keeps the same sign), but `rrdtool info`/`dump` show a different `last_ds`
-   *text* for non-canonical oracle tokens. For `DCOUNTER`, the crate reparses
+   *text* for non-canonical oracle tokens. For `DDERIVE`, fractional and
+   negative readings use the oracle's double parser; the typed `f64` API still
+   stores the shortest round-trip decimal, so textual spellings such as `10.0`
+   become `10`. For `DCOUNTER`, the crate reparses
    its canonical decimal with the oracle's naive `rrd_strtod` parser, so
    canonical tokens match the oracle's precision loss exactly; non-canonical
    oracle tokens (extra trailing zeros, exponent spelling, ...) can also
@@ -112,9 +116,11 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    `0005`, while the crate writes version `0003` per ADR-0001 and ADR-0002.
    The binary layout is identical (`rrd_open.c` only branches on versions
    below `0003` and rejects versions above `0005`): RRDtool reads, updates
-   and fetches crate `0003` `DCOUNTER` files with identical results, and the
+   and fetches crate `0003` `DCOUNTER` and `DDERIVE` files with identical
+   results, and the
    vendored `javascriptrrd` accepts `0003` but rejects `0005`. The
-   differential `info` comparison strips `rrd_version` for `DCOUNTER`
+   differential `info` comparison strips `rrd_version` for `DCOUNTER` and
+   `DDERIVE`
    scenarios only; all other header fields and the full data match.
 
 Non-positive `start` is **not** an accepted difference anymore: since P64

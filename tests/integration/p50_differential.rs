@@ -1457,6 +1457,50 @@ fn dcounter_first_update_and_direction_reversals_match_oracle() {
     );
 }
 
+/// DDERIVE preserves fractional and negative differences; U breaks its baseline.
+#[test]
+fn dderive_fractional_negative_and_unknown_match_oracle() {
+    let dir = temp_dir("p50", "dderive");
+    let (oracle, ours) = create_both(
+        &dir,
+        "dd",
+        BASE,
+        10,
+        &[ds_spec("dd", DsType::DDerive, 600, None, None)],
+        &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+    );
+    apply_updates(
+        &oracle,
+        &ours,
+        &[
+            (BASE + 10, vec!["10.25".into()]),
+            (BASE + 20, vec!["8.5".into()]),
+            (BASE + 30, vec!["U".into()]),
+            (BASE + 40, vec!["9.75".into()]),
+            (BASE + 50, vec!["10.25".into()]),
+        ],
+    );
+    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE fractional signed difference");
+    assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 60, 10, "DDERIVE");
+
+    seed_last_ds_pair(&oracle, &ours, "unreadable");
+    let update_arg = format!("{}:7.5", BASE + 60);
+    let (oracle_ok, oracle_error) =
+        rrdtool_status(&["update", oracle.to_str().unwrap(), &update_arg]);
+    assert!(
+        !oracle_ok,
+        "oracle unexpectedly accepted unreadable last_ds"
+    );
+    assert!(oracle_error.contains("Cannot convert"), "{oracle_error}");
+
+    let ours_error =
+        update(&ours, Timestamp::At(BASE + 60), &[UpdateValue::Value(7.5)]).unwrap_err();
+    assert!(
+        matches!(ours_error, Error::CorruptFile(ref message) if message.contains("DDERIVE last_ds")),
+        "{ours_error:?}"
+    );
+}
+
 /// DCOUNTER values above 2^53 and precision-loss tokens: the oracle parses
 /// canonical decimal strings with its naive `rrd_strtod`, which can round
 /// differently from the Rust `f64` parser. The crate re-parses its canonical

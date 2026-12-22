@@ -155,14 +155,15 @@ fn validate_last_ds_value(name: &str, value: f64) -> Result<(), Error> {
     Ok(())
 }
 
-/// DCOUNTER accepts fractional and non-finite `f64` readings (the oracle's
-/// `rrd_strtodbl` handles both); the canonical decimal form must still fit
-/// the 29-character `last_ds` field so the next update reads the same token.
-fn validate_dcounter_value(name: &str, value: f64) -> Result<(), Error> {
+/// DCOUNTER and DDERIVE accept fractional and non-finite `f64` readings (the
+/// oracle's `rrd_strtodbl` handles both); the canonical decimal form must
+/// still fit the 29-character `last_ds` field so the next update reads it.
+fn validate_double_last_ds_value(name: &str, value: f64, ds_type: DsType) -> Result<(), Error> {
     if pdp::last_ds_text(value).len() > LAST_DS_LEN - 1 {
         return Err(Error::InvalidSpec(format!(
-            "DCOUNTER value for data source '{name}' must have a decimal form \
+            "{} value for data source '{name}' must have a decimal form \
              fitting {} characters, got {value}",
+            ds_type.as_str(),
             LAST_DS_LEN - 1
         )));
     }
@@ -207,7 +208,12 @@ pub(crate) fn plan_update(
         if let UpdateValue::Value(value) = v {
             match ds.ds_type {
                 DsType::Derive | DsType::Counter => validate_last_ds_value(&ds.name, *value)?,
-                DsType::DCounter => validate_dcounter_value(&ds.name, *value)?,
+                DsType::DCounter => {
+                    validate_double_last_ds_value(&ds.name, *value, DsType::DCounter)?
+                }
+                DsType::DDerive => {
+                    validate_double_last_ds_value(&ds.name, *value, DsType::DDerive)?
+                }
                 _ => {}
             }
         }
@@ -470,12 +476,12 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// file order. Returns [`Error::InvalidSpec`] on a count mismatch, on a
 /// DERIVE/COUNTER reading that is not a finite integer whose signed decimal
 /// form fits the 29-character `last_ds` field (P102, oracle `rrd_diff`
-/// contract), or on a DCOUNTER reading whose canonical decimal form exceeds
-/// that field; [`Error::CorruptFile`] when the file is not a valid RRD
+/// contract), or on a DCOUNTER/DDERIVE reading whose canonical decimal form
+/// exceeds that field; [`Error::CorruptFile`] when the file is not a valid RRD
 /// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the bounded
-/// read of P101 before anything is read) or when a DCOUNTER stored `last_ds`
-/// cannot be parsed; [`Error::InvalidTimestamp`] when `ts` is not strictly
-/// after the file's `last_up`; and [`Error::Io`] on filesystem errors
+/// read of P101 before anything is read) or when a DCOUNTER/DDERIVE stored
+/// `last_ds` cannot be parsed; [`Error::InvalidTimestamp`] when `ts` is not
+/// strictly after the file's `last_up`; and [`Error::Io`] on filesystem errors
 /// (including a non-regular path).
 ///
 /// # Integrity (P46)
@@ -696,11 +702,11 @@ mod tests {
     #[test]
     fn plan_update_rejects_unsupported_ds_type() {
         let mut st = minimal_state();
-        st.ds_defs[0].ds_type = DsType::DDerive;
+        st.ds_defs[0].ds_type = DsType::Compute;
         let res = resolved(1010, 10, 10);
         let err = plan_update(&st, &res, &[UpdateValue::Value(1.0)]).unwrap_err();
         assert!(
-            matches!(err, Error::UnsupportedDsType(ref t) if t == "DDERIVE"),
+            matches!(err, Error::UnsupportedDsType(ref t) if t == "COMPUTE"),
             "got {err:?}"
         );
     }

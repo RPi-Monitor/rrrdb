@@ -293,6 +293,23 @@ pub(crate) fn parse_dcounter_values(new_text: &str, old_text: &str) -> Result<(f
     Ok((newval, oldval))
 }
 
+/// Computes a DDERIVE difference with the oracle double parser. Conversion
+/// errors match RRDtool: an invalid reading is a spec error and an unreadable
+/// baseline is a corrupt-file error.
+pub(crate) fn dderive_diff(new_text: &str, old_text: &str) -> Result<f64, Error> {
+    let newval = parse_oracle_double(new_text).ok_or_else(|| {
+        Error::InvalidSpec(format!(
+            "DDERIVE value '{new_text}' cannot be converted to a double"
+        ))
+    })?;
+    let oldval = parse_oracle_double(old_text).ok_or_else(|| {
+        Error::CorruptFile(format!(
+            "DDERIVE last_ds '{old_text}' cannot be converted to a double"
+        ))
+    })?;
+    Ok(newval - oldval)
+}
+
 /// Computes `pdp_new` and the new `last_ds` for one DS (rrdtool 1.11.0
 /// `update_pdp_prep`).
 ///
@@ -1304,6 +1321,23 @@ mod tests {
         // New value is parsed first, like the oracle.
         let err = parse_dcounter_values("5abc", "garbage").unwrap_err();
         assert!(matches!(err, Error::InvalidSpec(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn dderive_diff_preserves_fractional_negative_difference() {
+        assert_eq!(dderive_diff("8.5", "10.25").unwrap(), -1.75);
+    }
+
+    #[test]
+    fn dderive_diff_unparseable_reading_or_baseline_is_rejected() {
+        assert!(matches!(
+            dderive_diff("bad", "10.25"),
+            Err(Error::InvalidSpec(_))
+        ));
+        assert!(matches!(
+            dderive_diff("8.5", "bad"),
+            Err(Error::CorruptFile(_))
+        ));
     }
 
     #[test]
