@@ -132,7 +132,7 @@ for an explicit local run, use `./scripts/generate-reports.sh --mutation` or
 
 The toolchain is pinned in `rust-toolchain.toml`. The same commands run in
 CI (`.github/workflows/ci.yml`, pinned environment and prebuilt image defined
-in `docker/ci/Dockerfile`) on every push and pull request; see
+in `docker/ci/Dockerfile`) on every push to `main` and every pull request; see
 `docs/run-tests.md`.
 
 ## HTML reports

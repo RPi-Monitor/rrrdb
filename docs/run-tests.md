@@ -115,7 +115,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
 the GitHub Container Registry on pushes to `main` that touch `docker/**` (or
 on manual dispatch). Source code is not baked into the image.
 
-On every push and pull request:
+On every push to `main` and every pull request:
 
 - **quality** job: `cargo fmt --check`,
   `cargo clippy --all-targets --all-features -- -D warnings` and `cargo test`;

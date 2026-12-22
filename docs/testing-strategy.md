@@ -157,7 +157,7 @@ must fail. Keep the results as a CI or release-report artifact.
 
 ## 6. CI gates and campaign cadence
 
-On every push and pull request:
+On every push to `main` and every pull request:
 
 1. the code checks in [`CODING_STANDARDS.md`](../CODING_STANDARDS.md);
 2. integration and differential tests;

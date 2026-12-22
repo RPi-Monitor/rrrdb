@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Feature-branch pushes are covered by pull_request; restricting push to main
+  # avoids two identical runs on the same SHA.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
