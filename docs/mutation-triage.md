@@ -22,7 +22,7 @@ width-dependent.
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
 | `src/format.rs:446` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, [`testing-strategy.md`](testing-strategy.md) §6). |
-| `src/format.rs:686` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
+| `src/format.rs:744` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
 
 ### `src/lib.rs`
 
