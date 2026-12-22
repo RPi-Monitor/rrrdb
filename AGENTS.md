@@ -12,7 +12,8 @@ Objectifs permanents : couverture 100 % (lignes/régions/branches) et mutation t
 
 ```text
 rrrdb/
-├── .github/workflows/ci.yml     # CI (gates PR + campagne complète nightly)
+├── .github/workflows/           # CI (ci.yml) + CI image publication (ci-image.yml)
+├── docker/ci/Dockerfile         # CI environment image (published to GHCR)
 ├── docs/
 │   ├── adr/                     # Décisions d’architecture (0001-…)
 │   ├── agents/                  # Conventions des skills (issues, triage, domaine)
