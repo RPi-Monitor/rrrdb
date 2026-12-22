@@ -22,9 +22,9 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// Data source type (ADR-0003). All seven RRDtool DS types are represented;
 /// `Gauge`, `Derive`, `Absolute`, `Counter` and `DCounter` have PDP
 /// computation implemented. The others are accepted by [`std::str::FromStr`]
-/// (round-trip with [`DsType::as_str`]) but rejected by
-/// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`] until their
-/// PDP semantics are implemented and differentially tested.
+/// (round-trip with [`DsType::as_str`]). `COMPUTE` is currently rejected by
+/// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`] because its
+/// RPN PDP computation is not implemented.
 ///
 /// # Extension contract (P22)
 ///
@@ -36,7 +36,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// | `GAUGE` | value = v | ✓ |
 /// | `DERIVE` | rate = (v − v_prev) / Δt | ✓ |
 /// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | ✓ |
-/// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | — |
+/// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | ✓ |
 /// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection | ✓ |
 /// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no wrap) | ✓ |
 /// | `COMPUTE` | RPN expression over the other DS PDPs of the same file | — |
@@ -65,7 +65,7 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// assert!(DsType::Absolute.is_supported());
 /// assert!(DsType::Counter.is_supported());
 /// assert!(DsType::DCounter.is_supported());
-/// assert!(!DsType::DDerive.is_supported());
+/// assert!(DsType::DDerive.is_supported());
 /// # Ok::<(), Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,13 +103,18 @@ impl DsType {
 
     /// Whether this DS type has PDP computation implemented.
     ///
-    /// Returns `true` for `Gauge`, `Derive`, `Absolute`, `Counter` and
-    /// `DCounter`. Types returning `false` are rejected by
+    /// Returns `true` for `Gauge`, `Derive`, `Absolute`, `Counter`,
+    /// `DCounter` and `DDerive`. Types returning `false` are rejected by
     /// [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`].
     pub fn is_supported(&self) -> bool {
         matches!(
             self,
-            DsType::Gauge | DsType::Derive | DsType::Absolute | DsType::Counter | DsType::DCounter
+            DsType::Gauge
+                | DsType::Derive
+                | DsType::Absolute
+                | DsType::Counter
+                | DsType::DCounter
+                | DsType::DDerive
         )
     }
 }
@@ -359,9 +364,9 @@ impl ArchiveSpec {
 /// A `Value(f64)` for a `DERIVE` or `COUNTER` data source must be a finite
 /// integer whose signed decimal form fits in 29 characters, like the oracle
 /// CLI's "simple signed integer" readings; `update` rejects the other cases
-/// with [`Error::InvalidSpec`] (P102). A `DCOUNTER` reading may be fractional
-/// (or non-finite) but its canonical decimal form must also fit in 29
-/// characters. `GAUGE` readings are not restricted.
+/// with [`Error::InvalidSpec`] (P102). `DCOUNTER` and `DDERIVE` readings may
+/// be fractional or non-finite, but their canonical decimal form must also
+/// fit in 29 characters. `GAUGE` readings are not restricted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UpdateValue {
     /// Known measurement.
@@ -665,14 +670,12 @@ mod tests {
     fn unimplemented_ds_types_are_rejected_by_validation() {
         // FromStr accepts all types, but DataSourceSpec::validate rejects
         // types without PDP computation.
-        for (name, variant) in [("DDERIVE", DsType::DDerive), ("COMPUTE", DsType::Compute)] {
-            let mut spec = ds("value");
-            spec.ds_type = variant;
-            let err = spec.validate().unwrap_err();
-            match err {
-                Error::UnsupportedDsType(t) => assert_eq!(t, name),
-                other => panic!("expected UnsupportedDsType for {name}, got {other:?}"),
-            }
+        let mut spec = ds("value");
+        spec.ds_type = DsType::Compute;
+        let err = spec.validate().unwrap_err();
+        match err {
+            Error::UnsupportedDsType(t) => assert_eq!(t, "COMPUTE"),
+            other => panic!("expected UnsupportedDsType for COMPUTE, got {other:?}"),
         }
     }
 
@@ -684,6 +687,7 @@ mod tests {
             DsType::Absolute,
             DsType::Counter,
             DsType::DCounter,
+            DsType::DDerive,
         ] {
             let mut spec = ds("value");
             spec.ds_type = variant;

@@ -69,6 +69,9 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 - **`U` handling**: same as `DERIVE` — breaks the baseline chain.
 - **Storage**: `dst[20]` = `"DDERIVE"`. `last_ds` stores the previous
   reading as a decimal string (can contain a decimal point).
+- **Parser**: readings and stored baselines use RRDtool's double parser.
+  A stored `U` baseline yields an unknown PDP. An unreadable non-`U`
+  baseline rejects the update, matching RRDtool.
 
 ### `COUNTER`
 

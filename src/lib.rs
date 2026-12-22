@@ -15,10 +15,11 @@
 //!   rejected (big-endian at compile time).
 //! - **Data source types**: all seven RRDtool types are represented in
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
-//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER` and
-//!   `DCOUNTER` have PDP computation (ADR-0003); the others are accepted by
-//!   [`std::str::FromStr`] but rejected by [`DataSourceSpec::validate`] with
-//!   [`Error::UnsupportedDsType`], never treated as `GAUGE`.
+//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
+//!   `DCOUNTER` and `DDERIVE` have PDP computation (ADR-0003); `COMPUTE` is
+//!   accepted by [`std::str::FromStr`] but rejected by
+//!   [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`], never
+//!   treated as `GAUGE`.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
 //!   ([`ConsolidationFunction`]).
 //! - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf
@@ -45,8 +46,8 @@
 //! [`update`] requires exactly one [`UpdateValue`] per data source and a
 //! [`Timestamp`] strictly after the file's `last_up`; a `DERIVE` or `COUNTER`
 //! value must be a finite integer whose signed decimal form fits in 29
-//! characters, and a `DCOUNTER` value's canonical decimal form must fit in 29
-//! characters.
+//! characters, while `DCOUNTER` and `DDERIVE` values' canonical decimal forms
+//! must fit in 29 characters.
 //! `Timestamp::Now` uses whole seconds (sub-second updates are not in the
 //! supported perimeter). A non-positive `Timestamp::At(t)` on `create`
 //! behaves like `Timestamp::Now`, matching the oracle CLI.
@@ -121,9 +122,8 @@
 //! order, and one of the two kinds of update interval:
 //!
 //! - a `GAUGE` reading is stored as-is; `DERIVE` and `COUNTER` values must be
-//!   finite integers in signed decimal form, and `DCOUNTER` values may be
-//!   fractional, with the reading interpreted as an absolute counter value
-//!   (as in the oracle);
+//!   finite integers in signed decimal form, while `DCOUNTER` and `DDERIVE`
+//!   accept fractional readings;
 //! - [`UpdateValue::Unknown`] stores an unknown (`U`) PDP instead of a zero,
 //!   keeping gaps visible to readers.
 //!

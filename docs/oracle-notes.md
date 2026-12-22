@@ -56,12 +56,12 @@ non-finite, non-integer or 29+-character DERIVE and COUNTER readings at
 truncation (ADR-032; accepted difference documented in
 `docs/differential-tests.md`).
 
-## `DCOUNTER` parser and format version `0005`
+## Double-reading parser and format version `0005`
 
-`DCOUNTER` (and `DDERIVE`) do **not** use `rrd_diff`. `update_pdp_prep` calls
-`rrd_strtodbl` on the submitted token and on the stored `last_ds` when
-`last_ds[0] != 'U'`; either conversion failure aborts the update. The
-verified `rrd_strtod` / `rrd_strtodbl` behaviour (`rrd_strtod.c`) is:
+`DCOUNTER` and `DDERIVE` do **not** use `rrd_diff`; RRDtool uses its double
+parser. An unreadable non-`U` stored `last_ds` makes RRDtool reject the update
+for either type; the crate matches this. The verified `rrd_strtod` /
+`rrd_strtodbl` behaviour (`rrd_strtod.c`) is:
 
 - leading ASCII whitespace (`space`, `\t`, `\n`, `\v`, `\f`, `\r`) and an
   optional `+`/`-` sign are skipped;
@@ -87,16 +87,18 @@ canonical decimal token of each typed `f64` reading, so the stored `last_ds`
 and PDP values match the oracle for these precision-loss boundaries.
 `DCOUNTER` resets on direction reversal (`(new > 0 && old > new) ||
 (new < 0 && new > old)` → unknown), while crossing or reaching zero is a
-normal signed difference.
+normal signed difference. `DDERIVE` always uses the signed double difference
+`new - old`, so fractional and negative rates are preserved.
 
 RRDtool 1.11.0 `rrd_create.c` stamps any file containing `DCOUNTER` or
 `DDERIVE` as format version `0005` (`RRD_VERSION5`); the on-disk layout is
 identical to version `0003` (`rrd_open.c` only branches on versions below
 `0003` and rejects versions above `0005`). The crate targets `0003`
 (ADR-0001, ADR-0002): RRDtool reads, updates and fetches crate `0003`
-`DCOUNTER` files identically, and the vendored `javascriptrrd` accepts
+`DCOUNTER` and `DDERIVE` files identically, and the vendored `javascriptrrd`
+accepts
 `0003` but rejects `0005`. Differential tests strip `rrd_version` for
-`DCOUNTER` scenarios only (accepted difference #6 in
+`DCOUNTER` and `DDERIVE` scenarios (accepted difference #6 in
 `docs/differential-tests.md`).
 
 ## Non-positive `start`
