@@ -57,8 +57,11 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
 
 ## Supported perimeter
 
-- **Format**: standard RRD binary version `0003` only, readable by RRDtool
+- **Format**: writes standard RRD binary version `0003`, readable by RRDtool
   1.11.0 and the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
+  Foreign `0003` and `0005` files are accepted for reading and updating; the
+  version header is preserved by `update` (`0005` is RRDtool's
+  `DCOUNTER`/`DDERIVE` stamp with the identical layout).
 - **Data source types**: `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
   `DCOUNTER`, `DDERIVE` and `COMPUTE` (ADR-0003). COMPUTE expressions use the
   typed RPN operators documented in [`docs/ds-types.md`](docs/ds-types.md).

@@ -1376,12 +1376,11 @@ fn seed_last_ds(path: &Path, value: &str) {
     seed_last_ds_at(path, off, value);
 }
 
-/// Seeds the same `last_ds` field into both files. The oracle's DCOUNTER
-/// file is version `0005` (unreadable by `RrdState::open`), but its layout is
-/// identical to the crate's version `0003` file, so the offset comes from
-/// the crate file.
+/// Seeds the same `last_ds` field into both files; the offset comes from
+/// opening the oracle file itself, including for version-`0005` DCOUNTER and
+/// DDERIVE files.
 fn seed_last_ds_pair(oracle: &Path, ours: &Path, value: &str) {
-    let state = RrdState::open(ours).unwrap();
+    let state = RrdState::open(oracle).unwrap();
     let off = state.layout.pdp_prep_off;
     seed_last_ds_at(oracle, off, value);
     seed_last_ds_at(ours, off, value);
@@ -2217,6 +2216,37 @@ fn dderive_fractional_negative_and_unknown_match_oracle() {
     );
 }
 
+/// A 30-character canonical DDERIVE value would be silently truncated by the
+/// oracle CLI; the crate rejects it with `Error::InvalidSpec` (accepted
+/// difference #4 extended to DDERIVE).
+#[test]
+fn dderive_overlong_value_rejected_by_crate() {
+    let dir = temp_dir("p50", "dderive_overlong");
+    let ours = dir.path().join("ours.rrd");
+    rrrdb::create(&spec(
+        &ours,
+        BASE,
+        10,
+        vec![ds_spec("dd", DsType::DDerive, 600, None, None)],
+        vec![(ConsolidationFunction::Average, 0.5, 1, 100)],
+    ))
+    .unwrap();
+    update(&ours, Timestamp::At(BASE + 10), &[UpdateValue::Value(1.5)]).unwrap();
+    let before = std::fs::read(&ours).unwrap();
+    for bad in [1e29, 1e-29] {
+        let err = update(&ours, Timestamp::At(BASE + 20), &[UpdateValue::Value(bad)]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidSpec(ref m) if m.contains("DDERIVE")),
+            "{bad}: got {err:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&ours).unwrap(),
+        before,
+        "failed update leaves file untouched"
+    );
+}
+
 /// DDERIVE checks min/max bounds on the computed rate and enforces the
 /// heartbeat on fractional readings.
 #[test]
@@ -3046,4 +3076,207 @@ fn absolute_nonfinite_readings_match_oracle() {
         10,
         "absolute nonfinite fetch",
     );
+}
+
+// ============================================================================
+// Foreign oracle files: read and update with all DS types (issue #20)
+// ============================================================================
+
+/// Files created by the oracle for every DS type (including version `0005`
+/// for `DCOUNTER`/`DDERIVE`) are read by `RrdState::open` and updated by
+/// `rrrdb::update` with the same observable result as `rrdtool update`. The
+/// starting file is copied so both update paths begin from identical bytes
+/// (including `cur_row`), and the version header is preserved.
+#[test]
+fn foreign_oracle_files_are_read_and_updated_for_all_ds_types() {
+    struct Case {
+        tag: &'static str,
+        ds: &'static [&'static str],
+        updates: &'static [(i64, &'static str)],
+        ds_types: &'static [DsType],
+        version: &'static [u8; 5],
+    }
+    let cases = [
+        Case {
+            tag: "gauge",
+            ds: &["DS:g:GAUGE:600:U:U"],
+            updates: &[(10, "1.5"), (20, "2.5"), (30, "U"), (40, "4")],
+            ds_types: &[DsType::Gauge],
+            version: b"0003\0",
+        },
+        Case {
+            tag: "derive",
+            ds: &["DS:d:DERIVE:600:U:U"],
+            updates: &[
+                (10, "100"),
+                (20, "150"),
+                (30, "U"),
+                (40, "200"),
+                (50, "250"),
+            ],
+            ds_types: &[DsType::Derive],
+            version: b"0003\0",
+        },
+        Case {
+            tag: "absolute",
+            ds: &["DS:a:ABSOLUTE:600:U:U"],
+            updates: &[(10, "100"), (20, "200"), (30, "U"), (40, "50")],
+            ds_types: &[DsType::Absolute],
+            version: b"0003\0",
+        },
+        Case {
+            tag: "dderive",
+            ds: &["DS:dd:DDERIVE:600:U:U"],
+            updates: &[
+                (10, "1.5"),
+                (20, "2.25"),
+                (30, "-0.5"),
+                (40, "U"),
+                (50, "3.75"),
+            ],
+            ds_types: &[DsType::DDerive],
+            version: b"0005\0",
+        },
+        Case {
+            tag: "counter",
+            ds: &["DS:c:COUNTER:600:U:U"],
+            updates: &[
+                (10, "1000"),
+                (20, "1500"),
+                (30, "100"),
+                (40, "U"),
+                (50, "200"),
+            ],
+            ds_types: &[DsType::Counter],
+            version: b"0003\0",
+        },
+        Case {
+            tag: "dcounter",
+            ds: &["DS:dc:DCOUNTER:600:U:U"],
+            updates: &[
+                (10, "10.5"),
+                (20, "12.25"),
+                (30, "12"),
+                (40, "-5"),
+                (50, "U"),
+                (60, "-4.5"),
+            ],
+            ds_types: &[DsType::DCounter],
+            version: b"0005\0",
+        },
+        Case {
+            tag: "compute",
+            ds: &["DS:a:GAUGE:600:U:U", "DS:c:COMPUTE:a,2,*"],
+            updates: &[(10, "3"), (20, "4"), (30, "U"), (40, "5")],
+            ds_types: &[DsType::Gauge, DsType::Compute],
+            version: b"0003\0",
+        },
+        Case {
+            tag: "all_types",
+            ds: &[
+                "DS:g:GAUGE:600:U:U",
+                "DS:d:DERIVE:600:U:U",
+                "DS:a:ABSOLUTE:600:U:U",
+                "DS:dd:DDERIVE:600:U:U",
+                "DS:c:COUNTER:600:U:U",
+                "DS:dc:DCOUNTER:600:U:U",
+                "DS:sum:COMPUTE:g,2,*",
+            ],
+            updates: &[
+                (10, "3:100:50:1.5:1000:10.5"),
+                (20, "4:120:60:2.0:1200:11"),
+                (30, "U:U:U:U:U:U"),
+                (40, "5:150:70:2.5:100:12"),
+            ],
+            ds_types: &[
+                DsType::Gauge,
+                DsType::Derive,
+                DsType::Absolute,
+                DsType::DDerive,
+                DsType::Counter,
+                DsType::DCounter,
+                DsType::Compute,
+            ],
+            version: b"0005\0",
+        },
+    ];
+
+    for case in cases {
+        let dir = temp_dir("p50", &format!("foreign_{}", case.tag));
+        let source = dir.path().join("source.rrd");
+        let mut args = vec![
+            "create".to_string(),
+            source.to_str().unwrap().to_string(),
+            "--step".to_string(),
+            "10".to_string(),
+            "--start".to_string(),
+            BASE.to_string(),
+        ];
+        for ds in case.ds {
+            args.push((*ds).to_string());
+        }
+        args.push("RRA:AVERAGE:0.5:1:100".to_string());
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        rrdtool(&arg_refs);
+
+        let source_bytes = std::fs::read(&source).unwrap();
+        assert_eq!(
+            &source_bytes[4..9],
+            case.version,
+            "{}: oracle source version",
+            case.tag
+        );
+        let oracle = dir.path().join("oracle_updated.rrd");
+        let ours = dir.path().join("crate_updated.rrd");
+        std::fs::write(&oracle, &source_bytes).unwrap();
+        std::fs::write(&ours, &source_bytes).unwrap();
+
+        let state = RrdState::open(&ours).unwrap();
+        let types: Vec<DsType> = state.ds_defs.iter().map(|d| d.ds_type).collect();
+        assert_eq!(types, case.ds_types, "{}: read DS types", case.tag);
+        for (ds_def, ds_type) in state.ds_defs.iter().zip(case.ds_types) {
+            if *ds_type == DsType::Compute {
+                assert!(
+                    ds_def.expression.is_some(),
+                    "{}: COMPUTE expression must be validated on read",
+                    case.tag
+                );
+            }
+        }
+
+        let mut end = BASE;
+        for &(offset, values) in case.updates {
+            let ts = BASE + offset;
+            end = ts;
+            rrdtool(&[
+                "update",
+                oracle.to_str().unwrap(),
+                &format!("{ts}:{values}"),
+            ]);
+            let update_values: Vec<UpdateValue> = values
+                .split(':')
+                .map(|v| {
+                    if v == "U" {
+                        UpdateValue::Unknown
+                    } else {
+                        UpdateValue::Value(v.parse().unwrap())
+                    }
+                })
+                .collect();
+            update(&ours, Timestamp::At(ts), &update_values).unwrap();
+        }
+
+        let ctx_info = format!("foreign {} info", case.tag);
+        assert_info_eq(&oracle, &ours, &ctx_info);
+        let ctx_fetch = format!("foreign {} fetch", case.tag);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, end + 20, 10, &ctx_fetch);
+        let updated = std::fs::read(&ours).unwrap();
+        assert_eq!(
+            &updated[4..9],
+            case.version,
+            "{}: updated file version",
+            case.tag
+        );
+        assert_eq!(RrdState::open(&ours).unwrap().last_up, end);
+    }
 }

@@ -118,13 +118,13 @@ normal signed difference. `DDERIVE` always uses the signed double difference
 RRDtool 1.11.0 `rrd_create.c` stamps any file containing `DCOUNTER` or
 `DDERIVE` as format version `0005` (`RRD_VERSION5`); the on-disk layout is
 identical to version `0003` (`rrd_open.c` only branches on versions below
-`0003` and rejects versions above `0005`). The crate targets `0003`
+`0003` and rejects versions above `0005`). The crate writes `0003`
 (ADR-0001, ADR-0002): RRDtool reads, updates and fetches crate `0003`
 `DCOUNTER` and `DDERIVE` files identically, and the vendored `javascriptrrd`
-accepts
-`0003` but rejects `0005`. Differential tests strip `rrd_version` for
-`DCOUNTER` and `DDERIVE` scenarios (accepted difference #6 in
-`docs/differential-tests.md`).
+accepts `0003` but rejects `0005`. The reader accepts both `0003` and foreign
+`0005` files; `update` preserves the version header. Differential tests strip
+`rrd_version` for `DCOUNTER` and `DDERIVE` scenarios (accepted difference #6
+in `docs/differential-tests.md`).
 
 ## Non-positive `start`
 

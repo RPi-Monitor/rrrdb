@@ -1,8 +1,9 @@
 //! P40 — integration tests for reading and validating an existing RRD file:
 //! `RrdState::open` / `RrdState::from_bytes` must accept files produced by
-//! `create` and reject, with `Error::CorruptFile`, any file that is not a
-//! complete, consistent version-`0003` RRD image (bad magic/version, header
-//! truncated at any boundary, invalid indices, wrong length).
+//! `create` and foreign version-`0005` files, and reject, with
+//! `Error::CorruptFile`, any file that is not a complete, consistent
+//! version-`0003` or `0005` RRD image (bad magic/version, header truncated
+//! at any boundary, invalid indices, wrong length).
 
 use std::path::Path;
 
@@ -135,6 +136,20 @@ fn open_rejects_a_file_with_a_bad_version() {
     std::fs::write(&path, &bytes).unwrap();
     let err = RrdState::open(&path).unwrap_err();
     assert!(matches!(err, Error::CorruptFile(_)), "got {err:?}");
+}
+
+#[test]
+fn open_accepts_a_foreign_version_0005_file() {
+    let dir = temp_dir("p40_it", "version0005");
+    let path = dir.path().join("min.rrd");
+    create_det(&minimal_spec(&path)).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[4..9].copy_from_slice(b"0005\0");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.ds_cnt, 1);
+    assert_eq!(st.ds_defs[0].ds_type, DsType::Gauge);
 }
 
 #[test]

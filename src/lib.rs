@@ -9,8 +9,10 @@
 //!
 //! ## Supported perimeter
 //!
-//! - **Format**: standard RRD version `0003` only, as read by RRDtool 1.11.0
-//!   (test oracle) and the `javascriptrrd` reader embedded in RPi-Monitor 2.13
+//! - **Format**: writes standard RRD version `0003` and reads/updates foreign
+//!   `0003` and `0005` files (RRDtool stamps `DCOUNTER`/`DDERIVE` files as
+//!   `0005` with the identical layout), as read by RRDtool 1.11.0 (test
+//!   oracle) and the `javascriptrrd` reader embedded in RPi-Monitor 2.13
 //!   (ADR-0001, ADR-0002). Other format versions and big-endian hosts are
 //!   rejected (big-endian at compile time).
 //! - **Data source types**: all seven RRDtool types are represented in

@@ -21,14 +21,14 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/format.rs:446` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, [`testing-strategy.md`](testing-strategy.md) §6). |
-| `src/format.rs:744` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
+| `src/format.rs:457` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, [`testing-strategy.md`](testing-strategy.md) §6). |
+| `src/format.rs:753` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
 
 ### `src/lib.rs`
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/lib.rs:518` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+| `src/lib.rs:550` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
 
 ### `src/pdp.rs`
 
@@ -46,7 +46,7 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/update.rs:388` | `live_head_off + TIME_T_SIZE` → `live_head_off - TIME_T_SIZE` in `apply_plan_to_bytes` | The minus target is the last `par[9]` of the last `rra_def` (8 bytes before `live_head` on 64-bit, 4 bytes on 32-bit), already `0.0` at create and never modified by an update. Writing zeroes there leaves the bytes unchanged and `last_up_usec` stays `0`. |
+| `src/update.rs:422` | `live_head_off + TIME_T_SIZE` → `live_head_off - TIME_T_SIZE` in `apply_plan_to_bytes` | The minus target is the last `par[9]` of the last `rra_def` (8 bytes before `live_head` on 64-bit, 4 bytes on 32-bit), already `0.0` at create and never modified by an update. Writing zeroes there leaves the bytes unchanged and `last_up_usec` stays `0`. |
 
 ### `src/rra.rs`
 

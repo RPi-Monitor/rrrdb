@@ -518,6 +518,8 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 /// atomic `rename`, so the file at `path` is always either the complete
 /// previous state or the complete new state: a ring pointer is never
 /// advanced without its CDP data, because both live in the same image.
+/// The file prefix (magic, version, `float_cookie`) is not rewritten, so a
+/// foreign version-`0005` file keeps that version after an update.
 /// Any error before the rename (read, validation, planning, temp-file
 /// creation, write, fsync, rename) leaves the original file untouched
 /// and removes the temporary file, so the file stays a valid RRD and the

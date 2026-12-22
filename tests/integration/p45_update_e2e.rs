@@ -6,7 +6,7 @@
 
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use crate::common::{assert_fetch_eq, differential_fetch};
-use crate::common::{create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
+use crate::common::{create_det, parse_fetch, rrdtool, spec_single_ds, spec_with_rras, temp_dir};
 use rrrdb::{
     update, ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue,
 };
@@ -77,6 +77,41 @@ fn e2e_sequence_of_updates() {
     let off = st.layout.data_off + 3 * 8;
     let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
     assert!(v.is_nan(), "row 3 must be NaN");
+}
+
+#[test]
+fn e2e_update_foreign_version_0005_preserves_version_and_integrity() {
+    let dir = temp_dir("p45_it", "foreign_0005");
+    let path = dir.path().join("x.rrd");
+    let base = 1_700_000_000i64;
+    create_det(&spec_single_ds(
+        &path,
+        base,
+        10,
+        DataSourceSpec::input("dcnt", DsType::DCounter, 600, None, None),
+    ))
+    .unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[4..9].copy_from_slice(b"0005\0");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.ds_defs[0].ds_type, DsType::DCounter);
+
+    let err = update(&path, Timestamp::At(base), &[UpdateValue::Value(1.0)]).unwrap_err();
+    assert!(
+        matches!(err, rrrdb::Error::InvalidTimestamp(_)),
+        "got {err:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(10.0)]).unwrap();
+    update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(10.5)]).unwrap();
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(&after[4..9], b"0005\0");
+    let st = RrdState::open(&path).unwrap();
+    assert_eq!(st.last_up, base + 20);
+    assert_eq!(st.pdp_preps[0].last_ds, "10.5");
 }
 
 // P64 A10/TA-5: the e2e scenarios ring-wraparound, time-jump, pdp_cnt=3 and
