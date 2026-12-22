@@ -186,7 +186,14 @@ The vendored `javascriptrrd` (`tests/fixtures/javascriptrrd/rrdFile.js`):
 
 - **DS type**: `RRDDS.prototype.getType()` returns the `dst[20]` string
   as-is. It does **not** validate, filter, or reject any DS type — all
-  seven types are exposed to the caller.
+  seven types are exposed to the caller. P51 runs the full reader path over
+  crate-produced files for every type, with each ring element matching
+  `rrdtool fetch` (`docs/javascriptrrd-compat.md`).
+- **COMPUTE min/max**: `getMin()`/`getMax()` read `par[1]`/`par[2]` at fixed
+  offsets (`ds_def + 48`/`+ 56`). For `COMPUTE` those bytes hold RPN nodes,
+  so the reader returns their double reinterpretation (zero-exponent bytes
+  become `0.0`) instead of `NaN`. The RPi-Monitor perimeter never uses
+  `COMPUTE`.
 - **CF names**: the header comment states *"Only AVERAGE,MAXIMUM,MINIMUM
   and LAST consolidation functions are supported. For all others, the
   behaviour is at the moment undefined."* Holt-Winters CFs

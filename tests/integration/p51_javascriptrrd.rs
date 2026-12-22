@@ -15,6 +15,11 @@
 //!   the same file (oracle). Ring row `r` (0 = oldest) has timestamp
 //!   `floor(last_up / rra_step) * rra_step - (rows - 1 - r) * rra_step`.
 //!
+//! Scenarios cover the RPi-Monitor perimeter (`GAUGE`, `DERIVE`) and every
+//! other DS type (`ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`),
+//! proving that the reader ignores `dst` rather than rejecting unknown types
+//! (accepted difference, see `docs/javascriptrrd-compat.md`).
+//!
 //! Like P50, this suite shells out to host tools (`node`, `rrdtool`) and is
 //! skipped on the i686 measurement proxy, which has no `rrdtool` binary.
 //! `node` and `rrdtool` are test-only tools: the crate itself has no
@@ -28,8 +33,8 @@ use crate::common::{
     assert_approx_eq, ds_spec, parse_fetch_multi, rrdtool, temp_dir, BASE, RPI_MONITOR_RRAS,
 };
 use rrrdb::{
-    update, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp,
-    UpdateValue,
+    update, ArchiveSpec, ComputeExpression, ConsolidationFunction, CreateSpec, DataSourceSpec,
+    DsType, Timestamp, UpdateValue,
 };
 
 /// Native C `unsigned long` width of this target (P64 A16/CA-3: `ULONG_SIZE`
@@ -177,14 +182,26 @@ fn check_file(
             "{ctx}: ds[{i}].type"
         );
         let mn = js.f64(&format!("ds[{i}].min"));
-        match ds.min() {
-            None => assert!(mn.is_nan(), "{ctx}: ds[{i}].min should be unknown"),
-            Some(v) => assert_approx_eq(mn, v, &format!("{ctx}: ds[{i}].min")),
-        }
         let mx = js.f64(&format!("ds[{i}].max"));
-        match ds.max() {
-            None => assert!(mx.is_nan(), "{ctx}: ds[{i}].max should be unknown"),
-            Some(v) => assert_approx_eq(mx, v, &format!("{ctx}: ds[{i}].max")),
+        if matches!(ds, DataSourceSpec::Compute { .. }) {
+            // javascriptrrd has no COMPUTE-specific parsing: `getMin` and
+            // `getMax` blindly read the doubles at `par[1]`/`par[2]`
+            // (ds_def + 48/+56), which for COMPUTE hold RPN node bytes.
+            // With the short expressions used by the scenarios the high
+            // bytes are zero, so its `getDoubleAt` returns 0.0. This is an
+            // accepted reader behaviour (docs/javascriptrrd-compat.md), not
+            // a DS bound: COMPUTE has none on disk.
+            assert_eq!(mn, 0.0, "{ctx}: ds[{i}].min (COMPUTE RPN bytes)");
+            assert_eq!(mx, 0.0, "{ctx}: ds[{i}].max (COMPUTE RPN bytes)");
+        } else {
+            match ds.min() {
+                None => assert!(mn.is_nan(), "{ctx}: ds[{i}].min should be unknown"),
+                Some(v) => assert_approx_eq(mn, v, &format!("{ctx}: ds[{i}].min")),
+            }
+            match ds.max() {
+                None => assert!(mx.is_nan(), "{ctx}: ds[{i}].max should be unknown"),
+                Some(v) => assert_approx_eq(mx, v, &format!("{ctx}: ds[{i}].max")),
+            }
         }
     }
 
@@ -350,4 +367,163 @@ fn p51_unknown_and_ring_rotation() {
     let last_up = apply_updates(&file, &updates);
 
     check_file(&file, 10, &dss, &rras, last_up, "rotation");
+}
+
+/// `ABSOLUTE` DS: values are divided by elapsed time; min bound on the
+/// rate, mixed known/unknown updates.
+#[test]
+fn p51_absolute_ds() {
+    let dir = temp_dir("p51", "absolute");
+    let file = dir.path().join("abs.rrd");
+    let dss = vec![ds_spec("abs", DsType::Absolute, 600, Some(0.0), None)];
+    let rras = [(1u64, 20u64), (3, 10)];
+    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+
+    let mut updates = Vec::new();
+    for i in 1..=30i64 {
+        let ts = BASE + 10 * i;
+        let v = if i == 9 || i == 23 {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value((i as f64 * 37.0) % 240.0 + 20.0)
+        };
+        updates.push((ts, vec![v]));
+    }
+    let last_up = apply_updates(&file, &updates);
+
+    check_file(&file, 10, &dss, &rras, last_up, "absolute");
+}
+
+/// `DDERIVE` DS: fractional and decreasing/increasing double-precision
+/// differences with unknown updates.
+#[test]
+fn p51_dderive_ds() {
+    let dir = temp_dir("p51", "dderive");
+    let file = dir.path().join("dd.rrd");
+    let dss = vec![ds_spec("dd", DsType::DDerive, 600, None, None)];
+    let rras = [(1u64, 20u64), (2, 12)];
+    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+
+    let mut updates = Vec::new();
+    for i in 1..=30i64 {
+        let ts = BASE + 10 * i;
+        let v = if i == 6 || i == 19 {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value(100.0 + (i as f64 * 2.75) % 17.0 - i as f64 * 0.5)
+        };
+        updates.push((ts, vec![v]));
+    }
+    let last_up = apply_updates(&file, &updates);
+
+    check_file(&file, 10, &dss, &rras, last_up, "dderive");
+}
+
+/// `COUNTER` DS: integer readings crossing the 32-bit wrap (overflow
+/// addend), min bound on the rate and unknown updates.
+#[test]
+fn p51_counter_ds() {
+    let dir = temp_dir("p51", "counter");
+    let file = dir.path().join("cnt.rrd");
+    let dss = vec![ds_spec("cnt", DsType::Counter, 600, Some(0.0), None)];
+    let rras = [(1u64, 20u64), (4, 8)];
+    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+
+    let mut raw = 4_294_966_000u64;
+    let mut updates = Vec::new();
+    for i in 1..=30i64 {
+        let ts = BASE + 10 * i;
+        let v = if i == 12 || i == 25 {
+            UpdateValue::Unknown
+        } else {
+            if i == 10 {
+                raw = 100;
+            } else {
+                raw += i as u64 * 10;
+            }
+            UpdateValue::Value(raw as f64)
+        };
+        updates.push((ts, vec![v]));
+    }
+    let last_up = apply_updates(&file, &updates);
+
+    check_file(&file, 10, &dss, &rras, last_up, "counter");
+}
+
+/// `DCOUNTER` DS: fractional signed readings, direction changes and
+/// unknown updates.
+#[test]
+fn p51_dcounter_ds() {
+    let dir = temp_dir("p51", "dcounter");
+    let file = dir.path().join("dcnt.rrd");
+    let dss = vec![ds_spec("dcnt", DsType::DCounter, 600, None, None)];
+    let rras = [(1u64, 20u64), (3, 10)];
+    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+
+    let mut updates = Vec::new();
+    for i in 1..=30i64 {
+        let ts = BASE + 10 * i;
+        let v = if i == 11 || i == 24 {
+            UpdateValue::Unknown
+        } else if i <= 10 {
+            UpdateValue::Value(50.0 + i as f64 * 1.5)
+        } else if i <= 20 {
+            UpdateValue::Value(-10.0 - i as f64 * 2.25)
+        } else {
+            UpdateValue::Value(20.0 + i as f64 * 1.25)
+        };
+        updates.push((ts, vec![v]));
+    }
+    let last_up = apply_updates(&file, &updates);
+
+    check_file(&file, 10, &dss, &rras, last_up, "dcounter");
+}
+
+/// `COMPUTE` DS (sum and comparison over two input DS): only the input DS
+/// receive update values; unknown propagation is exercised on both.
+#[test]
+fn p51_compute_ds() {
+    let dir = temp_dir("p51", "compute");
+    let file = dir.path().join("comp.rrd");
+    let dss = vec![
+        ds_spec("a", DsType::Gauge, 600, None, None),
+        ds_spec("b", DsType::Gauge, 600, Some(0.0), Some(100.0)),
+        DataSourceSpec::compute(
+            "sum",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::Add,
+            ],
+        ),
+        DataSourceSpec::compute(
+            "flag",
+            vec![
+                ComputeExpression::DataSource("a".into()),
+                ComputeExpression::DataSource("b".into()),
+                ComputeExpression::GreaterThan,
+            ],
+        ),
+    ];
+    let rras = [(1u64, 20u64), (3, 10)];
+    rrrdb::create(&spec(&file, 10, dss.clone(), &rras)).unwrap();
+
+    let mut updates = Vec::new();
+    for i in 1..=30i64 {
+        let ts = BASE + 10 * i;
+        let a = if i == 8 || i == 21 {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value((i as f64 * 7.0) % 50.0 + 10.0)
+        };
+        let b = if i == 18 {
+            UpdateValue::Unknown
+        } else {
+            UpdateValue::Value((i as f64 * 5.0) % 30.0 + 5.0)
+        };
+        updates.push((ts, vec![a, b]));
+    }
+    let last_up = apply_updates(&file, &updates);
+
+    check_file(&file, 10, &dss, &rras, last_up, "compute");
 }
