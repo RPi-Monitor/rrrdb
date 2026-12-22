@@ -30,7 +30,7 @@ pub fn base_image() -> &'static [u8] {
             path: path.clone(),
             start: Timestamp::At(1_700_000_000),
             step: 10,
-            data_sources: vec![DataSourceSpec {
+            data_sources: vec![DataSourceSpec::Input {
                 name: "value".into(),
                 ds_type: DsType::Gauge,
                 heartbeat: 600,

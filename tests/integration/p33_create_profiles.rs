@@ -25,7 +25,7 @@ fn rpi_monitor_spec(path: &Path) -> CreateSpec {
         path: path.to_path_buf(),
         start: Timestamp::At(10),
         step: 10,
-        data_sources: vec![DataSourceSpec {
+        data_sources: vec![DataSourceSpec::Input {
             name: "value".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,
@@ -52,7 +52,7 @@ fn single_rra_spec(path: &Path, pdp_per_cdp: u64, rows: u64) -> CreateSpec {
         path: path.to_path_buf(),
         start: Timestamp::At(10),
         step: 10,
-        data_sources: vec![DataSourceSpec {
+        data_sources: vec![DataSourceSpec::Input {
             name: "value".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,
@@ -74,8 +74,7 @@ fn single_rra_spec(path: &Path, pdp_per_cdp: u64, rows: u64) -> CreateSpec {
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 fn derive_spec(path: &Path) -> CreateSpec {
     let mut spec = rpi_monitor_spec(path);
-    spec.data_sources[0].ds_type = DsType::Derive;
-    spec.data_sources[0].min = Some(0.0);
+    spec.data_sources[0] = DataSourceSpec::input("value", DsType::Derive, 600, Some(0.0), None);
     spec
 }
 

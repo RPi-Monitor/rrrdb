@@ -170,7 +170,7 @@ fn fuzz_spec_validate_never_panics() {
                     Some(f64::from_bits(rng.next_u64()))
                 }
             };
-            data_sources.push(DataSourceSpec {
+            data_sources.push(DataSourceSpec::Input {
                 name,
                 ds_type,
                 heartbeat: rng.next_u64(),

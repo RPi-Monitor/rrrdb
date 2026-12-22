@@ -7,7 +7,9 @@
 #[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]
 use crate::common::{assert_fetch_eq, differential_fetch};
 use crate::common::{create_det, parse_fetch, rrdtool, spec_with_rras, temp_dir};
-use rrrdb::{update, ConsolidationFunction, RrdState, Timestamp, UpdateValue};
+use rrrdb::{
+    update, ConsolidationFunction, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue,
+};
 
 // ============================================================================
 // Scénarios complets (create → update → relecture)
@@ -385,7 +387,7 @@ fn differential_heartbeat_exceeded() {
         10,
         vec![(ConsolidationFunction::Average, 0.5, 1, 10)],
     );
-    s.data_sources[0].heartbeat = 20;
+    s.data_sources[0] = DataSourceSpec::input("value", DsType::Gauge, 20, None, None);
     s.overwrite = true;
     create_det(&s).unwrap();
 

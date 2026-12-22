@@ -182,6 +182,8 @@ pub(crate) enum FormatError {
     BadVersion([u8; 5]),
     /// The `float_cookie` double does not match [`FLOAT_COOKIE`].
     BadFloatCookie(f64),
+    /// COMPUTE RPN node area has no OP_END terminator.
+    BadComputeRpn,
     /// A fixed-length string field does not fit.
     StringTooLong {
         /// Length of the input string in bytes.
@@ -209,6 +211,7 @@ impl fmt::Display for FormatError {
                 )
             }
             FormatError::BadFloatCookie(c) => write!(f, "bad float cookie: {c}"),
+            FormatError::BadComputeRpn => write!(f, "COMPUTE RPN expression has no terminator"),
             FormatError::StringTooLong { len, max } => {
                 write!(f, "string too long: {len} > {max} bytes")
             }
@@ -595,6 +598,15 @@ pub(crate) struct DsDef {
     pub min: f64,
     /// Upper bound (NaN = `U`).
     pub max: f64,
+    /// Compact RRDtool RPN nodes for a COMPUTE DS (including OP_END).
+    pub rpn: Option<Vec<RpnNode>>,
+}
+
+/// RRDtool `rpn_cdefds_t`: one-byte operator, one padding byte, signed-short value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RpnNode {
+    pub op: u8,
+    pub value: i16,
 }
 
 impl DsDef {
@@ -616,13 +628,31 @@ impl DsDef {
             heartbeat,
             min,
             max,
+            rpn: None,
         })
+    }
+
+    pub(crate) fn with_rpn(mut self, rpn: Vec<RpnNode>) -> Self {
+        let mut nodes = rpn;
+        nodes.push(RpnNode { op: 32, value: 0 });
+        self.rpn = Some(nodes);
+        self
     }
 
     pub(crate) fn write_to<W: Write>(&self, w: &mut AlignedWriter<W>) -> Result<(), Error> {
         w.pad_to(Self::ALIGN)?;
         w.write_bytes(self.name.as_bytes())?;
         w.write_bytes(self.dst.as_bytes())?;
+        if let Some(nodes) = &self.rpn {
+            for node in nodes.iter().take(20) {
+                w.write_bytes(&[node.op, 0])?;
+                w.write_bytes(&node.value.to_le_bytes())?;
+            }
+            for _ in nodes.len()..20 {
+                w.write_bytes(&[0; 4])?;
+            }
+            return Ok(());
+        }
         w.write_ulong(self.heartbeat)?; // par[0]: native unsigned long
                                         // par[0] is a `unival` union: it occupies DOUBLE_SIZE bytes even when
                                         // the ulong is only ULONG_SIZE (4 on 32-bit targets).
@@ -639,6 +669,33 @@ impl DsDef {
         r.pad_to(Self::ALIGN)?;
         let name = r.read_fixed_str::<DS_NAM_LEN>()?;
         let dst = r.read_fixed_str::<DST_LEN>()?;
+        let is_compute = dst.as_str() == Some("COMPUTE");
+        if is_compute {
+            let bytes = r.read_bytes(PAR_COUNT * DOUBLE_SIZE)?;
+            let mut rpn = Vec::new();
+            let mut terminated = false;
+            for node in bytes.chunks_exact(4) {
+                let op = node[0];
+                if op == 32 {
+                    // RRDtool OP_END
+                    terminated = true;
+                    break;
+                }
+                let value = i16::from_le_bytes([node[2], node[3]]);
+                rpn.push(RpnNode { op, value });
+            }
+            if !terminated {
+                return Err(FormatError::BadComputeRpn);
+            }
+            return Ok(Self {
+                name,
+                dst,
+                heartbeat: 1,
+                min: f64::NAN,
+                max: f64::NAN,
+                rpn: Some(rpn),
+            });
+        }
         let heartbeat = r.read_ulong()?; // par[0]: native unsigned long
         r.pad_to(DOUBLE_SIZE)?; // unival union: skip to the next 8-byte slot
         let min = r.read_double()?; // par[1]
@@ -652,6 +709,7 @@ impl DsDef {
             heartbeat,
             min,
             max,
+            rpn: None,
         })
     }
 

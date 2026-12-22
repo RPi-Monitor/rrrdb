@@ -16,10 +16,8 @@
 //! - **Data source types**: all seven RRDtool types are represented in
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
 //!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
-//!   `DCOUNTER` and `DDERIVE` have PDP computation (ADR-0003); `COMPUTE` is
-//!   accepted by [`std::str::FromStr`] but rejected by
-//!   [`DataSourceSpec::validate`] with [`Error::UnsupportedDsType`], never
-//!   treated as `GAUGE`.
+//!   `DCOUNTER`, `DDERIVE` and `COMPUTE` have PDP computation (ADR-0003).
+//!   `COMPUTE` uses a typed RPN expression over earlier DS PDPs.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
 //!   ([`ConsolidationFunction`]).
 //! - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf
@@ -86,7 +84,7 @@
 //!     path: path.clone(),
 //!     start: Timestamp::At(1_700_000_000),
 //!     step: 10,
-//!     data_sources: vec![DataSourceSpec {
+//!     data_sources: vec![DataSourceSpec::Input {
 //!         name: "temperature".into(),
 //!         ds_type: DsType::Gauge,
 //!         heartbeat: 600,
@@ -201,8 +199,8 @@ mod update;
 // plus the file-reading API (P40). Engine modules are private; only the types
 // they expose through the contract's public signatures are re-exported.
 pub use api::{
-    ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, Timestamp, UpdateValue,
-    DS_NAME_MAX_LEN, MAX_FILE_SIZE,
+    ArchiveSpec, ComputeExpression, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
+    Timestamp, UpdateValue, DS_NAME_MAX_LEN, MAX_FILE_SIZE,
 };
 pub use error::Error;
 pub use format::FileLayout;
@@ -277,7 +275,7 @@ use format::{
 ///     path: path.clone(),
 ///     start: Timestamp::At(1_700_000_000),
 ///     step: 10,
-///     data_sources: vec![DataSourceSpec {
+///     data_sources: vec![DataSourceSpec::Input {
 ///         name: "temperature".into(),
 ///         ds_type: DsType::Gauge,
 ///         heartbeat: 600,
@@ -335,7 +333,7 @@ pub fn create(spec: &CreateSpec) -> Result<(), Error> {
 ///     path: path.clone(),
 ///     start: Timestamp::At(1_700_000_000),
 ///     step: 10,
-///     data_sources: vec![DataSourceSpec {
+///     data_sources: vec![DataSourceSpec::Input {
 ///         name: "value".into(),
 ///         ds_type: DsType::Gauge,
 ///         heartbeat: 600,
@@ -490,19 +488,51 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
     }
 
     let mut ds_defs = Vec::with_capacity(ds_cnt);
-    for ds in &spec.data_sources {
+    let mut ds_indices = std::collections::HashMap::new();
+    for (ds_idx, ds) in spec.data_sources.iter().enumerate() {
         // `None` bounds are stored as the oracle's NaN pattern (`U`).
-        let def = DsDef::new(
-            &ds.name,
-            ds.ds_type.as_str(),
-            ds.heartbeat,
-            ds.min.unwrap_or(NAN_UNKNOWN),
-            ds.max.unwrap_or(NAN_UNKNOWN),
+        let mut def = DsDef::new(
+            ds.name(),
+            ds.ds_type().as_str(),
+            ds.heartbeat().unwrap_or(1),
+            ds.min().unwrap_or(NAN_UNKNOWN),
+            ds.max().unwrap_or(NAN_UNKNOWN),
         )
         // P64 A16/CA-4: internal invariant — validate() already checked the
         // DS name length/charset; reaching this means validate() was bypassed.
         .map_err(|e| Error::InternalInvariant(e.to_string()))?;
+        if let Some(program) = ds.expression() {
+            let mut rpn = Vec::with_capacity(program.len());
+            for node in program {
+                let (op, value) = match node {
+                    ComputeExpression::DataSource(name) => {
+                        let index = ds_indices.get(name.as_str()).copied().ok_or_else(|| {
+                            Error::InternalInvariant(format!(
+                                "validated COMPUTE source '{name}' disappeared"
+                            ))
+                        })?;
+                        (
+                            1,
+                            i16::try_from(index).map_err(|_| {
+                                Error::InternalInvariant("COMPUTE DS index exceeds i16".into())
+                            })?,
+                        )
+                    }
+                    ComputeExpression::Constant(value) => (0, *value),
+                    ComputeExpression::Add => (8, 0),
+                    ComputeExpression::Subtract => (10, 0),
+                    ComputeExpression::Multiply => (11, 0),
+                    ComputeExpression::Divide => (12, 0),
+                    ComputeExpression::GreaterThan => (22, 0),
+                    ComputeExpression::If => (25, 0),
+                    ComputeExpression::IsUnknown => (31, 0),
+                };
+                rpn.push(format::RpnNode { op, value });
+            }
+            def = def.with_rpn(rpn);
+        }
         ds_defs.push(def);
+        ds_indices.insert(ds.name(), ds_idx);
     }
     let mut rra_defs = Vec::with_capacity(rra_cnt);
     for rra in &spec.archives {
@@ -645,7 +675,7 @@ mod tests {
             path: path.to_path_buf(),
             start: Timestamp::At(1),
             step: 10,
-            data_sources: vec![DataSourceSpec {
+            data_sources: vec![DataSourceSpec::Input {
                 name: "value".into(),
                 ds_type: DsType::Gauge,
                 heartbeat: 600,
@@ -876,7 +906,13 @@ mod tests {
         let dir = test_dir("img_name");
         let path = dir.path().join("x.rrd");
         let mut spec = minimal_spec(&path);
-        spec.data_sources[0].name = "x".repeat(format::DS_NAM_LEN + 1);
+        spec.data_sources[0] = DataSourceSpec::input(
+            "x".repeat(format::DS_NAM_LEN + 1),
+            DsType::Gauge,
+            600,
+            None,
+            None,
+        );
         let err = build_image(&spec, 0, &[0]).unwrap_err();
         // P64 A16/CA-4: build_image bypassing validate() is an internal invariant.
         assert!(matches!(err, Error::InternalInvariant(_)));
@@ -892,6 +928,44 @@ mod tests {
         let err = build_image(&spec, 0, &[0]).unwrap_err();
         // P64 A16/CA-4: internal invariant, not caller input.
         assert!(matches!(err, Error::InternalInvariant(_)));
+    }
+
+    #[test]
+    fn build_image_reports_unvalidated_compute_references() {
+        let dir = test_dir("img_compute_ref");
+        let path = dir.path().join("x.rrd");
+        let mut missing = minimal_spec(&path);
+        missing.data_sources.push(DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::DataSource("missing".into())],
+        ));
+        assert!(matches!(
+            build_image(&missing, 0, &[0]),
+            Err(Error::InternalInvariant(message)) if message.contains("source 'missing' disappeared")
+        ));
+
+        let mut too_many = minimal_spec(&path);
+        too_many.data_sources.clear();
+        for index in 0..=i16::MAX as usize + 1 {
+            too_many.data_sources.push(DataSourceSpec::input(
+                format!("d{index}"),
+                DsType::Gauge,
+                600,
+                None,
+                None,
+            ));
+        }
+        too_many.data_sources.push(DataSourceSpec::compute(
+            "derived",
+            vec![ComputeExpression::DataSource(format!(
+                "d{}",
+                i16::MAX as usize + 1
+            ))],
+        ));
+        assert!(matches!(
+            build_image(&too_many, 0, &[0]),
+            Err(Error::InternalInvariant(message)) if message.contains("DS index exceeds i16")
+        ));
     }
 
     #[test]
@@ -916,7 +990,7 @@ mod tests {
         let dir = test_dir("multi");
         let path = dir.path().join("multi.rrd");
         let mut spec = minimal_spec(&path);
-        spec.data_sources.push(DataSourceSpec {
+        spec.data_sources.push(DataSourceSpec::Input {
             name: "other".into(),
             ds_type: DsType::Derive,
             heartbeat: 300,

@@ -17,7 +17,7 @@ fn spec_with_start(path: &Path, start: i64, step: u64) -> CreateSpec {
         path: path.to_path_buf(),
         start: Timestamp::At(start),
         step,
-        data_sources: vec![DataSourceSpec {
+        data_sources: vec![DataSourceSpec::Input {
             name: "value".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,

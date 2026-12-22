@@ -74,7 +74,7 @@ pub fn minimal_spec(path: &Path) -> CreateSpec {
         path: path.to_path_buf(),
         start: Timestamp::At(10),
         step: 10,
-        data_sources: vec![DataSourceSpec {
+        data_sources: vec![DataSourceSpec::Input {
             name: "value".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,
@@ -121,7 +121,7 @@ pub fn spec_with_rras(
         path: path.to_path_buf(),
         start: Timestamp::At(start),
         step,
-        data_sources: vec![DataSourceSpec {
+        data_sources: vec![DataSourceSpec::Input {
             name: "v".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,
@@ -175,7 +175,7 @@ pub fn ds_spec(
     min: Option<f64>,
     max: Option<f64>,
 ) -> DataSourceSpec {
-    DataSourceSpec {
+    DataSourceSpec::Input {
         name: name.into(),
         ds_type,
         heartbeat,

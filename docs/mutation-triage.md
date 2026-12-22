@@ -80,6 +80,8 @@ the mutation score as killed.
 | 2026-12-21 | Targeted `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/unknown.rs`, `src/update.rs` (#15) | 462 | 436 | 7 | 15 | 4 | 443/443 |
 | 2026-12-21 | Targeted `src/api.rs`, `src/unknown.rs` (#12) | 71 | 65 | 0 | 6 | 0 | 65/65 |
 | 2026-12-22 | Focused `DDERIVE` mutations in `src/api.rs`, `src/pdp.rs`, `src/unknown.rs`, `src/update.rs` (#13) | 44 | 41 | 0 | 3 | 0 | 41/41 |
+| 2026-12-22 | Focused COMPUTE validation/evaluation mutations in `src/api.rs`, `src/pdp.rs` (#17) | 64 | 62 | 0 | 2 | 0 | 62/62 |
+| 2026-12-22 | COMPUTE coverage follow-up mutations in changed lines of `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/reader.rs`, `src/update.rs` (#17) | 32 | 29 | 0 | 3 | 0 | 29/29 |
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible

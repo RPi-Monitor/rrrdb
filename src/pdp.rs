@@ -23,7 +23,7 @@
 //! The UNKNOWN decision table itself lives in [`crate::unknown`];
 //! [`compute_pdp_new`] delegates to it.
 
-use crate::api::UpdateValue;
+use crate::api::{ComputeExpression, UpdateValue};
 use crate::error::Error;
 use crate::format::{LAST_DS_LEN, NAN_UNKNOWN, PDP_UNKN_SEC_CNT, PDP_VAL};
 use crate::reader::{DsDefInfo, PdpPrepState};
@@ -36,6 +36,89 @@ pub struct PdpNew {
     pub pdp_new: f64,
     /// New `last_ds` string to store (`"U"` or the value's string form).
     pub last_ds: String,
+}
+
+/// Evaluates one validated COMPUTE RPN program against the same-step PDPs.
+pub(crate) fn compute_pdp(
+    expression: &[ComputeExpression],
+    ds_defs: &[DsDefInfo],
+    pdp_values: &[f64],
+) -> Result<f64, Error> {
+    let mut stack = Vec::with_capacity(expression.len());
+    for instruction in expression {
+        match instruction {
+            ComputeExpression::DataSource(name) => {
+                let index = ds_defs
+                    .iter()
+                    .position(|ds| ds.name == *name)
+                    .ok_or_else(|| {
+                        Error::InternalInvariant(format!(
+                            "missing validated COMPUTE source '{name}'"
+                        ))
+                    })?;
+                let value = pdp_values.get(index).copied().ok_or_else(|| {
+                    Error::InternalInvariant(format!("COMPUTE source '{name}' has no PDP yet"))
+                })?;
+                stack.push(value);
+            }
+            ComputeExpression::Constant(value) => stack.push(f64::from(*value)),
+            ComputeExpression::IsUnknown => {
+                let value = stack.last_mut().ok_or_else(compute_stack_underflow)?;
+                *value = f64::from(value.is_nan());
+            }
+            ComputeExpression::Add => {
+                let (left, right) = pop_compute_pair(&mut stack)?;
+                stack.push(left + right);
+            }
+            ComputeExpression::Subtract => {
+                let (left, right) = pop_compute_pair(&mut stack)?;
+                stack.push(left - right);
+            }
+            ComputeExpression::Multiply => {
+                let (left, right) = pop_compute_pair(&mut stack)?;
+                stack.push(left * right);
+            }
+            ComputeExpression::Divide => {
+                let (left, right) = pop_compute_pair(&mut stack)?;
+                stack.push(left / right);
+            }
+            ComputeExpression::GreaterThan => {
+                let (left, right) = pop_compute_pair(&mut stack)?;
+                stack.push(if left.is_nan() || right.is_nan() {
+                    f64::NAN
+                } else {
+                    f64::from(left > right)
+                });
+            }
+            ComputeExpression::If => {
+                let otherwise = pop_compute_value(&mut stack)?;
+                let then = pop_compute_value(&mut stack)?;
+                let condition = pop_compute_value(&mut stack)?;
+                stack.push(if condition.is_nan() || condition == 0.0 {
+                    otherwise
+                } else {
+                    then
+                });
+            }
+        }
+    }
+    stack
+        .pop()
+        .ok_or_else(|| Error::InternalInvariant("validated COMPUTE program has no result".into()))
+}
+
+fn compute_stack_underflow() -> Error {
+    Error::InternalInvariant("validated COMPUTE stack underflow".into())
+}
+
+fn pop_compute_value(stack: &mut Vec<f64>) -> Result<f64, Error> {
+    stack.pop().ok_or_else(compute_stack_underflow)
+}
+
+fn pop_compute_pair(stack: &mut Vec<f64>) -> Result<(f64, f64), Error> {
+    let right = pop_compute_value(stack)?;
+    let left = pop_compute_value(stack)?;
+    Ok((left, right))
 }
 
 /// Formats a raw submitted value as the shortest round-trip decimal string
@@ -438,6 +521,7 @@ mod tests {
 
     fn gauge_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "v".into(),
             ds_type: DsType::Gauge,
             heartbeat,
@@ -448,6 +532,7 @@ mod tests {
 
     fn derive_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "c".into(),
             ds_type: DsType::Derive,
             heartbeat,
@@ -458,6 +543,7 @@ mod tests {
 
     fn counter_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "cnt".into(),
             ds_type: DsType::Counter,
             heartbeat,
@@ -468,6 +554,7 @@ mod tests {
 
     fn dcounter_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "dcnt".into(),
             ds_type: DsType::DCounter,
             heartbeat,
@@ -478,6 +565,7 @@ mod tests {
 
     fn absolute_ds(heartbeat: u64, min: Option<f64>, max: Option<f64>) -> DsDefInfo {
         DsDefInfo {
+            expression: None,
             name: "abs".into(),
             ds_type: DsType::Absolute,
             heartbeat,
@@ -490,6 +578,65 @@ mod tests {
         PdpPrepState {
             last_ds: "U".into(),
             scratch: fresh_scratch(),
+        }
+    }
+
+    #[test]
+    fn compute_pdp_propagates_unknowns_and_reports_invalid_internal_state() {
+        let sources = [
+            gauge_ds(600, None, None),
+            DsDefInfo {
+                name: "w".into(),
+                ..gauge_ds(600, None, None)
+            },
+        ];
+        for values in [[f64::NAN, 2.0], [2.0, f64::NAN]] {
+            let result = super::compute_pdp(
+                &[
+                    ComputeExpression::DataSource("v".into()),
+                    ComputeExpression::DataSource("w".into()),
+                    ComputeExpression::GreaterThan,
+                ],
+                &sources,
+                &values,
+            )
+            .unwrap();
+            assert!(result.is_nan());
+        }
+
+        assert!(matches!(
+            super::compute_pdp(
+                &[ComputeExpression::DataSource("missing".into())],
+                &sources,
+                &[],
+            ),
+            Err(Error::InternalInvariant(message)) if message.contains("missing validated COMPUTE source")
+        ));
+        assert!(matches!(
+            super::compute_pdp(
+                &[ComputeExpression::DataSource("v".into())],
+                &sources,
+                &[],
+            ),
+            Err(Error::InternalInvariant(message)) if message.contains("has no PDP yet")
+        ));
+        for expression in [
+            vec![],
+            vec![ComputeExpression::IsUnknown],
+            vec![ComputeExpression::Add],
+            vec![ComputeExpression::Constant(1), ComputeExpression::Add],
+            vec![ComputeExpression::If],
+            vec![ComputeExpression::Constant(1), ComputeExpression::If],
+            vec![
+                ComputeExpression::Constant(1),
+                ComputeExpression::Constant(2),
+                ComputeExpression::If,
+            ],
+        ] {
+            assert!(matches!(
+                super::compute_pdp(&expression, &sources, &[1.0, 2.0]),
+                Err(Error::InternalInvariant(_))
+            ));
         }
     }
 

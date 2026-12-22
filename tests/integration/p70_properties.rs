@@ -57,7 +57,7 @@ fn gen_spec(rng: &mut Rng, path: &Path) -> (CreateSpec, i64) {
                 (None, Some(hi))
             }
         };
-        data_sources.push(DataSourceSpec {
+        data_sources.push(DataSourceSpec::Input {
             name: format!("ds{i}"),
             ds_type,
             heartbeat: rng.range(1, 3600),
@@ -156,11 +156,11 @@ fn prop_create_then_read_preserves_structure() {
             "{ctx}"
         );
         for (got, want) in state.ds_defs.iter().zip(&spec.data_sources) {
-            assert_eq!(got.name, want.name, "{ctx}");
-            assert_eq!(got.ds_type, want.ds_type, "{ctx}");
-            assert_eq!(got.heartbeat, want.heartbeat, "{ctx}");
-            assert_eq!(got.min, want.min, "{ctx}");
-            assert_eq!(got.max, want.max, "{ctx}");
+            assert_eq!(got.name, want.name(), "{ctx}");
+            assert_eq!(got.ds_type, want.ds_type(), "{ctx}");
+            assert_eq!(got.heartbeat, want.heartbeat().unwrap_or(1), "{ctx}");
+            assert_eq!(got.min, want.min(), "{ctx}");
+            assert_eq!(got.max, want.max(), "{ctx}");
         }
         for (got, want) in state.rra_defs.iter().zip(&spec.archives) {
             assert_eq!(got.cf, want.cf, "{ctx}");
@@ -296,7 +296,7 @@ fn prop_unknown_never_becomes_zero_in_ring_data() {
         let path = dir.path().join(format!("case_{case}.rrd"));
         let (mut spec, start) = gen_spec(&mut rng, &path);
         // Single GAUGE DS: the ring cells map 1:1 to the submitted values.
-        spec.data_sources = vec![DataSourceSpec {
+        spec.data_sources = vec![DataSourceSpec::Input {
             name: "v".into(),
             ds_type: DsType::Gauge,
             heartbeat: rng.range(1, 3600),

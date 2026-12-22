@@ -183,17 +183,25 @@ pub(crate) fn plan_update(
     values: &[UpdateValue],
 ) -> Result<UpdatePlan, Error> {
     let ds_cnt = state.ds_defs.len();
-    if values.len() != ds_cnt {
+    let input_ds_cnt = state
+        .ds_defs
+        .iter()
+        .filter(|ds| ds.ds_type != DsType::Compute)
+        .count();
+    if values.len() != input_ds_cnt {
         return Err(Error::InvalidSpec(format!(
-            "expected {ds_cnt} update values, got {}",
+            "expected {input_ds_cnt} update values (COMPUTE data sources are derived), got {}",
             values.len()
         )));
     }
 
     // Reject files with DS types lacking PDP computation.
     for ds in &state.ds_defs {
-        if !ds.ds_type.is_supported() {
-            return Err(Error::UnsupportedDsType(ds.ds_type.as_str().to_string()));
+        if ds.ds_type == DsType::Compute && ds.expression.is_none() {
+            return Err(Error::CorruptFile(format!(
+                "COMPUTE data source '{}' has no expression",
+                ds.name
+            )));
         }
     }
 
@@ -203,8 +211,15 @@ pub(crate) fn plan_update(
     // update_pdp_prep: pdp_new = rate * interval per DS, plus new last_ds.
     let mut pdp_new = Vec::with_capacity(ds_cnt);
     let mut last_dss = Vec::with_capacity(ds_cnt);
-    for (i, v) in values.iter().enumerate() {
-        let ds = &state.ds_defs[i];
+    let mut input_idx = 0;
+    for (i, ds) in state.ds_defs.iter().enumerate() {
+        if ds.ds_type == DsType::Compute {
+            pdp_new.push(f64::NAN);
+            last_dss.push(state.pdp_preps[i].last_ds.clone());
+            continue;
+        }
+        let v = &values[input_idx];
+        input_idx += 1;
         if let UpdateValue::Value(value) = v {
             match ds.ds_type {
                 DsType::Derive | DsType::Counter => validate_last_ds_value(&ds.name, *value)?,
@@ -230,6 +245,9 @@ pub(crate) fn plan_update(
     if resolved.elapsed_pdp_st == 0 {
         // simple_update: no step boundary crossed, no ring writes.
         for i in 0..ds_cnt {
+            if state.ds_defs[i].ds_type == DsType::Compute {
+                continue;
+            }
             pdp_preps[i] = pdp::simple_update(
                 &state.pdp_preps[i],
                 last_dss[i].clone(),
@@ -284,6 +302,11 @@ pub(crate) fn plan_update(
                         step,
                         open_pdp_new[i],
                     );
+                    let t = if let Some(expression) = &state.ds_defs[i].expression {
+                        pdp::compute_pdp(expression, &state.ds_defs, &pdp_temp)?
+                    } else {
+                        t
+                    };
                     pdp_temp.push(t);
                     pdp_preps[i] = st;
                 }
@@ -317,6 +340,11 @@ pub(crate) fn plan_update(
                 step,
                 pdp_new[i],
             );
+            let t = if let Some(expression) = &state.ds_defs[i].expression {
+                pdp::compute_pdp(expression, &state.ds_defs, &pdp_temp)?
+            } else {
+                t
+            };
             pdp_temp.push(t);
             pdp_preps[i] = st;
         }
@@ -533,7 +561,7 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 ///     path: path.clone(),
 ///     start: Timestamp::At(1_700_000_000),
 ///     step: 10,
-///     data_sources: vec![DataSourceSpec {
+///     data_sources: vec![DataSourceSpec::Input {
 ///         name: "temperature".into(),
 ///         ds_type: DsType::Gauge,
 ///         heartbeat: 600,
@@ -587,7 +615,7 @@ mod tests {
             path: path.to_path_buf(),
             start: Timestamp::At(1000),
             step: 10,
-            data_sources: vec![DataSourceSpec {
+            data_sources: vec![DataSourceSpec::Input {
                 name: "v".into(),
                 ds_type: DsType::Gauge,
                 heartbeat: 600,
@@ -631,7 +659,8 @@ mod tests {
         ));
         let path = dir.join("d.rrd");
         let mut spec = minimal_spec(&path);
-        spec.data_sources[0].ds_type = DsType::Derive;
+        spec.data_sources[0] =
+            crate::api::DataSourceSpec::input("v", DsType::Derive, 600, None, None);
         crate::create_with_cur_row(&spec, &[0]).unwrap();
         RrdState::open(&path).unwrap()
     }
@@ -646,7 +675,8 @@ mod tests {
         ));
         let path = dir.join("d.rrd");
         let mut spec = minimal_spec(&path);
-        spec.data_sources[0].ds_type = DsType::DCounter;
+        spec.data_sources[0] =
+            crate::api::DataSourceSpec::input("v", DsType::DCounter, 600, None, None);
         crate::create_with_cur_row(&spec, &[0]).unwrap();
         RrdState::open(&path).unwrap()
     }
@@ -700,13 +730,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_update_rejects_unsupported_ds_type() {
+    fn plan_update_rejects_compute_without_expression() {
         let mut st = minimal_state();
         st.ds_defs[0].ds_type = DsType::Compute;
         let res = resolved(1010, 10, 10);
-        let err = plan_update(&st, &res, &[UpdateValue::Value(1.0)]).unwrap_err();
+        let err = plan_update(&st, &res, &[]).unwrap_err();
         assert!(
-            matches!(err, Error::UnsupportedDsType(ref t) if t == "COMPUTE"),
+            matches!(err, Error::CorruptFile(ref m) if m.contains("no expression")),
             "got {err:?}"
         );
     }
@@ -907,7 +937,7 @@ mod tests {
         let dir = test_dir("multi");
         let path = dir.join("m.rrd");
         let mut spec = minimal_spec(&path);
-        spec.data_sources.push(DataSourceSpec {
+        spec.data_sources.push(DataSourceSpec::Input {
             name: "w".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,
@@ -983,7 +1013,7 @@ mod tests {
         let dir = test_dir("patch_multi");
         let path = dir.join("m.rrd");
         let mut spec = minimal_spec(&path);
-        spec.data_sources.push(DataSourceSpec {
+        spec.data_sources.push(DataSourceSpec::Input {
             name: "w".into(),
             ds_type: DsType::Gauge,
             heartbeat: 600,

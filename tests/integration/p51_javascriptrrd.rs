@@ -168,21 +168,21 @@ fn check_file(
     for (i, ds) in data_sources.iter().enumerate() {
         assert_eq!(
             js.get(&format!("ds[{i}].name")),
-            ds.name,
+            ds.name(),
             "{ctx}: ds[{i}].name"
         );
         assert_eq!(
             js.get(&format!("ds[{i}].type")),
-            ds.ds_type.as_str(),
+            ds.ds_type().as_str(),
             "{ctx}: ds[{i}].type"
         );
         let mn = js.f64(&format!("ds[{i}].min"));
-        match ds.min {
+        match ds.min() {
             None => assert!(mn.is_nan(), "{ctx}: ds[{i}].min should be unknown"),
             Some(v) => assert_approx_eq(mn, v, &format!("{ctx}: ds[{i}].min")),
         }
         let mx = js.f64(&format!("ds[{i}].max"));
-        match ds.max {
+        match ds.max() {
             None => assert!(mx.is_nan(), "{ctx}: ds[{i}].max should be unknown"),
             Some(v) => assert_approx_eq(mx, v, &format!("{ctx}: ds[{i}].max")),
         }
