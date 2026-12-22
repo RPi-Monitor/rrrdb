@@ -187,33 +187,34 @@ pub(crate) fn derive_diff(new: f64, last: f64) -> f64 {
     }
 }
 
-/// 2^32 - 1 as f64, the 32-bit counter wrap threshold (maximum 32-bit
-/// unsigned value). Probed against the RRDtool 1.11.0 oracle: the effective
-/// wrap adjustment is `2^32 - 1`, not `2^32`.
-pub(crate) const COUNTER_WRAP_32: f64 = 4294967295.0;
+/// First COUNTER overflow addend: `2^32 - 1` as f64. RRDtool 1.11.0
+/// adds it when `diff = new - last` is negative (maximum 32-bit unsigned
+/// value).
+pub(crate) const COUNTER_WRAP_32_ADDEND: f64 = 4294967295.0;
 
-/// 2^64 as f64, the 64-bit counter wrap threshold. (2^64-1 is not exactly
-/// representable as f64; 2^64 is a power of two and is exact.)
-pub(crate) const COUNTER_WRAP_64: f64 = 18446744073709551616.0;
+/// Second COUNTER overflow addend: `2^64 - 2^32` as f64. RRDtool 1.11.0
+/// adds it after the 32-bit addend when the difference is still negative
+/// (the two addends total `2^64 - 1`).
+pub(crate) const COUNTER_WRAP_64_ADDEND: f64 = 18446744069414584320.0;
 
-/// COUNTER difference with 32/64-bit wrap-around detection (RRDtool 1.11.0
-/// `update_pdp_prep`, COUNTER case).
+/// COUNTER difference with sequential 32/64-bit overflow addends (RRDtool
+/// 1.11.0 `update_pdp_prep`, COUNTER case).
 ///
-/// When `new >= last`, the diff is `new - last`. When `new < last`, the
-/// oracle tries a 32-bit wrap first (`new + (2^32-1) >= last`), then a 64-bit
-/// wrap (`new + 2^64 >= last`); if neither holds, the counter was reset
-/// and the result is NaN (unknown). The arithmetic is f64 throughout,
-/// matching the oracle's `double` semantics; no integer overflow is possible.
+/// The oracle computes `diff = new - last`, then if `diff < 0` adds
+/// `2^32 - 1`, and if it is still negative adds `2^64 - 2^32` (total
+/// adjustment `2^64 - 1`). There is no NaN reset: a decrease larger than both
+/// adjustments leaves a negative difference, which only becomes unknown when
+/// min/max bounds reject the negative rate. The arithmetic is f64 throughout,
+/// in the oracle's exact operation order.
 pub(crate) fn counter_diff(new: f64, last: f64) -> f64 {
-    if new >= last {
-        new - last
-    } else if new + COUNTER_WRAP_32 >= last {
-        new + COUNTER_WRAP_32 - last
-    } else if new + COUNTER_WRAP_64 >= last {
-        new + COUNTER_WRAP_64 - last
-    } else {
-        f64::NAN
+    let mut diff = new - last;
+    if diff < 0.0 {
+        diff += COUNTER_WRAP_32_ADDEND;
     }
+    if diff < 0.0 {
+        diff += COUNTER_WRAP_64_ADDEND;
+    }
+    diff
 }
 
 /// DCOUNTER difference (RRDtool 1.11.0 `update_pdp_prep`, DST_DCOUNTER
@@ -742,57 +743,54 @@ mod tests {
     }
 
     #[test]
-    fn counter_diff_32bit_wrap_detected() {
-        // v_prev = (2^32-1) - 96, v = 100 → 32-bit wrap detected
-        // diff = 100 + (2^32-1) - ((2^32-1) - 96) = 196
-        let result = counter_diff(100.0, COUNTER_WRAP_32 - 96.0);
+    fn counter_diff_32bit_overflow_addend_applied() {
+        // v_prev = (2^32-1) - 96, v = 100: diff = -((2^32-1) - 196),
+        // then the 32-bit addend yields 196.
+        let result = counter_diff(100.0, COUNTER_WRAP_32_ADDEND - 96.0);
         assert_eq!(result, 196.0);
     }
 
     #[test]
-    fn counter_diff_64bit_wrap_detected() {
-        // v_prev = 2^64, v = 2^32 → 64-bit wrap detected (32-bit wrap fails:
-        // 2^32 + (2^32-1) < 2^64). All values are exact multiples of the f64
-        // spacing near 2^64 (4096), so the arithmetic is exact.
-        // diff = 2^32 + 2^64 - 2^64 = 2^32
+    fn counter_diff_64bit_overflow_addend_applied() {
+        // v_prev = 2^64, v = 2^32: both addends apply in order, and the
+        // f64 rounding at 2^64 yields exactly 2^32 (oracle-verified).
         let result = counter_diff(4294967296.0, 18446744073709551616.0);
         assert_eq!(result, 4294967296.0);
-        // Zero after a large baseline (beyond the 32-bit range) still takes
-        // the 64-bit wrap branch: 0 + 2^64 >= last.
+        // Zero after a large baseline (beyond the 32-bit range) takes both
+        // addends; expected value probed on the oracle.
         let result = counter_diff(0.0, 8589934592.0);
-        assert_eq!(result, COUNTER_WRAP_64 - 8589934592.0);
+        assert_eq!(result, 18446744065119617024.0);
     }
 
     #[test]
-    fn counter_diff_reset_is_nan() {
-        // Decrease too large for either wrap → reset → NaN.
-        // last = 2^64 + 2^32, v = 0:
-        //   0 + 2^32 < last (not 32-bit wrap)
-        //   0 + 2^64 < last (not 64-bit wrap)
-        //   → reset → NaN
-        let last = COUNTER_WRAP_64 + COUNTER_WRAP_32;
-        assert!(counter_diff(0.0, last).is_nan());
+    fn counter_diff_decrease_beyond_64bit_stays_negative() {
+        // The oracle has no reset-to-NaN branch: a decrease larger than
+        // 2^64 - 1 keeps the negative remainder after both additions.
+        // last = 2^64 + 2^32, v = 0 (oracle-verified: -2^32).
+        let last = 18446744073709551616.0 + 4294967296.0;
+        assert_eq!(counter_diff(0.0, last), -4294967296.0);
+        // last = 1e20 (21-digit integer), v = 0 (oracle-verified).
+        assert_eq!(counter_diff(0.0, 1e20), -81553255926290448384.0);
     }
 
     #[test]
-    fn counter_diff_32bit_wrap_takes_precedence_over_64bit() {
-        // When both 32-bit and 64-bit wraps would work, 32-bit is tried first.
-        // last = COUNTER_WRAP_32 - 95 (just below the 32-bit threshold):
-        // 100 + COUNTER_WRAP_32 >= last → 32-bit wrap, diff = 195
-        let last = COUNTER_WRAP_32 - 95.0;
+    fn counter_diff_32bit_addend_suffices_before_64bit() {
+        // The 32-bit addend is applied first; when it makes the difference
+        // non-negative the 64-bit addend is skipped. last = addend - 95:
+        // 100 - (addend - 95) + addend = 195.
+        let last = COUNTER_WRAP_32_ADDEND - 95.0;
         let result = counter_diff(100.0, last);
         assert_eq!(result, 195.0);
     }
 
     #[test]
     fn counter_diff_negative_values() {
-        // COUNTER doesn't do sign checking like DERIVE; it just compares.
-        // v >= last: normal diff
+        // COUNTER has no sign check like DERIVE; negative readings flow
+        // through the same subtraction and addends.
         assert_eq!(counter_diff(-10.0, -42.0), 32.0);
-        // v < last: try wrap detection
-        // -42 + 2^32 = 4294967254 >= -10 → 32-bit wrap
+        // v < last: a negative difference receives the 32-bit addend
         let result = counter_diff(-42.0, -10.0);
-        assert_eq!(result, -42.0 + COUNTER_WRAP_32 - (-10.0));
+        assert_eq!(result, -42.0 - (-10.0) + COUNTER_WRAP_32_ADDEND);
     }
 
     // --- compute_pdp_new ---
@@ -1072,11 +1070,11 @@ mod tests {
     }
 
     #[test]
-    fn counter_32bit_wrap_is_detected() {
+    fn counter_32bit_overflow_addend_is_applied() {
         let ds = counter_ds(600, None, None);
-        // Baseline just below the 32-bit wrap threshold: COUNTER_WRAP_32 - 95.
-        // diff = 100 + COUNTER_WRAP_32 - (COUNTER_WRAP_32 - 95) = 195
-        let baseline = format!("{}", COUNTER_WRAP_32 - 95.0);
+        // Baseline just below the 32-bit wrap threshold: addend - 95.
+        // 100 - (addend - 95) + addend = 195.
+        let baseline = format!("{}", COUNTER_WRAP_32_ADDEND - 95.0);
         let r = compute_pdp_new(
             &ds,
             &pdp_with(&baseline, 0.0, 0.0),
@@ -1087,11 +1085,11 @@ mod tests {
     }
 
     #[test]
-    fn counter_moderate_decrease_is_wrap_not_reset() {
+    fn counter_moderate_decrease_gets_32bit_addend() {
         let ds = counter_ds(600, None, None);
-        // A moderate decrease (1000 → 100) is a 32-bit wrap, not a reset:
-        // 100 + (2^32-1) >= 1000 → wrap detected.
-        // diff = 100 + 4294967295 - 1000 = 4294966395
+        // A moderate decrease (1000 → 100) stays negative after subtraction
+        // and gets the 32-bit addend (no reset branch):
+        // diff = 100 - 1000 + 4294967295 = 4294966395.
         let r = compute_pdp_new(
             &ds,
             &pdp_with("1000", 0.0, 0.0),

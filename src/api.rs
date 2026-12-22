@@ -37,8 +37,8 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// | `DERIVE` | rate = (v − v_prev) / Δt | ✓ |
 /// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | ✓ |
 /// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | ✓ |
-/// | `COUNTER` | rate = (v − v_prev) / Δt, with 32/64-bit wrap-around detection | ✓ |
-/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no wrap) | ✓ |
+/// | `COUNTER` | rate = (v − v_prev) / Δt, with sequential 32/64-bit overflow addends | ✓ |
+/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no overflow addend) | ✓ |
 /// | `COMPUTE` | typed RPN expression over earlier DS PDPs | ✓ |
 ///
 /// Each future type must arrive with its own PDP semantics tests **and** a
@@ -79,10 +79,10 @@ pub enum DsType {
     Absolute,
     /// Derive in double precision, may be negative (`DDERIVE`).
     DDerive,
-    /// Counter with 32/64-bit wrap-around detection (`COUNTER`).
+    /// Counter with sequential 32/64-bit overflow addends (`COUNTER`).
     Counter,
     /// Signed counter in double precision, reset on direction reversal
-    /// (`DCOUNTER`), no wrap-around detection.
+    /// (`DCOUNTER`), no overflow addend.
     DCounter,
     /// RPN expression over other DS PDPs (`COMPUTE`).
     Compute,
