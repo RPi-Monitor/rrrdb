@@ -97,19 +97,27 @@ containers.
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
-(`ubuntu-24.04`, actions pinned by SHA). On every push and pull request:
+(`ubuntu-24.04`, actions pinned by SHA) inside a prebuilt CI image
+(`ghcr.io/xavierberger/rrrdb/ci:latest`). The image is defined in
+`docker/ci/Dockerfile` and contains `rrdtool`, `python3`, the 32-bit link
+files, both pinned Rust toolchains, `cargo-llvm-cov` and `cargo-mutants`.
+`.github/workflows/ci-image.yml` builds it on pull requests that touch
+`docker/**` (without pushing) and publishes `:latest` plus a `sha-*` tag to
+the GitHub Container Registry on pushes to `main` that touch `docker/**` (or
+on manual dispatch). Source code is not baked into the image.
 
-- **quality** job: pinned toolchain from `rust-toolchain.toml` (1.97.1) with
-  rustfmt/clippy, `rrdtool` from apt, then `cargo fmt --check`,
+On every push and pull request:
+
+- **quality** job: `cargo fmt --check`,
   `cargo clippy --all-targets --all-features -- -D warnings` and `cargo test`;
 - **coverage** job: dated nightly (`nightly-2026-10-29`, passed to the script
-  as `RRRDB_NIGHTLY`), `cargo-llvm-cov 0.9.1` installed `--locked`, then
+  as `RRRDB_NIGHTLY`), `cargo-llvm-cov 0.9.1`, then
   `./scripts/generate-reports.sh --coverage-only` — the combined x86_64 +
   i686 coverage (100 % lines/branches gate);
-- **mutants-targeted** job: `cargo-mutants 27.1.0 --locked` runs only on the
+- **mutants-targeted** job: `cargo-mutants 27.1.0` runs only on the
   `src/*.rs` files changed by the push/PR (skipped when there are none),
   with the triage gate (`scripts/check-mutant-triage.sh`);
-- **mutants-i686** job: `cargo-mutants 27.1.0 --locked` with the 32-bit link
+- **mutants-i686** job: `cargo-mutants 27.1.0` with the 32-bit link
   files (`gcc-multilib`), then `./scripts/run-mutants-i686.sh` — the scoped
   i686 mutation campaign on `src/format.rs`, with the same triage gate.
 

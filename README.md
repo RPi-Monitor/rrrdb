@@ -123,8 +123,9 @@ cargo test --doc                 # rustdoc examples only, no rrdtool needed
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. The same commands run in
-CI (`.github/workflows/ci.yml`, pinned environment) on every push and pull
-request; see `docs/run-tests.md`.
+CI (`.github/workflows/ci.yml`, pinned environment and prebuilt image defined
+in `docker/ci/Dockerfile`) on every push and pull request; see
+`docs/run-tests.md`.
 
 ## HTML reports
 
