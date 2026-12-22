@@ -54,8 +54,10 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | Heartbeat, min/max, time boundaries | `heartbeat_min_max_and_boundaries_match_oracle`, `non_aligned_base_matches_oracle` |
 | Multiple RRAs and ring rotation | `multi_rra_ring_rotation_and_time_jump_match_oracle`, `full_profile_updates_match_oracle` |
 | Invalid inputs and existing file | `invalid_updates_rejected_by_both`, `invalid_create_rejected_by_both`, `create_on_existing_file_parity` |
+| `DERIVE` first update, `U`, bounds and heartbeat | `first_update_derive_matches_oracle`, `multi_ds_matches_oracle`, `derive_bounds_and_heartbeat_match_oracle` |
+| `DERIVE` partial steps and time jump | `derive_partial_steps_and_time_jump_match_oracle` |
 | `COUNTER` first update, `U`, bounds and heartbeat | `counter_first_update_matches_oracle`, `counter_interleaved_unknown_matches_oracle`, `counter_bounds_match_oracle`, `counter_heartbeat_exceeded_match_oracle` |
-| `COUNTER` 32/64-bit wrap and decrease beyond the additive wrap | `counter_32bit_wrap_matches_oracle`, `counter_64bit_wrap_and_large_decrease_match_oracle` |
+| `COUNTER` 32/64-bit overflow addends and decrease beyond the additive wrap | `counter_32bit_wrap_matches_oracle`, `counter_64bit_wrap_and_large_decrease_match_oracle` |
 | `COUNTER` partial steps and time jump | `counter_partial_steps_and_time_jump_match_oracle` |
 | `DCOUNTER` direction reversals, zero crossings, bounds and heartbeat | `dcounter_first_update_and_direction_reversals_match_oracle`, `dcounter_bounds_and_heartbeat_match_oracle`, `dcounter_interleaved_unknown_matches_oracle` |
 | `DCOUNTER` partial steps and time jump | `dcounter_partial_steps_and_time_jump_match_oracle` |
@@ -175,12 +177,21 @@ readings are rejected with `Error::InvalidSpec`; `derive_29_digit_integer_matche
 covers the accepted boundary and `derive_non_integer_values_rejected_by_both`
 the rejection parity.
 
+`DERIVE` mirrors the oracle's `DST_DERIVE` branch: the replicated `rrd_diff`
+parser computes integer differences, `U` and heartbeat breaks reset the
+baseline, and min/max bounds apply to the rate. The suite covers first
+update, `U`, bounds, heartbeat boundaries, partial-step JKammler splits and
+multi-step time jumps (`first_update_derive_matches_oracle`,
+`multi_ds_matches_oracle`, `derive_bounds_and_heartbeat_match_oracle`,
+`derive_partial_steps_and_time_jump_match_oracle`).
+
 `COUNTER` mirrors the oracle's `DST_COUNTER` branch: the overflow catcher
 is sequential (`diff = new - last`, `+ (2^32 - 1)` if negative, then
 `+ (2^64 - 2^32)` if still negative), with no reset-to-NaN branch. The suite
 covers first update, `U`, min/max bounds on the rate, heartbeat boundaries,
-32-bit and 64-bit wraps, a decrease beyond the additive wrap (negative rate
-preserved without bounds), and partial-step/time-jump updates
+32-bit and 64-bit overflow addends, a decrease beyond the additive wrap
+(negative rate preserved when bounds allow it and rejected when a min bound
+rejects it), and partial-step/time-jump updates
 (`counter_first_update_matches_oracle`,
 `counter_interleaved_unknown_matches_oracle`, `counter_bounds_match_oracle`,
 `counter_heartbeat_exceeded_match_oracle`,

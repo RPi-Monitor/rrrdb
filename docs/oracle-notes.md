@@ -21,7 +21,7 @@ RRDtool 1.11.0 `update_pdp_prep` (`rrd_update.c`) computes the difference with
 still negative, it adds `18446744069414584320.0` (`2^64 - 2^32`) — a total
 adjustment of `2^64 - 1`. All operations are `f64` in that exact order. There
 is no reset-to-NaN branch: a decrease larger than both adjustments leaves a
-negative difference, which is accepted unless a `min` bound rejects the
+negative difference, which is accepted unless min/max bounds reject the
 negative rate. Verified against the oracle by
 `counter_32bit_wrap_matches_oracle`,
 `counter_64bit_wrap_and_large_decrease_match_oracle`, and

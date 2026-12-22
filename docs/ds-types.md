@@ -16,8 +16,8 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 | `DERIVE` | `(v − v_prev) / Δt` | PDP = U (no baseline) | negative rate allowed | n/a | `U` breaks baseline chain |
 | `ABSOLUTE` | `v / Δt` | PDP = v / Δt | PDP = v / Δt (no special case) | n/a | `U` → PDP = U |
 | `DDERIVE` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | negative rate allowed | n/a | `U` breaks baseline chain |
-| `COUNTER` | `(v − v_prev) / Δt` | PDP = U (no baseline) | wrap-around detected (32/64-bit) | yes, 32/64-bit | `U` breaks baseline chain |
-| `DCOUNTER` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | direction reversal → PDP = U (no wrap) | no | `U` breaks baseline chain |
+| `COUNTER` | `(v − v_prev) / Δt` | PDP = U (no baseline) | additive 32/64-bit overflow adjustment | yes, 32/64-bit | `U` breaks baseline chain |
+| `DCOUNTER` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | direction reversal → PDP = U (no overflow adjustment) | no | `U` breaks baseline chain |
 | `COMPUTE` | RPN expr over other DS PDPs | computed from other DS | n/a (derived) | n/a | operator-specific RPN semantics |
 
 ## Per-type details
@@ -75,15 +75,16 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 
 ### `COUNTER`
 
-- **PDP**: `(v − v_prev) / Δt` with wrap-around detection.
+- **PDP**: `(v − v_prev) / Δt` with the oracle's sequential 32/64-bit
+  overflow addends.
 - **First value**: PDP = U (no baseline).
-- **Decreasing (wrap-around)**: RRDtool computes `diff = v − v_prev` in
-  `f64`, then if `diff < 0` adds `2^32 − 1`, and if it is still negative adds
-  `2^64 − 2^32` (a total adjustment of `2^64 − 1`). Example:
+- **Decreasing (overflow adjustment)**: RRDtool computes `diff = v − v_prev`
+  in `f64`, then if `diff < 0` adds `2^32 − 1`, and if it is still negative
+  adds `2^64 − 2^32` (a total adjustment of `2^64 − 1`). Example:
   `v_prev = 4294967200`, `v = 100` (step 10) → rate ≈ 19.5. A decrease larger
   than that total keeps its negative remainder as the difference; it is
-  not forced to `U`, and becomes unknown only when a non-negative `min`
-  bound rejects the resulting negative rate.
+  not forced to `U`, and becomes unknown only when min/max bounds reject
+  the resulting negative rate.
 - **Min/max bounds**: apply to the computed rate.
 - **`U` handling**: same as `DERIVE` — breaks the baseline chain.
 - **Storage**: `dst[20]` = `"COUNTER"`. `last_ds` stores the previous
@@ -91,14 +92,14 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 
 ### `DCOUNTER`
 
-- **PDP**: `(v − v_prev) / Δt` in double precision, **without** wrap-around
-  detection. A signed counter can count up (positive readings increasing) or
+- **PDP**: `(v − v_prev) / Δt` in double precision, **without** overflow
+  addends. A signed counter can count up (positive readings increasing) or
   down (negative readings decreasing), but changing direction is a reset.
 - **First value**: PDP = U (no baseline).
 - **Direction reversal**: if the new reading is positive and below the old
   one (`new > 0 && old > new`), or negative and above the old one
   (`new < 0 && new > old`), the PDP is U. This differs from both `COUNTER`
-  (wrap detection) and `DDERIVE` (negative rate allowed). Crossing zero and
+  (overflow addends) and `DDERIVE` (negative rate allowed). Crossing zero and
   reaching zero are **not** resets: `10 → 0`, `0 → -10`, `-5 → 5` and
   `-10 → 0` all yield the signed difference (and therefore a negative or
   positive rate when bounds allow it).
@@ -217,12 +218,12 @@ already does so).
 | Scenario | `GAUGE` | `DERIVE` | `ABSOLUTE` | `DDERIVE` | `COUNTER` | `DCOUNTER` | `COMPUTE` |
 |---|---|---|---|---|---|---|---|
 | First value | PDP = v | PDP = U, baseline set | PDP = v/Δt | PDP = U, baseline set | PDP = U, baseline set | PDP = U, baseline set | computed |
-| Decreasing / reversal | PDP = v | negative rate | PDP = v/Δt | negative rate | additive 32/64-bit wrap (negative remainder beyond 2^64) | direction reversal → PDP = U | n/a |
-| Zero crossing | normal | mixed signs → U | normal | signed diff | wrap detection applies | allowed (signed diff) | computed |
+| Decreasing / reversal | PDP = v | negative rate | PDP = v/Δt | negative rate | sequential 32/64-bit overflow addends (negative remainder beyond 2^64) | direction reversal → PDP = U | n/a |
+| Zero crossing | normal | mixed signs → U | normal | signed diff | overflow addends apply | allowed (signed diff) | computed |
 | `U` then value | normal | new baseline (PDP=U) | normal | new baseline (PDP=U) | new baseline (PDP=U) | new baseline (PDP=U) | U if operand U |
 | Heartbeat exceeded | PDP = U | PDP = U (submitted value stored) | PDP = U | PDP = U (submitted value stored) | PDP = U (submitted value stored) | PDP = U (submitted value stored) | U if operand U |
 | Min/max on rate | bounds on v | bounds on rate | bounds on v/Δt | bounds on rate | bounds on rate | bounds on rate | n/a (no min/max) |
-| 32-bit wrap | n/a | n/a | n/a | n/a | detected | not detected | n/a |
+| 32-bit overflow adjustment | n/a | n/a | n/a | n/a | applied | not applied | n/a |
 | Partial step (mid-step update) | JKammler split | JKammler split | rate = v/Δt_actual, split | JKammler split | JKammler split | JKammler split | computed per PDP |
 | Time jump (> heartbeat) | PDP = U for gap | PDP = U for gap, baseline reset | rate = v/Δt_actual spread over gap | PDP = U for gap | PDP = U for gap | PDP = U for gap | U if operand U |
 
