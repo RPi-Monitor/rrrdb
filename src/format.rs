@@ -1222,6 +1222,10 @@ pub(crate) struct FilePatch<'a> {
 
 /// Writes one encoded section into its byte range of `buf`, using the same
 /// `write_to` encoder as the full-image writer.
+///
+/// Every section offset in `FileLayout` is aligned to the struct's `ALIGN`, so
+/// starting a fresh writer at `pos = 0` produces the same bytes as the full
+/// image writer; `len` is the struct's `ENCODED_LEN`.
 fn write_section(
     buf: &mut [u8],
     off: usize,
