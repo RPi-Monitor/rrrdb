@@ -100,6 +100,12 @@ pub(crate) const CF_NAM_LEN: usize = 20;
 /// Fixed length of `last_ds[30]` in `pdp_prep`.
 pub(crate) const LAST_DS_LEN: usize = 30;
 
+/// Maximum number of characters accepted in a `last_ds` value.
+///
+/// The on-disk field reserves `LAST_DS_LEN` bytes for bytes plus NUL padding;
+/// update validation therefore permits at most 29 characters.
+pub(crate) const LAST_DS_MAX_CHARS: usize = LAST_DS_LEN - 1;
+
 /// Rounds `v` up to a multiple of `align` (C struct padding rule).
 pub(crate) const fn align_up(v: usize, align: usize) -> usize {
     v.div_ceil(align) * align
