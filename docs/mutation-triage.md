@@ -28,7 +28,13 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/lib.rs:550` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+| `src/lib.rs:560` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+
+### `src/api.rs`
+
+| Coordinate | Mutation | Proof |
+| :--- | :--- | :--- |
+| `src/api.rs:111` | `DsType::is_supported` → `true` | `DsType` has exactly the seven variants listed in the `matches!` and is not `#[non_exhaustive]`, so the original expression is always `true` and the mutated function has identical behaviour for every possible value. |
 
 ### `src/pdp.rs`
 
@@ -83,6 +89,7 @@ the mutation score as killed.
 | 2026-12-22 | Focused COMPUTE validation/evaluation mutations in `src/api.rs`, `src/pdp.rs` (#17) | 64 | 62 | 0 | 2 | 0 | 62/62 |
 | 2026-12-22 | COMPUTE coverage follow-up mutations in changed lines of `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/reader.rs`, `src/update.rs` (#17) | 32 | 29 | 0 | 3 | 0 | 29/29 |
 | 2026-12-22 | Targeted `src/pdp.rs` (#18) | 261 | 247 | 7 | 6 | 1 | 254/254 |
+| 2026-12-23 | Full (nightly) | 929 | 856 | 7 | 52 | 14 | 863/863 |
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible
