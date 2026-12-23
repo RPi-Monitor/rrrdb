@@ -70,15 +70,17 @@ Classify the failure from the log:
   Extract every `MISSED` and `TIMEOUT` line with its coordinate
   (`file:line:col`), mutation and function, plus every
   `UNTRIAGED mutant (not referenced in docs/mutation-triage.md): ...` line.
-  The job's `missed.txt`/`timeout.txt` contains one `file:line:col: mutation`
-  entry per line.
+  cargo-mutants formats each skipped mutant as one
+  `file:line:col: mutation` line (the gate prints the same line after its
+  `UNTRIAGED mutant ...:` prefix).
 
 Compare the extracted `file:line` coordinates with `docs/mutation-triage.md`
-at `headSha`, using the same rule as `scripts/check-mutant-triage.sh`: a
-mutant is triaged when its `file:line` appears literally in that file (the gate
-ignores the column). An extracted coordinate missing from that file is
-untriaged, even when the log does not show a gate line (for example after a
-fatal error).
+at `headSha`, using the same rule as `scripts/check-mutant-triage.sh`: it
+extracts `file:line` (ignoring the column) and accepts the mutant when that
+string occurs as a literal substring anywhere in `docs/mutation-triage.md`
+(`grep -F`). An extracted coordinate missing from that file is untriaged,
+even when the log does not show a gate line (for example after a fatal
+error).
 
 For every untriaged mutant, inspect the concerned code and existing tests at
 `headSha` and report:
@@ -90,9 +92,11 @@ For every untriaged mutant, inspect the concerned code and existing tests at
 - concrete proposed correction:
   - real survivor: the test to add/update (test name, assertion, expected
     behaviour);
-  - equivalent candidate: the entry to add to `docs/mutation-triage.md` with
-    a proof for every supported width; state that equivalent decisions
-    require human approval (`docs/testing-strategy.md` §7);
+  - equivalent candidate: add the entry to `docs/mutation-triage.md` (or
+    update its shifted coordinate when an existing entry already proves the
+    same mutation), with a proof covering every supported width when the
+    mutation is width-dependent; state that equivalent decisions require
+    human approval (`docs/testing-strategy.md` §7);
   - timeout: the entry to add to the Timeouts section of
     `docs/mutation-triage.md` with why it loops;
 - one targeted verification command, for example
