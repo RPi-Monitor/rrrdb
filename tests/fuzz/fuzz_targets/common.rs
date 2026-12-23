@@ -8,9 +8,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use rrrdb::{
-    create_with_cur_row, ArchiveSpec, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType,
-    Timestamp,
+    create_with_cur_row, ArchiveSpec, ComputeExpression, ConsolidationFunction, CreateSpec,
+    DataSourceSpec, DsType, Timestamp,
 };
+
+/// Every input (non-COMPUTE) data source type used by [`base_image`].
+pub const INPUT_DS_TYPES: [DsType; 6] = [
+    DsType::Gauge,
+    DsType::Derive,
+    DsType::Absolute,
+    DsType::Counter,
+    DsType::DCounter,
+    DsType::DDerive,
+];
+
+/// Number of input (non-COMPUTE) data sources in [`base_image`].
+pub const INPUT_DS_COUNT: usize = INPUT_DS_TYPES.len();
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -20,23 +33,32 @@ pub fn tmp_path(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rrrdb_fuzz_{tag}_{}_{n}.rrd", std::process::id()))
 }
 
-/// Bytes of a small valid RRD file (1 GAUGE DS, 1 AVERAGE RRA, 10 rows),
-/// built once and cached for the whole campaign.
+/// Bytes of a small valid RRD file containing every DS type (six input DSs
+/// plus one COMPUTE DS, 1 AVERAGE RRA, 10 rows), built once and cached for
+/// the whole campaign so mutated images reach the new-type parser and update
+/// paths as well as GAUGE/DERIVE.
 pub fn base_image() -> &'static [u8] {
     static BASE: OnceLock<Vec<u8>> = OnceLock::new();
     BASE.get_or_init(|| {
         let path = tmp_path("base");
+        let mut data_sources: Vec<DataSourceSpec> = INPUT_DS_TYPES
+            .iter()
+            .enumerate()
+            .map(|(i, &ds_type)| DataSourceSpec::input(format!("ds{i}"), ds_type, 600, None, None))
+            .collect();
+        data_sources.push(DataSourceSpec::compute(
+            "sum",
+            vec![
+                ComputeExpression::DataSource("ds0".into()),
+                ComputeExpression::DataSource("ds2".into()),
+                ComputeExpression::Add,
+            ],
+        ));
         let spec = CreateSpec {
             path: path.clone(),
             start: Timestamp::At(1_700_000_000),
             step: 10,
-            data_sources: vec![DataSourceSpec::Input {
-                name: "value".into(),
-                ds_type: DsType::Gauge,
-                heartbeat: 600,
-                min: None,
-                max: None,
-            }],
+            data_sources,
             archives: vec![ArchiveSpec {
                 cf: ConsolidationFunction::Average,
                 xff: 0.5,
@@ -114,11 +136,6 @@ impl<'a> Cursor<'a> {
 
     pub fn f64(&mut self) -> f64 {
         f64::from_bits(self.u64())
-    }
-
-    /// Next `n` bytes (wrapping); used to build a DS name.
-    pub fn take(&mut self, n: usize) -> Vec<u8> {
-        (0..n).map(|_| self.u8()).collect()
     }
 
     /// `Some(f64)` or `None`, 50/50.
