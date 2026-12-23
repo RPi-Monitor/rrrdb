@@ -13,6 +13,18 @@ the crate with the reference implementation.
   (`#[cfg(not(all(target_pointer_width = "32", target_arch = "x86")))]`),
   which has no `rrdtool` binary.
 
+## Retained data source types
+
+All seven RRDtool DS types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`,
+`COUNTER`, `DCOUNTER`, `COMPUTE`) are retained. For each type the suite covers
+create, update, read/re-read and comparison of `rrdtool info` and
+`rrdtool fetch`; foreign oracle files for every type (including version `0005`
+for `DCOUNTER`/`DDERIVE`) are read and updated in
+`foreign_oracle_files_are_read_and_updated_for_all_ds_types`. The target
+reader behaviour for all seven types is documented in
+[`docs/javascriptrrd-compat.md`](javascriptrrd-compat.md) and
+[`docs/ds-types.md`](ds-types.md).
+
 ## Protocol
 
 For each scenario, the same operation sequence is applied to two files:
@@ -63,7 +75,7 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | `DCOUNTER` partial steps and time jump | `dcounter_partial_steps_and_time_jump_match_oracle` |
 | `DCOUNTER` values above 2^53, precision loss and 29-char boundary | `dcounter_above_2_53_and_precision_loss_match_oracle`, `dcounter_29_char_boundary_matches_oracle`, `dcounter_overlong_value_rejected_by_crate`, `dcounter_nonfinite_readings_match_oracle` |
 | `DCOUNTER` seeded foreign `last_ds` and error parity | `dcounter_seeded_foreign_last_ds_matches_oracle`, `dcounter_unparseable_foreign_last_ds_rejected_by_both`, `dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle` |
-| `DDERIVE` fractional and negative differences, `U`, bounds, heartbeat and unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle`, `dderive_bounds_and_heartbeat_match_oracle` |
+| `DDERIVE` fractional and negative differences, non-finite readings, `U`, bounds, heartbeat and unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle`, `dderive_nonfinite_readings_match_oracle`, `dderive_bounds_and_heartbeat_match_oracle` |
 | `DDERIVE` partial steps and time jump | `dderive_partial_steps_and_time_jump_match_oracle` |
 | `DDERIVE` overlong canonical value rejected by crate | `dderive_overlong_value_rejected_by_crate` |
 | `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |

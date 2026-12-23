@@ -140,10 +140,10 @@ pub(crate) fn decide_pdp(
             let pdp_new = dderive_diff(&new_text, &pdp.last_ds)?;
             (pdp_new, pdp_new / interval)
         }
-        // Invariant: validation (DataSourceSpec::validate, plan_update)
-        // rejects unimplemented types before compute_pdp_new is called.
+        // Invariant: `COMPUTE` PDPs are derived from other DS rather than an
+        // update value, and validation rejects `COMPUTE` as an input DS.
         DsType::Compute => unreachable!(
-            "DS type {} has no PDP computation; validation should have rejected it",
+            "DS type {} has no input PDP computation; validation should reject it as an input DS",
             ds.ds_type.as_str()
         ),
     };
@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn decide_pdp_unimplemented_types_hit_invariant() {
+    fn decide_pdp_compute_hits_invariant() {
         let pdp = fresh_pdp();
         let ds = DsDefInfo {
             expression: None,

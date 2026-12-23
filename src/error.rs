@@ -27,7 +27,12 @@ pub enum Error {
     InternalInvariant(String),
     /// Two data sources share the same name.
     DuplicateDataSource(String),
-    /// A data source type name is not a recognized RRDtool type.
+    /// A data source type name is not a recognized RRDtool type, or
+    /// `COMPUTE` was submitted as an input [`DataSourceSpec::Input`] instead
+    /// of [`DataSourceSpec::compute`].
+    ///
+    /// [`DataSourceSpec::Input`]: crate::DataSourceSpec::Input
+    /// [`DataSourceSpec::compute`]: crate::DataSourceSpec::compute
     UnsupportedDsType(String),
     /// The target file already exists and `overwrite` was not requested (ADR-0005).
     FileExists(String),

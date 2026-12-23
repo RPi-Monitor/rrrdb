@@ -15,11 +15,12 @@
 //!   oracle) and the `javascriptrrd` reader embedded in RPi-Monitor 2.13
 //!   (ADR-0001, ADR-0002). Other format versions and big-endian hosts are
 //!   rejected (big-endian at compile time).
-//! - **Data source types**: all seven RRDtool types are represented in
+//! - **Data source types**: all seven RRDtool types are supported through
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
-//!   `DCOUNTER`, `COMPUTE`). `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
-//!   `DCOUNTER`, `DDERIVE` and `COMPUTE` have PDP computation (ADR-0003).
-//!   `COMPUTE` uses a typed RPN expression over earlier DS PDPs.
+//!   `DCOUNTER`, `COMPUTE`), with oracle-verified semantics in
+//!   `docs/ds-types.md` and differential proof against RRDtool 1.11.0
+//!   (ADR-0003). `COMPUTE` uses a typed RPN expression over earlier DS PDPs
+//!   and takes no update value.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
 //!   ([`ConsolidationFunction`]).
 //! - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf
@@ -37,17 +38,24 @@
 //!
 //! - at least one data source and one archive;
 //! - DS names 1..=[`DS_NAME_MAX_LEN`] (19) bytes from `[A-Za-z0-9_-]`, unique;
-//! - `heartbeat > 0`, non-NaN bounds and `min < max` when both are set;
+//! - `heartbeat > 0` (within the native `unsigned long` range), non-NaN
+//!   bounds and `min < max` when both are set; bounds apply to the computed
+//!   rate (the raw value for `GAUGE`);
 //! - `0 <= xff < 1`, `pdp_per_cdp > 0` and `rows > 0`;
 //! - `step > 0` and values fitting the target's native `unsigned long` /
 //!   `time_t` ranges;
 //! - total file size at most [`MAX_FILE_SIZE`] (1 GiB, ADR-0015).
 //!
-//! [`update`] requires exactly one [`UpdateValue`] per data source and a
-//! [`Timestamp`] strictly after the file's `last_up`; a `DERIVE` or `COUNTER`
-//! value must be a finite integer whose signed decimal form fits in 29
-//! characters, while `DCOUNTER` and `DDERIVE` values' canonical decimal forms
-//! must fit in 29 characters.
+//! [`update`] requires exactly one [`UpdateValue`] per non-`COMPUTE` data
+//! source, in file order, and a [`Timestamp`] strictly after the file's
+//! `last_up`. `GAUGE` and `ABSOLUTE` values are unrestricted `f64`; a `DERIVE`
+//! or `COUNTER` value must be a finite integer whose signed decimal form fits
+//! in 29 characters, while `DCOUNTER` and `DDERIVE` values may be fractional
+//! or non-finite with a canonical decimal form fitting in 29 characters.
+//! `COMPUTE` is built with [`DataSourceSpec::compute`]: 1..=19 typed RPN
+//! instructions, `i16` constants, references only to earlier data sources
+//! (on-disk index at most `i16::MAX`), leaving one value on the RPN stack; it
+//! has no heartbeat or bounds.
 //! `Timestamp::Now` uses whole seconds (sub-second updates are not in the
 //! supported perimeter). A non-positive `Timestamp::At(t)` on `create`
 //! behaves like `Timestamp::Now`, matching the oracle CLI.
@@ -57,7 +65,8 @@
 //! Public operations return a [`Result`] with the typed [`Error`] enum.
 //! [`Error::InvalidSpec`], [`Error::DuplicateDataSource`],
 //! [`Error::UnsupportedDsType`] and [`Error::InternalInvariant`] report
-//! invalid caller input or a violated precondition;
+//! invalid caller input or a violated precondition (`UnsupportedDsType` is an
+//! unknown type name or `COMPUTE` submitted as an input DS);
 //! [`Error::FileExists`] reports an existing target when `overwrite` is
 //! `false`; [`Error::CorruptFile`] reports unreadable RRD content;
 //! [`Error::InvalidTimestamp`] reports a bad update time; and [`Error::Io`]
@@ -118,12 +127,13 @@
 //!
 //! ## Updating values and reading them back
 //!
-//! [`update`] takes exactly one [`UpdateValue`] per data source, in file
-//! order, and one of the two kinds of update interval:
+//! [`update`] takes exactly one [`UpdateValue`] per non-`COMPUTE` data
+//! source, in file order, and one of the two kinds of update interval:
 //!
-//! - a `GAUGE` reading is stored as-is; `DERIVE` and `COUNTER` values must be
-//!   finite integers in signed decimal form, while `DCOUNTER` and `DDERIVE`
-//!   accept fractional readings;
+//! - `GAUGE` and `ABSOLUTE` readings are accepted as-is (bounds apply to the
+//!   computed rate, i.e. the raw value for `GAUGE`); `DERIVE` and `COUNTER`
+//!   values must be finite integers in signed decimal form, while `DCOUNTER`
+//!   and `DDERIVE` accept fractional readings;
 //! - [`UpdateValue::Unknown`] stores an unknown (`U`) PDP instead of a zero,
 //!   keeping gaps visible to readers.
 //!

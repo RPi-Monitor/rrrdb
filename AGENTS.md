@@ -6,7 +6,7 @@ This document describes the repository organization and the rules that apply to 
 
 `rrrdb` is a pure Rust library (std-only, no FFI, no `rrdtool` at runtime) that creates and updates RRD files in standard `0003` format. Within the supported perimeter, a file produced by `rrrdb` must not be distinguishable from one produced by the RRDtool 1.11.0 oracle by the same operations; accepted differences are documented in `docs/differential-tests.md`. The full Rust port of RPi-Monitor is a separate project that will link `rrrdb` statically; `javascriptrrd` (RPi-Monitor 2.13) is the target consumer of the files.
 
-Permanent goals: 100% coverage (lines/regions/branches) and 100% mutation testing on eligible non-equivalent mutants. All RRDtool data source types are targeted, added progressively; supported platforms are Linux x86_64, i686, arm64 and armhf.
+Permanent goals: 100% coverage (lines/regions/branches) and 100% mutation testing on eligible non-equivalent mutants. All RRDtool data source types are supported; supported platforms are Linux x86_64, i686, arm64 and armhf.
 
 ## 2. Repository structure
 

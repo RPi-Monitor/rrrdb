@@ -2216,6 +2216,35 @@ fn dderive_fractional_negative_and_unknown_match_oracle() {
     );
 }
 
+/// Canonical non-finite DDERIVE readings (`NaN`, `inf`) are accepted by the
+/// oracle parser and by the crate.
+#[test]
+fn dderive_nonfinite_readings_match_oracle() {
+    for (i, values) in [["NaN", "10", "20"], ["inf", "10", "20"]]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = temp_dir("p50", &format!("dderive_nonfinite_{i}"));
+        let (oracle, ours) = create_both(
+            &dir,
+            "ddnf",
+            BASE,
+            10,
+            &[ds_spec("dd", DsType::DDerive, 600, None, None)],
+            &[(ConsolidationFunction::Average, 0.5, 1, 100)],
+        );
+        let updates: Vec<(i64, Vec<String>)> = values
+            .iter()
+            .enumerate()
+            .map(|(j, v)| (BASE + 10 * (j as i64 + 1), vec![(*v).to_string()]))
+            .collect();
+        apply_updates(&oracle, &ours, &updates);
+        let ctx = format!("dderive nonfinite {values:?}");
+        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
+    }
+}
+
 /// A 30-character canonical DDERIVE value would be silently truncated by the
 /// oracle CLI; the crate rejects it with `Error::InvalidSpec` (accepted
 /// difference #4 extended to DDERIVE).

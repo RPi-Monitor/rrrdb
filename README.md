@@ -62,9 +62,12 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   Foreign `0003` and `0005` files are accepted for reading and updating; the
   version header is preserved by `update` (`0005` is RRDtool's
   `DCOUNTER`/`DDERIVE` stamp with the identical layout).
-- **Data source types**: `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`,
-  `DCOUNTER`, `DDERIVE` and `COMPUTE` (ADR-0003). COMPUTE expressions use the
-  typed RPN operators documented in [`docs/ds-types.md`](docs/ds-types.md).
+- **Data source types**: all seven RRDtool types (`GAUGE`, `DERIVE`,
+  `ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`) are supported for
+  create, read, update and re-read, with oracle-verified semantics and
+  differential proof against RRDtool 1.11.0 (ADR-0003,
+  [`docs/ds-types.md`](docs/ds-types.md)). `COMPUTE` uses a typed RPN program
+  over earlier DS PDPs.
 - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`.
 - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf (ADR-0006/
   0007); the layout follows the native `unsigned long` / `time_t` widths.
@@ -75,19 +78,25 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   replacement does not preserve permissions, ownership, symlinks or hard links
   (ADR-0005/0018, [`docs/update-integrity.md`](docs/update-integrity.md)).
 - **Limits**: at least one DS and one RRA; DS names 1..=19 bytes from
-  `[A-Za-z0-9_-]`, unique; `heartbeat > 0`, non-NaN bounds with `min < max`;
-  `0 <= xff < 1`, `pdp_per_cdp > 0`, `rows > 0`; `step > 0`; native
-  `unsigned long` / `time_t` ranges; total file size at most
-  `MAX_FILE_SIZE` = 1 GiB (ADR-0015). `update` requires one value per DS and a
-  timestamp strictly after `last_up`; `DERIVE`/`COUNTER` values must be finite
-  integers whose signed decimal form fits in 29 characters, and `DCOUNTER`/
-  `DDERIVE` values may be fractional or non-finite with a canonical decimal
-  form fitting in 29 characters.
+  `[A-Za-z0-9_-]`, unique; `heartbeat > 0` (within the native
+  `unsigned long` range), non-NaN bounds with `min < max`; `0 <= xff < 1`,
+  `pdp_per_cdp > 0`, `rows > 0`; `step > 0`; native `unsigned long` / `time_t`
+  ranges; total file size at most `MAX_FILE_SIZE` = 1 GiB (ADR-0015). Bounds
+  apply to the computed rate (`GAUGE` excepted: raw value). `update` requires
+  one value per non-`COMPUTE` DS and a timestamp strictly after `last_up`;
+  `GAUGE`/`ABSOLUTE` readings are unrestricted `f64`, `DERIVE`/`COUNTER`
+  values must be finite integers whose signed decimal form fits in 29
+  characters, and `DCOUNTER`/`DDERIVE` values may be fractional or non-finite
+  with a canonical decimal form fitting in 29 characters. `COMPUTE` is built
+  with `DataSourceSpec::compute`: 1..=19 typed RPN instructions, `i16`
+  constants, references only to earlier DS (index <= `i16::MAX`), leaving
+  exactly one value on the stack; it takes no update value and has no
+  heartbeat or bounds. An `Input` DS with `DsType::Compute` is rejected.
 - **Errors**: the public API returns the typed `rrrdb::Error` enum
-  (`InvalidSpec`, `DuplicateDataSource`, `UnsupportedDsType`, `FileExists`,
-  `CorruptFile`, `InvalidTimestamp`, `Io`, and internal invariant errors).
-  A failed `create`/`update` leaves the target untouched and removes its
-  temporary file.
+  (`InvalidSpec`, `DuplicateDataSource`, `UnsupportedDsType` for unknown type
+  names or `COMPUTE` as an input DS, `FileExists`, `CorruptFile`,
+  `InvalidTimestamp`, `Io`, and internal invariant errors). A failed
+  `create`/`update` leaves the target untouched and removes its temporary file.
 
 ## Documentation
 
