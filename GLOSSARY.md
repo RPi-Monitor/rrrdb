@@ -34,7 +34,10 @@ _Avoid_: metric kind.
 **COMPUTE program**:
 The ordered instructions attached to a `COMPUTE` **data source** that derive
 its **PDPs** from the **PDPs** of earlier **data sources**.
-_Avoid_: expression, formula, cdef.
+_Note_: public API names (`ComputeExpression`, `DataSourceSpec::expression`)
+and existing error messages retain "expression"; "RPN" designates the on-disk
+encoding.
+_Avoid_: formula, cdef.
 
 **Primary data point (PDP)**:
 The value of one **data source** for one step interval, computed from the

@@ -429,7 +429,7 @@ impl RrdState {
                 }
             }
             let expression = if let Some(nodes) = &d.rpn {
-                let (_, expression) = ComputeProgram::decode(nodes, &name, &ds_names).map_err(
+                let expression = ComputeProgram::decode(nodes, &name, &ds_names).map_err(
                     |error| match error {
                         DecodeError::NegativeIndex => {
                             corrupt(format!("ds_def[{i}]: negative COMPUTE DS index"))

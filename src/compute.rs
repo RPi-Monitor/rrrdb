@@ -8,6 +8,7 @@
 use std::fmt;
 
 use crate::api::ComputeExpression;
+use crate::error::Error;
 use crate::format::RpnNode;
 
 /// Maximum number of instructions in a COMPUTE program: the on-disk `par`
@@ -183,13 +184,27 @@ impl ComputeProgram {
         Ok(Self { instructions })
     }
 
-    /// Decodes raw RPN nodes into a validated program and its typed
-    /// expression (`earlier` holds the names of earlier data sources).
+    /// Compiles a program already validated by `create` or the file reader,
+    /// mapping a violated internal invariant to [`Error::InternalInvariant`].
+    pub(crate) fn compile_validated<N: AsRef<str>>(
+        expression: &[ComputeExpression],
+        owner: &str,
+        earlier: &[N],
+    ) -> Result<Self, Error> {
+        Self::compile(expression, owner, earlier).map_err(|reason| {
+            Error::InternalInvariant(format!(
+                "validated COMPUTE program for '{owner}' is invalid: {reason}"
+            ))
+        })
+    }
+
+    /// Decodes raw RPN nodes into its validated typed expression (`earlier`
+    /// holds the names of earlier data sources).
     pub(crate) fn decode(
         nodes: &[RpnNode],
         owner: &str,
         earlier: &[String],
-    ) -> Result<(Self, Vec<ComputeExpression>), DecodeError> {
+    ) -> Result<Vec<ComputeExpression>, DecodeError> {
         let mut expression = Vec::with_capacity(nodes.len());
         for node in nodes {
             let instruction = match node.op {
@@ -211,8 +226,8 @@ impl ComputeProgram {
             };
             expression.push(instruction);
         }
-        let program = Self::compile(&expression, owner, earlier).map_err(DecodeError::Program)?;
-        Ok((program, expression))
+        Self::compile(&expression, owner, earlier).map_err(DecodeError::Program)?;
+        Ok(expression)
     }
 
     /// Encodes the program as RPN nodes (without the trailing `OP_END`, which
@@ -498,18 +513,15 @@ mod tests {
             ComputeExpression::If,
         ];
         let encoded = compile(&valid, "calc", &["a"]).unwrap().encode();
-        let (program, decoded) =
-            ComputeProgram::decode(&encoded, "calc", &earlier(&["a"])).unwrap();
+        let decoded = ComputeProgram::decode(&encoded, "calc", &earlier(&["a"])).unwrap();
         assert_eq!(decoded, valid);
-        assert_eq!(program.encode(), encoded);
+        assert_eq!(compile(&decoded, "calc", &["a"]).unwrap().encode(), encoded);
         // Negative constants keep their i16 operand through the codec.
         let negative = [ComputeExpression::Constant(-7)];
         let encoded = compile(&negative, "calc", &["a"]).unwrap().encode();
         assert_eq!(encoded[0].value, -7);
         assert_eq!(
-            ComputeProgram::decode(&encoded, "calc", &earlier(&["a"]))
-                .unwrap()
-                .1,
+            ComputeProgram::decode(&encoded, "calc", &earlier(&["a"])).unwrap(),
             negative
         );
     }

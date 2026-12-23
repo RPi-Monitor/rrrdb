@@ -515,13 +515,8 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
         // DS name length/charset; reaching this means validate() was bypassed.
         .map_err(|e| Error::InternalInvariant(e.to_string()))?;
         if let Some(expression) = ds.expression() {
-            let program = compute::ComputeProgram::compile(expression, ds.name(), &earlier)
-                .map_err(|reason| {
-                    Error::InternalInvariant(format!(
-                        "validated COMPUTE program for '{}' is invalid: {reason}",
-                        ds.name()
-                    ))
-                })?;
+            let program =
+                compute::ComputeProgram::compile_validated(expression, ds.name(), &earlier)?;
             def = def.with_rpn(program.encode());
         }
         ds_defs.push(def);

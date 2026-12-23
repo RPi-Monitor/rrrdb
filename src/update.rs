@@ -204,14 +204,7 @@ pub(crate) fn plan_update(
     let mut earlier_names: Vec<&str> = Vec::with_capacity(ds_cnt);
     for ds in &state.ds_defs {
         if let Some(expression) = &ds.expression {
-            let program = ComputeProgram::compile(expression, &ds.name, &earlier_names).map_err(
-                |reason| {
-                    Error::InternalInvariant(format!(
-                        "validated COMPUTE program for '{}' is invalid: {reason}",
-                        ds.name
-                    ))
-                },
-            )?;
+            let program = ComputeProgram::compile_validated(expression, &ds.name, &earlier_names)?;
             compute_programs.push(Some(program));
         } else if ds.ds_type == DsType::Compute {
             return Err(Error::CorruptFile(format!(
@@ -321,10 +314,9 @@ pub(crate) fn plan_update(
                         step,
                         open_pdp_new[i],
                     );
-                    let t = match &compute_programs[i] {
-                        Some(program) => program.evaluate(&pdp_temp),
-                        None => t,
-                    };
+                    let t = compute_programs[i]
+                        .as_ref()
+                        .map_or(t, |program| program.evaluate(&pdp_temp));
                     pdp_temp.push(t);
                     pdp_preps[i] = st;
                 }
@@ -358,10 +350,9 @@ pub(crate) fn plan_update(
                 step,
                 pdp_new[i],
             );
-            let t = match &compute_programs[i] {
-                Some(program) => program.evaluate(&pdp_temp),
-                None => t,
-            };
+            let t = compute_programs[i]
+                .as_ref()
+                .map_or(t, |program| program.evaluate(&pdp_temp));
             pdp_temp.push(t);
             pdp_preps[i] = st;
         }
