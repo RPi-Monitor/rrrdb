@@ -48,12 +48,6 @@ width-dependent.
 | :--- | :--- | :--- |
 | `src/atomic.rs:35` | `SyncWrite for File::sync_all` → `Ok(())` | Only the emission of the `fsync` syscall changes. Return values, written bytes, error propagation and rename behaviour are identical in the test environment, where `sync_all` succeeds. The durability guarantee is documented in [`update-integrity.md`](update-integrity.md) and cannot be asserted by a portable test. |
 
-### `src/update.rs`
-
-| Coordinate | Mutation | Proof |
-| :--- | :--- | :--- |
-| `src/update.rs:422` | `live_head_off + TIME_T_SIZE` → `live_head_off - TIME_T_SIZE` in `apply_plan_to_bytes` | The minus target is the last `par[9]` of the last `rra_def` (8 bytes before `live_head` on 64-bit, 4 bytes on 32-bit), already `0.0` at create and never modified by an update. Writing zeroes there leaves the bytes unchanged and `last_up_usec` stays `0`. |
-
 ### `src/rra.rs`
 
 | Coordinate | Mutation | Proof |
