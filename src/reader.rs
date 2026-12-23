@@ -15,9 +15,10 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::api::{
-    ds_name_error, ComputeExpression, ConsolidationFunction, DataSourceSpec, DsType, Timestamp,
-    MAX_FILE_SIZE,
+    compute_invalid_spec, ds_name_error, ComputeExpression, ConsolidationFunction, DsType,
+    Timestamp, MAX_FILE_SIZE,
 };
+use crate::compute::{ComputeProgram, DecodeError};
 use crate::error::Error;
 use crate::format::{
     self, AlignedReader, CdpPrep, DsDef, FileLayout, LiveHead, PdpPrep, RraDef, RraPtr, StatHead,
@@ -44,7 +45,7 @@ pub struct DsDefInfo {
     pub min: Option<f64>,
     /// Upper bound (`None` = unknown `U`, stored as NaN in the file).
     pub max: Option<f64>,
-    /// Validated RPN expression for a `COMPUTE` data source.
+    /// Validated COMPUTE program for a `COMPUTE` data source.
     pub expression: Option<Vec<ComputeExpression>>,
 }
 
@@ -428,45 +429,27 @@ impl RrdState {
                 }
             }
             let expression = if let Some(nodes) = &d.rpn {
-                let mut expression = Vec::new();
-                for node in nodes {
-                    let value = match node.op {
-                        0 => ComputeExpression::Constant(node.value),
-                        1 => {
-                            let index = usize::try_from(node.value).map_err(|_| {
-                                corrupt(format!("ds_def[{i}]: negative COMPUTE DS index"))
-                            })?;
-                            if index >= i {
-                                return Err(corrupt(format!(
-                                    "ds_def[{i}]: COMPUTE may reference only earlier data sources"
-                                )));
-                            }
-                            ComputeExpression::DataSource(ds_names[index].clone())
+                let expression = ComputeProgram::decode(nodes, &name, &ds_names).map_err(
+                    |error| match error {
+                        DecodeError::NegativeIndex => {
+                            corrupt(format!("ds_def[{i}]: negative COMPUTE DS index"))
                         }
-                        8 => ComputeExpression::Add,
-                        10 => ComputeExpression::Subtract,
-                        11 => ComputeExpression::Multiply,
-                        12 => ComputeExpression::Divide,
-                        22 => ComputeExpression::GreaterThan,
-                        25 => ComputeExpression::If,
-                        31 => ComputeExpression::IsUnknown,
-                        other => {
-                            return Err(corrupt(format!(
-                                "ds_def[{i}]: unsupported COMPUTE RPN opcode {other}"
-                            )))
-                        }
-                    };
-                    expression.push(value);
-                }
+                        DecodeError::ForwardReference => corrupt(format!(
+                            "ds_def[{i}]: COMPUTE may reference only earlier data sources"
+                        )),
+                        DecodeError::UnsupportedOpcode(other) => corrupt(format!(
+                            "ds_def[{i}]: unsupported COMPUTE RPN opcode {other}"
+                        )),
+                        DecodeError::Program(reason) => corrupt(format!(
+                            "ds_def[{i}]: invalid COMPUTE expression: {}",
+                            compute_invalid_spec(&name, reason)
+                        )),
+                    },
+                )?;
                 Some(expression)
             } else {
                 None
             };
-            if let Some(program) = &expression {
-                DataSourceSpec::validate_expression(&name, program).map_err(|e| {
-                    corrupt(format!("ds_def[{i}]: invalid COMPUTE expression: {e}"))
-                })?;
-            }
             ds_names.push(name.clone());
             ds_defs.push(DsDefInfo {
                 name,

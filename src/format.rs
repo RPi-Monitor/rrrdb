@@ -64,6 +64,9 @@ pub(crate) const DOUBLE_SIZE: usize = std::mem::size_of::<f64>();
 /// Number of `par[10]` doubles in each header structure.
 pub(crate) const PAR_COUNT: usize = 10;
 
+/// RRDtool `OP_END` terminator closing a COMPUTE program's RPN encoding.
+pub(crate) const OP_END: u8 = 32;
+
 /// Index of `PDP_unkn_sec_cnt` in `pdp_prep.scratch` — a `u_cnt` (native
 /// unsigned long) union member, not a double (rrdtool 1.11.0 `pdp_par_en`).
 pub(crate) const PDP_UNKN_SEC_CNT: usize = 0;
@@ -641,10 +644,12 @@ impl DsDef {
         })
     }
 
-    pub(crate) fn with_rpn(mut self, rpn: Vec<RpnNode>) -> Self {
-        let mut nodes = rpn;
-        nodes.push(RpnNode { op: 32, value: 0 });
-        self.rpn = Some(nodes);
+    pub(crate) fn with_rpn(mut self, mut rpn: Vec<RpnNode>) -> Self {
+        rpn.push(RpnNode {
+            op: OP_END,
+            value: 0,
+        });
+        self.rpn = Some(rpn);
         self
     }
 
@@ -685,8 +690,7 @@ impl DsDef {
             let mut terminated = false;
             for node in bytes.chunks_exact(4) {
                 let op = node[0];
-                if op == 32 {
-                    // RRDtool OP_END
+                if op == OP_END {
                     terminated = true;
                     break;
                 }

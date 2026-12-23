@@ -3,9 +3,10 @@
 //!
 //! No RRDtool-style string parsing is exposed: every input is a Rust type.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::compute;
 use crate::error::Error;
 
 /// Maximum length in bytes of a data source name (`ds_nam[20]` minus the NUL terminator).
@@ -35,12 +36,12 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 /// | `DDERIVE` | `(v − v_prev) / Δt` in double precision | `U`, baseline set | negative rate allowed | breaks baseline chain |
 /// | `COUNTER` | `(v − v_prev) / Δt`, sequential 32/64-bit overflow addends | `U`, baseline set | overflow addends (negative remainder kept) | breaks baseline chain |
 /// | `DCOUNTER` | `(v − v_prev) / Δt` in double precision | `U`, baseline set | direction reversal → `U` (no addend) | breaks baseline chain |
-/// | `COMPUTE` | typed RPN expression over earlier DS PDPs | computed from operands | n/a | operator-specific RPN semantics |
+/// | `COMPUTE` | typed COMPUTE program over earlier DS PDPs | computed from operands | n/a | operator-specific program semantics |
 ///
 /// `min`/`max` bounds are checked on the computed rate (on the raw value for
 /// `GAUGE`); a heartbeat-exceeded gap yields `U`. `COMPUTE` has no heartbeat
 /// or bounds and is built with [`DataSourceSpec::compute`] and a typed
-/// [`ComputeExpression`] program. All variants round-trip through
+/// COMPUTE program of [`ComputeExpression`] instructions. All variants round-trip through
 /// [`DsType::as_str`] and [`std::str::FromStr`]; unknown names are rejected
 /// with [`Error::UnsupportedDsType`].
 ///
@@ -84,7 +85,7 @@ pub enum DsType {
     /// Signed double-precision counter; direction reversal yields unknown
     /// (`DCOUNTER`).
     DCounter,
-    /// RPN expression over other DS PDPs (`COMPUTE`).
+    /// COMPUTE program over other DS PDPs (`COMPUTE`).
     Compute,
 }
 
@@ -219,23 +220,24 @@ pub enum DataSourceSpec {
         /// Optional upper bound (`None` = unknown/unbounded).
         max: Option<f64>,
     },
-    /// Data source computed from earlier DS PDPs using a typed RPN program.
+    /// Data source computed from earlier DS PDPs using a typed COMPUTE
+    /// program.
     Compute {
         /// DS name (1..=19 bytes, no NUL).
         name: String,
-        /// RPN expression (at most 19 instructions).
+        /// COMPUTE program (at most 19 instructions).
         expression: Vec<ComputeExpression>,
     },
 }
 
-/// One typed RPN instruction for a `COMPUTE` data source.
+/// One instruction of a typed COMPUTE program for a `COMPUTE` data source.
 ///
-/// A program contains 1..=19 instructions, is evaluated from left to right
-/// with a stack, must leave exactly one value on the stack, and may reference
-/// only data sources defined earlier in the same file (never itself; the
-/// referenced on-disk DS index must fit `i16::MAX`). Constants are `i16`.
-/// RRDtool stores at most 19 instructions plus its terminator in the fixed
-/// `ds_def.par` area.
+/// A COMPUTE program contains 1..=19 instructions, is evaluated from left to
+/// right with a stack, must leave exactly one value on the stack, and may
+/// reference only data sources defined earlier in the same file (never
+/// itself; the referenced on-disk DS index must fit `i16::MAX`). Constants
+/// are `i16`. On disk RRDtool encodes at most 19 instructions plus its
+/// `OP_END` terminator as RPN nodes in the fixed `ds_def.par` area.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComputeExpression {
     /// Push the current PDP for the named data source.
@@ -276,7 +278,7 @@ impl DataSourceSpec {
         }
     }
 
-    /// Builds a computed data source with a typed RPN expression.
+    /// Builds a computed data source with a typed COMPUTE program.
     pub fn compute(name: impl Into<String>, expression: Vec<ComputeExpression>) -> Self {
         Self::Compute {
             name: name.into(),
@@ -323,69 +325,38 @@ impl DataSourceSpec {
         }
     }
 
-    /// RPN expression for a COMPUTE data source.
+    /// COMPUTE program for a COMPUTE data source.
     pub fn expression(&self) -> Option<&[ComputeExpression]> {
         match self {
             Self::Input { .. } => None,
             Self::Compute { expression, .. } => Some(expression),
         }
     }
+}
 
-    pub(crate) fn validate_expression(
-        name: &str,
-        program: &[ComputeExpression],
-    ) -> Result<(), Error> {
-        if program.is_empty() || program.len() > 19 {
-            return Err(Error::InvalidSpec(format!(
-                "COMPUTE expression for '{}' must contain 1..=19 RPN instructions",
-                name
-            )));
-        }
-        let mut depth = 0usize;
-        for instruction in program {
-            match instruction {
-                ComputeExpression::DataSource(_) | ComputeExpression::Constant(_) => {
-                    depth += 1;
-                }
-                ComputeExpression::IsUnknown => {
-                    if depth < 1 {
-                        return Err(Error::InvalidSpec(format!(
-                            "COMPUTE expression for '{}' has an RPN stack underflow",
-                            name
-                        )));
-                    }
-                }
-                ComputeExpression::Add
-                | ComputeExpression::Subtract
-                | ComputeExpression::Multiply
-                | ComputeExpression::Divide
-                | ComputeExpression::GreaterThan => {
-                    if depth < 2 {
-                        return Err(Error::InvalidSpec(format!(
-                            "COMPUTE expression for '{}' has an RPN stack underflow",
-                            name
-                        )));
-                    }
-                    depth -= 1;
-                }
-                ComputeExpression::If => {
-                    if depth < 3 {
-                        return Err(Error::InvalidSpec(format!(
-                            "COMPUTE expression for '{}' has an RPN stack underflow",
-                            name
-                        )));
-                    }
-                    depth -= 2;
-                }
-            }
-        }
-        if depth != 1 {
-            return Err(Error::InvalidSpec(format!(
-                "COMPUTE expression for '{}' leaves {depth} values on the RPN stack",
-                name
-            )));
-        }
-        Ok(())
+/// Translates a COMPUTE program validation failure into the public
+/// [`Error::InvalidSpec`] contract used by `create` and the file reader.
+pub(crate) fn compute_invalid_spec(owner: &str, reason: compute::ProgramError) -> Error {
+    match reason {
+        compute::ProgramError::Length => Error::InvalidSpec(format!(
+            "COMPUTE expression for '{owner}' must contain 1..={} RPN instructions",
+            compute::MAX_INSTRUCTIONS
+        )),
+        compute::ProgramError::StackUnderflow => Error::InvalidSpec(format!(
+            "COMPUTE expression for '{owner}' has an RPN stack underflow"
+        )),
+        compute::ProgramError::StackDepth(depth) => Error::InvalidSpec(format!(
+            "COMPUTE expression for '{owner}' leaves {depth} values on the RPN stack"
+        )),
+        compute::ProgramError::SelfReference => Error::InvalidSpec(format!(
+            "COMPUTE data source '{owner}' cannot reference itself"
+        )),
+        compute::ProgramError::UnavailableReference(reference) => Error::InvalidSpec(format!(
+            "COMPUTE data source '{owner}' may reference only earlier data sources; '{reference}' is unavailable"
+        )),
+        compute::ProgramError::IndexRange(reference) => Error::InvalidSpec(format!(
+            "COMPUTE reference '{reference}' exceeds the RRDtool on-disk DS index range"
+        )),
     }
 }
 
@@ -423,8 +394,8 @@ impl DataSourceSpec {
     /// [`DS_NAME_MAX_LEN`] bytes or contains a byte outside `[A-Za-z0-9_-]`;
     /// when `heartbeat` is zero or exceeds the native `unsigned long` range;
     /// when a bound is NaN; when both bounds are set and `min >= max`; or when
-    /// a `COMPUTE` expression is empty, has more than 19 instructions, or
-    /// underflows/leaves values on the RPN stack.
+    /// a COMPUTE program is empty, has more than 19 instructions, or
+    /// underflows/leaves values on the program stack.
     /// Returns [`Error::UnsupportedDsType`] when a [`DataSourceSpec::Input`]
     /// carries [`DsType::Compute`]; construct computed sources with
     /// [`DataSourceSpec::compute`].
@@ -485,7 +456,8 @@ impl DataSourceSpec {
                 }
             }
             Self::Compute { name, expression } => {
-                Self::validate_expression(name, expression)?;
+                compute::ComputeProgram::validate_structure(expression)
+                    .map_err(|reason| compute_invalid_spec(name, reason))?;
             }
         }
         Ok(())
@@ -604,7 +576,7 @@ impl CreateSpec {
     /// `unsigned long` / `i64` range, or when `start` does not fit the native
     /// `time_t` range; when no data source or no archive is present; when a DS
     /// or RRA fails [`DataSourceSpec::validate`] / [`ArchiveSpec::validate`];
-    /// when a `COMPUTE` expression references itself, a DS that is not defined
+    /// when a COMPUTE program references itself, a DS that is not defined
     /// earlier, or a DS whose on-disk index exceeds `i16::MAX`; when a count or
     /// size overflows; or when the computed layout exceeds
     /// [`MAX_FILE_SIZE`] (1 GiB). Returns [`Error::DuplicateDataSource`] when
@@ -687,32 +659,13 @@ impl CreateSpec {
                 return Err(Error::DuplicateDataSource(ds.name().to_string()));
             }
         }
-        let mut available = HashMap::new();
-        for (index, ds) in self.data_sources.iter().enumerate() {
-            if let Some(program) = ds.expression() {
-                for node in program {
-                    if let ComputeExpression::DataSource(name) = node {
-                        if name == ds.name() {
-                            return Err(Error::InvalidSpec(format!(
-                                "COMPUTE data source '{}' cannot reference itself",
-                                ds.name()
-                            )));
-                        }
-                        let Some(source_index) = available.get(name.as_str()) else {
-                            return Err(Error::InvalidSpec(format!(
-                                "COMPUTE data source '{}' may reference only earlier data sources; '{}' is unavailable",
-                                ds.name(), name
-                            )));
-                        };
-                        if *source_index > i16::MAX as usize {
-                            return Err(Error::InvalidSpec(format!(
-                                "COMPUTE reference '{name}' exceeds the RRDtool on-disk DS index range"
-                            )));
-                        }
-                    }
-                }
+        let mut earlier: Vec<&str> = Vec::with_capacity(self.data_sources.len());
+        for ds in &self.data_sources {
+            if let Some(expression) = ds.expression() {
+                compute::ComputeProgram::compile(expression, ds.name(), &earlier)
+                    .map_err(|reason| compute_invalid_spec(ds.name(), reason))?;
             }
-            available.insert(ds.name(), index);
+            earlier.push(ds.name());
         }
         for rra in &self.archives {
             rra.validate()?;
@@ -885,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_expression_validation_rejects_bad_rpn_and_references() {
+    fn compute_expression_validation_rejects_bad_stack_and_references() {
         let mut spec = create_spec();
         spec.data_sources.push(DataSourceSpec::compute(
             "derived",
@@ -949,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_expressions_are_limited_to_nineteen_rpn_instructions() {
+    fn compute_expressions_are_limited_to_nineteen_instructions() {
         let empty = DataSourceSpec::compute("derived", Vec::new());
         assert!(matches!(
             empty.validate(),

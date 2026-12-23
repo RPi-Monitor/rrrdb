@@ -13,7 +13,7 @@ by path only. `libfuzzer-sys` is a dependency of *this* harness, never of
 |---|---|
 | `fuzz_reader` | `RrdState::from_bytes` on raw bytes and on mutated valid files — must never panic, only return structured errors |
 | `fuzz_update` | `update` on a corrupted/mutated or valid file on disk, with values for every input DS type — must never panic and never leave a partial file |
-| `fuzz_spec` | `CreateSpec::validate` on specs decoded from raw bytes (every DS type, including COMPUTE RPN programs) — must never panic |
+| `fuzz_spec` | `CreateSpec::validate` on specs decoded from raw bytes (every DS type, including COMPUTE programs) — must never panic |
 | `fuzz_time` | `RrdState::resolve_time` on raw bytes and mutated valid files with fuzz-derived timestamps — must never panic and keep the `ResolvedTime` invariants (P111) |
 
 The shared `base_image()` contains all seven DS types (six input types plus a

@@ -66,7 +66,7 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   `ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`) are supported for
   create, read, update and re-read, with oracle-verified semantics and
   differential proof against RRDtool 1.11.0 (ADR-0003,
-  [`docs/ds-types.md`](docs/ds-types.md)). `COMPUTE` uses a typed RPN program
+  [`docs/ds-types.md`](docs/ds-types.md)). `COMPUTE` uses a typed COMPUTE program
   over earlier DS PDPs.
 - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`.
 - **Platforms**: Linux little-endian x86_64, i686, arm64 and armhf (ADR-0006/
@@ -88,10 +88,10 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   values must be finite integers whose signed decimal form fits in 29
   characters, and `DCOUNTER`/`DDERIVE` values may be fractional or non-finite
   with a canonical decimal form fitting in 29 characters. `COMPUTE` is built
-  with `DataSourceSpec::compute`: 1..=19 typed RPN instructions, `i16`
-  constants, references only to earlier DS (index <= `i16::MAX`), leaving
-  exactly one value on the stack; it takes no update value and has no
-  heartbeat or bounds. An `Input` DS with `DsType::Compute` is rejected.
+  with `DataSourceSpec::compute`: a COMPUTE program of 1..=19 typed
+  instructions, `i16` constants, references only to earlier DS (index <=
+  `i16::MAX`), leaving exactly one value on the program stack; it takes no
+  update value and has no heartbeat or bounds. An `Input` DS with `DsType::Compute` is rejected.
 - **Errors**: the public API returns the typed `rrrdb::Error` enum
   (`InvalidSpec`, `DuplicateDataSource`, `UnsupportedDsType` for unknown type
   names or `COMPUTE` as an input DS, `FileExists`, `CorruptFile`,

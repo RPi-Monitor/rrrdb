@@ -30,7 +30,7 @@ negative rate. Verified against the oracle by
 
 For `COMPUTE`, RRDtool stores RPN nodes in the existing `ds_def.par` union:
 one opcode byte, a padding byte, and a little-endian `short` operand per node.
-The fixed area holds 19 expression nodes and an `OP_END` node (opcode 32),
+The fixed area holds 19 instruction nodes and an `OP_END` node (opcode 32),
 with no change to the DS definition or header size. Verified operator codes
 used by this crate are `NUMBER=0`, `VARIABLE=1`, `ADD=8`, `SUB=10`, `MUL=11`,
 `DIV=12`, `GT=22`, `IF=25`, `UN=31`, `END=32`. RRDtool resolves source
@@ -38,7 +38,7 @@ references by DS index and only accepts references to earlier data sources.
 `IF` selects its false branch for zero or unknown conditions; `UN` returns 1
 for an unknown value and 0 otherwise. Arithmetic and comparison propagate
 unknown values. `PREV`, `TIME` and `LTIME` are not accepted in COMPUTE
-expressions.
+programs.
 
 Verified by byte-for-byte comparison with
 `rrdtool create --step 10 --start 0 DS:value:GAUGE:600:U:U RRA:AVERAGE:0.5:1:10`
