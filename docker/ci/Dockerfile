@@ -4,7 +4,7 @@
 # this Dockerfile (or the workflow) changes. The source code is not copied:
 # each job checks out the repository and runs inside this image.
 #
-# Image: ghcr.io/xavierberger/rrrdb/ci:latest
+# Image: ghcr.io/rpi-monitor/rrrdb/ci:latest
 
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
