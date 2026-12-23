@@ -10,9 +10,8 @@ differential protocol in [`docs/differential-tests.md`](differential-tests.md).
 The verified PDP semantics, on-disk storage and reader behaviour for all
 seven RRDtool data source types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`,
 `COUNTER`, `DCOUNTER`, `COMPUTE`) are documented in
-[`docs/ds-types.md`](ds-types.md). That document supersedes the indicative
-table previously present in `src/api.rs` (P22), which contained an
-inaccuracy on `ABSOLUTE` (it is `v / Δt`, not `(v − v_prev) / Δt`).
+[`docs/ds-types.md`](ds-types.md). That document and the frozen `DsType`
+semantics table in `src/api.rs` are the reference contract.
 
 ## `COUNTER` overflow catcher
 

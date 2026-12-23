@@ -1,10 +1,12 @@
 # Data source type semantics (RRDtool 1.11.0 oracle)
 
-This document records the verified PDP semantics, on-disk storage and
-reader behaviour for every RRDtool data source type, probed against the
-RRDtool 1.11.0 oracle (Debian `librrds-perl` build). It supersedes the
-indicative table in `src/api.rs` (P22), which contained inaccuracies —
-in particular the `ABSOLUTE` row.
+This document is the frozen reference for the PDP semantics, on-disk storage,
+crate API limits and target reader behaviour of all seven RRDtool data source
+types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`,
+`COMPUTE`), probed against the RRDtool 1.11.0 oracle (Debian `librrds-perl`
+build). The `DsType` API contract in `src/api.rs` carries a frozen PDP
+semantics table consistent with this document. Every retained type can be
+created, read, updated and re-read with differential proof against `rrdtool`.
 
 All probes use `--step 10` and epoch timestamps around `1700000000`.
 
@@ -19,6 +21,36 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 | `COUNTER` | `(v − v_prev) / Δt` | PDP = U (no baseline) | additive 32/64-bit overflow adjustment | yes, 32/64-bit | `U` breaks baseline chain |
 | `DCOUNTER` | `(v − v_prev) / Δt` (double) | PDP = U (no baseline) | direction reversal → PDP = U (no overflow adjustment) | no | `U` breaks baseline chain |
 | `COMPUTE` | RPN expr over other DS PDPs | computed from other DS | n/a (derived) | n/a | operator-specific RPN semantics |
+
+## Crate API contract and limits
+
+All seven types are exposed through [`DsType`](../src/api.rs). Common
+input-DS rules:
+
+- DS names are 1..=19 bytes from `[A-Za-z0-9_-]` and unique within the file;
+- `heartbeat > 0` and fits the target's native `unsigned long`;
+- `min`/`max` are optional and non-NaN; when both are set `min < max`; bounds
+  are checked on the computed rate (the raw value for `GAUGE`);
+- `update` takes the timestamp strictly after `last_up` and exactly one
+  `UpdateValue` per non-`COMPUTE` DS, in file order.
+
+Per-type limits:
+
+| Type | Typed API construction | Update value limits |
+|---|---|---|
+| `GAUGE` | `DataSourceSpec::input` | any `f64` (`UpdateValue::Value`) |
+| `DERIVE` | `DataSourceSpec::input` | finite integer; signed decimal form fits in 29 characters |
+| `ABSOLUTE` | `DataSourceSpec::input` | any `f64` |
+| `DDERIVE` | `DataSourceSpec::input` | fractional and non-finite allowed; canonical decimal form fits in 29 characters |
+| `COUNTER` | `DataSourceSpec::input` | finite integer; signed decimal form fits in 29 characters |
+| `DCOUNTER` | `DataSourceSpec::input` | fractional and non-finite allowed; canonical decimal form fits in 29 characters |
+| `COMPUTE` | `DataSourceSpec::compute` | no update value |
+
+A `DataSourceSpec::Input` carrying `DsType::Compute` is rejected with
+`Error::UnsupportedDsType`. `COMPUTE` programs contain 1..=19 typed
+instructions, use `i16` constants, reference only earlier data sources (whose
+on-disk index fits `i16::MAX`), and must leave exactly one value on the RPN
+stack. Holt-Winters CFs are out of scope (see below).
 
 ## Per-type details
 
@@ -48,7 +80,7 @@ All probes use `--step 10` and epoch timestamps around `1700000000`.
 ### `ABSOLUTE`
 
 - **PDP**: `v / Δt` — the absolute value divided by the elapsed time.
-  **Not** `(v − v_prev) / Δt`. The `api.rs` comment was wrong on this point.
+  **Not** `(v − v_prev) / Δt`.
 - **First value**: PDP = v / Δt immediately (no baseline needed).
 - **Decreasing**: no special handling; PDP = v / Δt regardless.
 - **Min/max bounds**: apply to the computed rate `v / Δt`, not the raw value.

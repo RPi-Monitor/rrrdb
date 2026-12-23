@@ -19,32 +19,30 @@ pub const DS_NAME_MAX_LEN: usize = 19;
 /// 64-bit targets where the u64 overflow checks alone would not trigger.
 pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 
-/// Data source type (ADR-0003). All seven RRDtool DS types are represented;
-/// `Gauge`, `Derive`, `Absolute`, `Counter`, `DCounter`, `DDerive` and
-/// `Compute` have PDP computation implemented. All types are accepted by
-/// [`std::str::FromStr`] (round-trip with [`DsType::as_str`]). Construct a
-/// `COMPUTE` data source with [`DataSourceSpec::compute`] and a typed RPN
-/// expression.
+/// Data source type (ADR-0003): all seven RRDtool DS types are supported.
 ///
-/// # Extension contract (P22)
+/// The PDP semantics below are frozen against the RRDtool 1.11.0 oracle; the
+/// full per-type specification (storage, parsers, edge cases and the
+/// `javascriptrrd` reader behaviour) is in
+/// [`docs/ds-types.md`](../docs/ds-types.md). Every type can be created, read,
+/// updated and re-read with differential proof against the oracle.
 ///
-/// Verified PDP semantics (probed against the RRDtool 1.11.0 oracle) are
-/// documented in [`docs/ds-types.md`](../docs/ds-types.md):
+/// | Type | PDP formula | First value | Decreasing / reset | `U` handling |
+/// |---|---|---|---|---|
+/// | `GAUGE` | `v` | `v` | `v` | `U` |
+/// | `DERIVE` | `(v − v_prev) / Δt` (integer readings) | `U`, baseline set | negative rate allowed (mixed signs → `U`) | breaks baseline chain |
+/// | `ABSOLUTE` | `v / Δt` | `v / Δt` | `v / Δt` | `U` |
+/// | `DDERIVE` | `(v − v_prev) / Δt` in double precision | `U`, baseline set | negative rate allowed | breaks baseline chain |
+/// | `COUNTER` | `(v − v_prev) / Δt`, sequential 32/64-bit overflow addends | `U`, baseline set | overflow addends (negative remainder kept) | breaks baseline chain |
+/// | `DCOUNTER` | `(v − v_prev) / Δt` in double precision | `U`, baseline set | direction reversal → `U` (no addend) | breaks baseline chain |
+/// | `COMPUTE` | typed RPN expression over earlier DS PDPs | computed from operands | n/a | operator-specific RPN semantics |
 ///
-/// | Type | PDP semantics (verified) | Implemented |
-/// |---|---|---|
-/// | `GAUGE` | value = v | ✓ |
-/// | `DERIVE` | rate = (v − v_prev) / Δt | ✓ |
-/// | `ABSOLUTE` | rate = v / Δt (absolute value / elapsed time) | ✓ |
-/// | `DDERIVE` | rate = (v − v_prev) / Δt in double precision, may be negative | ✓ |
-/// | `COUNTER` | rate = (v − v_prev) / Δt, with sequential 32/64-bit overflow addends | ✓ |
-/// | `DCOUNTER` | rate = (v − v_prev) / Δt in double precision; direction reversal → U (no overflow addend) | ✓ |
-/// | `COMPUTE` | typed RPN expression over earlier DS PDPs | ✓ |
-///
-/// Each future type must arrive with its own PDP semantics tests **and** a
-/// differential comparison against the rrdtool oracle before being accepted;
-/// adding a variant to this enum is the only API change allowed for an
-/// extension (no breaking change).
+/// `min`/`max` bounds are checked on the computed rate (on the raw value for
+/// `GAUGE`); a heartbeat-exceeded gap yields `U`. `COMPUTE` has no heartbeat
+/// or bounds and is built with [`DataSourceSpec::compute`] and a typed
+/// [`ComputeExpression`] program. All variants round-trip through
+/// [`DsType::as_str`] and [`std::str::FromStr`]; unknown names are rejected
+/// with [`Error::UnsupportedDsType`].
 ///
 /// # Examples
 ///
@@ -73,16 +71,18 @@ pub const MAX_FILE_SIZE: u64 = 1 << 30; // 1 GiB
 pub enum DsType {
     /// Raw value stored as-is (`GAUGE`).
     Gauge,
-    /// Rate of change from a monotonically increasing counter (`DERIVE`).
+    /// Signed difference between consecutive integer readings divided by
+    /// elapsed time (`DERIVE`).
     Derive,
     /// Absolute value divided by elapsed time (`ABSOLUTE`).
     Absolute,
-    /// Derive in double precision, may be negative (`DDERIVE`).
+    /// Signed double-precision difference between consecutive readings
+    /// divided by elapsed time (`DDERIVE`).
     DDerive,
     /// Counter with sequential 32/64-bit overflow addends (`COUNTER`).
     Counter,
-    /// Signed counter in double precision, reset on direction reversal
-    /// (`DCOUNTER`), no overflow addend.
+    /// Signed double-precision counter; direction reversal yields unknown
+    /// (`DCOUNTER`).
     DCounter,
     /// RPN expression over other DS PDPs (`COMPUTE`).
     Compute,
@@ -102,11 +102,11 @@ impl DsType {
         }
     }
 
-    /// Whether this DS type has PDP computation implemented.
+    /// Whether this DS type is supported by the crate.
     ///
-    /// Returns `true` for `Gauge`, `Derive`, `Absolute`, `Counter`,
-    /// `DCounter`, `DDerive` and `Compute`. `COMPUTE` must be constructed
-    /// with [`DataSourceSpec::compute`]; using it as an input type is rejected.
+    /// Every variant is supported and returns `true`; all seven RRDtool
+    /// types have PDP computation implemented. Unknown type names fail in
+    /// [`std::str::FromStr`] with [`Error::UnsupportedDsType`].
     pub fn is_supported(&self) -> bool {
         matches!(
             self,
@@ -126,9 +126,7 @@ impl std::str::FromStr for DsType {
 
     /// Parses a DS type name as stored in the RRD file (`dst[20]`).
     ///
-    /// Accepts all seven documented RRDtool types. Use
-    /// [`DsType::is_supported`] to check whether a type has PDP computation
-    /// implemented; [`DataSourceSpec::validate`] rejects unsupported types
+    /// Accepts all seven supported RRDtool types; unknown names are rejected
     /// with [`Error::UnsupportedDsType`].
     fn from_str(s: &str) -> Result<DsType, Error> {
         match s {
@@ -211,7 +209,8 @@ pub enum DataSourceSpec {
     Input {
         /// DS name (1..=19 bytes, no NUL).
         name: String,
-        /// Input DS type.
+        /// Input DS type; [`DsType::Compute`] is rejected with
+        /// [`Error::UnsupportedDsType`] (use [`DataSourceSpec::Compute`]).
         ds_type: DsType,
         /// Heartbeat in seconds.
         heartbeat: u64,
@@ -231,8 +230,12 @@ pub enum DataSourceSpec {
 
 /// One typed RPN instruction for a `COMPUTE` data source.
 ///
-/// A program is evaluated from left to right with a stack. RRDtool stores at
-/// most 19 instructions plus its terminator in the fixed `ds_def.par` area.
+/// A program contains 1..=19 instructions, is evaluated from left to right
+/// with a stack, must leave exactly one value on the stack, and may reference
+/// only data sources defined earlier in the same file (never itself; the
+/// referenced on-disk DS index must fit `i16::MAX`). Constants are `i16`.
+/// RRDtool stores at most 19 instructions plus its terminator in the fixed
+/// `ds_def.par` area.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComputeExpression {
     /// Push the current PDP for the named data source.
@@ -419,9 +422,12 @@ impl DataSourceSpec {
     /// Returns [`Error::InvalidSpec`] when the name is empty, longer than
     /// [`DS_NAME_MAX_LEN`] bytes or contains a byte outside `[A-Za-z0-9_-]`;
     /// when `heartbeat` is zero or exceeds the native `unsigned long` range;
-    /// when a bound is NaN; or when both bounds are set and `min >= max`.
-    /// Returns [`Error::UnsupportedDsType`] when the DS type has no PDP
-    /// computation implemented yet (see [`DsType::is_supported`]).
+    /// when a bound is NaN; when both bounds are set and `min >= max`; or when
+    /// a `COMPUTE` expression is empty, has more than 19 instructions, or
+    /// underflows/leaves values on the RPN stack.
+    /// Returns [`Error::UnsupportedDsType`] when a [`DataSourceSpec::Input`]
+    /// carries [`DsType::Compute`]; construct computed sources with
+    /// [`DataSourceSpec::compute`].
     ///
     /// # Example
     ///
@@ -542,7 +548,9 @@ impl ArchiveSpec {
 /// CLI's "simple signed integer" readings; `update` rejects the other cases
 /// with [`Error::InvalidSpec`] (P102). `DCOUNTER` and `DDERIVE` readings may
 /// be fractional or non-finite, but their canonical decimal form must also
-/// fit in 29 characters. `GAUGE` readings are not restricted.
+/// fit in 29 characters. `GAUGE` and `ABSOLUTE` readings are not restricted.
+/// `COMPUTE` data sources take no update value: `update` expects one value per
+/// non-`COMPUTE` data source, in file order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UpdateValue {
     /// Known measurement.
@@ -596,7 +604,9 @@ impl CreateSpec {
     /// `unsigned long` / `i64` range, or when `start` does not fit the native
     /// `time_t` range; when no data source or no archive is present; when a DS
     /// or RRA fails [`DataSourceSpec::validate`] / [`ArchiveSpec::validate`];
-    /// when a count or size overflows; or when the computed layout exceeds
+    /// when a `COMPUTE` expression references itself, a DS that is not defined
+    /// earlier, or a DS whose on-disk index exceeds `i16::MAX`; when a count or
+    /// size overflows; or when the computed layout exceeds
     /// [`MAX_FILE_SIZE`] (1 GiB). Returns [`Error::DuplicateDataSource`] when
     /// two data sources share a name.
     ///

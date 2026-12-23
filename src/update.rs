@@ -195,7 +195,7 @@ pub(crate) fn plan_update(
         )));
     }
 
-    // Reject files with DS types lacking PDP computation.
+    // A COMPUTE data source read from a file must carry its RPN expression.
     for ds in &state.ds_defs {
         if ds.ds_type == DsType::Compute && ds.expression.is_none() {
             return Err(Error::CorruptFile(format!(
@@ -500,12 +500,13 @@ fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> R
 ///
 /// # Errors
 ///
-/// `values` must contain exactly one [`UpdateValue`] per data source, in
-/// file order. Returns [`Error::InvalidSpec`] on a count mismatch, on a
-/// DERIVE/COUNTER reading that is not a finite integer whose signed decimal
-/// form fits the 29-character `last_ds` field (P102, oracle `rrd_diff`
-/// contract), or on a DCOUNTER/DDERIVE reading whose canonical decimal form
-/// exceeds that field; [`Error::CorruptFile`] when the file is not a valid RRD
+/// `values` must contain exactly one [`UpdateValue`] per non-`COMPUTE` data
+/// source, in file order (`COMPUTE` PDPs are derived). Returns
+/// [`Error::InvalidSpec`] on a count mismatch, on a `DERIVE`/`COUNTER` reading
+/// that is not a finite integer whose signed decimal form fits the
+/// 29-character `last_ds` field (P102, oracle `rrd_diff` contract), or on a
+/// `DCOUNTER`/`DDERIVE` reading whose canonical decimal form exceeds that
+/// field; [`Error::CorruptFile`] when the file is not a valid RRD
 /// (including one larger than `MAX_FILE_SIZE` bytes, rejected by the bounded
 /// read of P101 before anything is read) or when a DCOUNTER/DDERIVE stored
 /// `last_ds` cannot be parsed; [`Error::InvalidTimestamp`] when `ts` is not
