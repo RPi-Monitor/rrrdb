@@ -24,9 +24,7 @@ use crate::api::{DsType, Timestamp, UpdateValue};
 use crate::atomic::write_bytes_atomic;
 use crate::compute::ComputeProgram;
 use crate::error::Error;
-use crate::format::{
-    self, CdpPrep, FixedStr, PdpPrep, RraPtr, DOUBLE_SIZE, LAST_DS_LEN, ULONG_SIZE,
-};
+use crate::format::{self, CdpPrepPatch, FilePatch, PdpPrepPatch, RingRunPatch, LAST_DS_LEN};
 use crate::reader::{read_bounded, CdpPrepState, PdpPrepState, RrdState};
 use crate::time_seq::ResolvedTime;
 use crate::{pdp, rra};
@@ -376,126 +374,43 @@ pub(crate) fn plan_update(
     })
 }
 
-/// Writes a native `unsigned long` into `buf` at `off` (little-endian).
-fn poke_ulong(buf: &mut [u8], off: usize, v: u64) -> Result<(), Error> {
-    // P112: the value is computed by the crate and pre-validated, so an encode
-    // failure is an internal invariant, not caller input.
-    let bytes = format::encode_ulong(v, ULONG_SIZE).ok_or_else(|| {
-        Error::InternalInvariant(format!("value {v} does not fit in a native unsigned long"))
-    })?;
-    buf[off..off + ULONG_SIZE].copy_from_slice(&bytes[..ULONG_SIZE]);
-    Ok(())
-}
-
-/// Writes a native `time_t` into `buf` at `off` (little-endian).
-fn poke_time_t(buf: &mut [u8], off: usize, v: i64) -> Result<(), Error> {
-    // P112: resolve_update_time already checked fits_time_t; an encode failure
-    // here is an internal invariant.
-    let bytes = format::encode_time_t(v, format::TIME_T_SIZE).ok_or_else(|| {
-        Error::InternalInvariant(format!("timestamp {v} does not fit in a native time_t"))
-    })?;
-    buf[off..off + format::TIME_T_SIZE].copy_from_slice(&bytes[..format::TIME_T_SIZE]);
-    Ok(())
-}
-
-/// Writes an `f64` into `buf` at `off` (little-endian).
-fn poke_f64(buf: &mut [u8], off: usize, v: f64) {
-    buf[off..off + DOUBLE_SIZE].copy_from_slice(&v.to_le_bytes());
-}
-
-/// Writes one `unival` `u_cnt` entry (native ulong + zero padding to
-/// `DOUBLE_SIZE`) into `buf` at `off`. `v` carries the count as an `f64`.
-fn poke_unival_cnt(buf: &mut [u8], off: usize, v: f64) -> Result<(), Error> {
-    // Saturating cast: NaN and negatives become 0 (oracle u_cnt semantics).
-    let n = v as u64;
-    poke_ulong(buf, off, n)?;
-    for b in &mut buf[off + ULONG_SIZE..off + DOUBLE_SIZE] {
-        *b = 0;
-    }
-    Ok(())
-}
-
-/// Patches the in-memory file image with the update plan.
-///
-/// Only the sections that changed are overwritten: `live_head`,
-/// `pdp_prep`, `cdp_prep`, `rra_ptr` and the ring-buffer rows that
-/// received a CDP.
+/// Patches the in-memory file image with the update plan through the format
+/// module's typed patch interface.
 fn apply_plan_to_bytes(buf: &mut [u8], state: &RrdState, plan: &UpdatePlan) -> Result<(), Error> {
-    let layout = &state.layout;
-    let ds_cnt = state.ds_cnt as usize;
-    let rra_cnt = state.rra_cnt as usize;
-
-    // live_head: last_up + last_up_usec (usec stays 0).
-    poke_time_t(buf, layout.live_head_off, plan.last_up)?;
-    poke_ulong(buf, layout.live_head_off + format::TIME_T_SIZE, 0)?;
-
-    // pdp_prep[i]: last_ds[30] + padding + scratch[10].
-    // scratch[0] (PDP_unkn_sec_cnt) is a u_cnt union member; scratch[1..] are doubles.
-    let pdp_scratch_off = format::align_up(LAST_DS_LEN, format::DOUBLE_ALIGN);
-    for (i, pdp) in plan.pdp_preps.iter().enumerate() {
-        let base = layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN;
-        // P112: last_ds is produced by the crate's own last_ds_text (length
-        // pre-validated by validate_last_ds_value), so too-long is an internal
-        // invariant, not caller input.
-        let last_ds = FixedStr::<LAST_DS_LEN>::new(&pdp.last_ds)
-            .map_err(|e| Error::InternalInvariant(e.to_string()))?;
-        buf[base..base + LAST_DS_LEN].copy_from_slice(last_ds.as_bytes());
-        poke_unival_cnt(
-            buf,
-            base + pdp_scratch_off,
-            pdp.scratch[format::PDP_UNKN_SEC_CNT],
-        )?;
-        for k in 1..format::PAR_COUNT {
-            poke_f64(
-                buf,
-                base + pdp_scratch_off + k * DOUBLE_SIZE,
-                pdp.scratch[k],
-            );
-        }
-    }
-
-    // cdp_prep[idx]: scratch[10], RRA-major order (idx = rra_idx * ds_cnt + ds_idx).
-    // scratch[0] (CDP_val) and scratch[2..] are doubles; scratch[1]
-    // (CDP_unkn_pdp_cnt) is a u_cnt union member.
-    for (idx, cdp) in plan.cdp_preps.iter().enumerate() {
-        let base = layout.cdp_prep_off + idx * CdpPrep::ENCODED_LEN;
-        poke_f64(buf, base, cdp.scratch[format::CDP_VAL]);
-        poke_unival_cnt(
-            buf,
-            base + DOUBLE_SIZE,
-            cdp.scratch[format::CDP_UNKN_PDP_CNT],
-        )?;
-        for k in 2..format::PAR_COUNT {
-            poke_f64(buf, base + k * DOUBLE_SIZE, cdp.scratch[k]);
-        }
-    }
-
-    // rra_ptr[j]: cur_row.
-    for (j, &cur_row) in plan.rra_ptrs.iter().enumerate() {
-        let off = layout.rra_ptr_off + j * RraPtr::ENCODED_LEN;
-        poke_ulong(buf, off, cur_row)?;
-    }
-
-    // Ring-buffer writes: compute the base offset of each RRA's data section.
-    let mut rra_data_base = layout.data_off;
-    let mut rra_bases = Vec::with_capacity(rra_cnt);
-    for rra in &state.rra_defs {
-        rra_bases.push(rra_data_base);
-        rra_data_base += rra.row_cnt as usize * ds_cnt * DOUBLE_SIZE;
-    }
-    for run in &plan.ring_runs {
-        let row_cnt = state.rra_defs[run.rra_idx].row_cnt;
-        for k in 0..run.steps {
-            let row = (run.first_row + k) % row_cnt;
-            for (ds_idx, &(primary, secondary)) in run.values.iter().enumerate() {
-                let value = if k == 0 { primary } else { secondary };
-                let off = rra_bases[run.rra_idx] + (row as usize * ds_cnt + ds_idx) * DOUBLE_SIZE;
-                poke_f64(buf, off, value);
-            }
-        }
-    }
-
-    Ok(())
+    let pdp_preps: Vec<PdpPrepPatch<'_>> = plan
+        .pdp_preps
+        .iter()
+        .map(|p| PdpPrepPatch {
+            last_ds: &p.last_ds,
+            scratch: &p.scratch,
+        })
+        .collect();
+    let cdp_preps: Vec<CdpPrepPatch<'_>> = plan
+        .cdp_preps
+        .iter()
+        .map(|c| CdpPrepPatch {
+            scratch: &c.scratch,
+        })
+        .collect();
+    let ring_runs: Vec<RingRunPatch<'_>> = plan
+        .ring_runs
+        .iter()
+        .map(|r| RingRunPatch {
+            rra_idx: r.rra_idx,
+            first_row: r.first_row,
+            steps: r.steps,
+            values: &r.values,
+        })
+        .collect();
+    let rra_rows: Vec<u64> = state.rra_defs.iter().map(|r| r.row_cnt).collect();
+    let patch = FilePatch {
+        last_up: plan.last_up,
+        pdp_preps: &pdp_preps,
+        cdp_preps: &cdp_preps,
+        rra_ptrs: &plan.rra_ptrs,
+        ring_runs: &ring_runs,
+    };
+    format::patch_file_image(buf, &state.layout, state.ds_cnt as usize, &rra_rows, &patch)
 }
 
 /// Applies one update to an RRD file (P45).
@@ -617,7 +532,7 @@ mod tests {
     };
     use crate::atomic::testkit::{open_real_then_inject, TempDir};
     use crate::atomic::{temp_path_for, write_bytes_atomic_with};
-    use crate::format::{CDP_UNKN_PDP_CNT, CDP_VAL};
+    use crate::format::{CDP_UNKN_PDP_CNT, CDP_VAL, DOUBLE_SIZE};
 
     fn test_dir(tag: &str) -> TempDir {
         TempDir::new(&format!("p45_{tag}"))
@@ -1216,60 +1131,6 @@ mod tests {
             let v = f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
             assert_eq!(v, 5.0, "row {row}");
         }
-    }
-
-    // --- poke helpers ---
-
-    #[test]
-    fn poke_ulong_and_time_t_round_trip() {
-        let mut buf = vec![0u8; 64];
-        poke_ulong(&mut buf, 0, 42).unwrap();
-        assert_eq!(&buf[0..ULONG_SIZE], &42u64.to_le_bytes()[..ULONG_SIZE]);
-        poke_time_t(&mut buf, 32, -1).unwrap();
-        let back = format::encode_time_t(-1, format::TIME_T_SIZE).unwrap();
-        assert_eq!(
-            &buf[32..32 + format::TIME_T_SIZE],
-            &back[..format::TIME_T_SIZE]
-        );
-    }
-
-    #[test]
-    fn poke_f64_writes_little_endian() {
-        let mut buf = vec![0u8; 8];
-        poke_f64(&mut buf, 0, 3.5);
-        assert_eq!(&buf[..], &3.5f64.to_le_bytes());
-    }
-
-    // 32-bit only: on 64-bit, u64::MAX fits in a native ulong, so the error
-    // path of poke_ulong is unreachable. Covered by the i686 target run (docs/testing-strategy.md).
-    #[cfg(target_pointer_width = "32")]
-    #[test]
-    fn poke_ulong_rejects_values_above_native_range_on_32_bit() {
-        let mut buf = vec![0u8; 8];
-        let err = poke_ulong(&mut buf, 0, u64::MAX).unwrap_err();
-        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
-    }
-
-    // 32-bit only: same reasoning for poke_time_t.
-    #[cfg(target_pointer_width = "32")]
-    #[test]
-    fn poke_time_t_rejects_values_above_native_range_on_32_bit() {
-        let mut buf = vec![0u8; 8];
-        let err = poke_time_t(&mut buf, 0, i64::MAX).unwrap_err();
-        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
-    }
-
-    #[test]
-    fn apply_plan_rejects_too_long_last_ds() {
-        // compute_pdp truncates last_ds to 29 chars, so this can only happen
-        // with a hand-crafted plan; still, the error path must be covered.
-        let st = minimal_state();
-        let mut plan =
-            plan_update(&st, &resolved(1010, 10, 10), &[UpdateValue::Value(1.0)]).unwrap();
-        plan.pdp_preps[0].last_ds = "x".repeat(31); // > LAST_DS_LEN (30)
-        let mut bytes = vec![0u8; st.layout.total_len];
-        let err = apply_plan_to_bytes(&mut bytes, &st, &plan).unwrap_err();
-        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
     // --- P46: fault injection at each phase of the atomic write ---

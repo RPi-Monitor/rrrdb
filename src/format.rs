@@ -1174,6 +1174,148 @@ impl RrdFile<'_> {
     }
 }
 
+/// Per-DS `pdp_prep` values to patch into an existing file image.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PdpPrepPatch<'a> {
+    /// Last raw value as a string (`last_ds[30]`).
+    pub last_ds: &'a str,
+    /// PDP scratch values (`scratch[10]`).
+    pub scratch: &'a [f64; PAR_COUNT],
+}
+
+/// Per-(RRA, DS) `cdp_prep` values to patch into an existing file image.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CdpPrepPatch<'a> {
+    /// CDP scratch values (`scratch[10]`).
+    pub scratch: &'a [f64; PAR_COUNT],
+}
+
+/// One compact bulk ring-buffer write run for a single RRA and update batch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RingRunPatch<'a> {
+    /// Index of the RRA.
+    pub rra_idx: usize,
+    /// Row of the first written row (the ring pointer advances before the
+    /// first write).
+    pub first_row: u64,
+    /// Number of rows written (`rra_step_cnt`, capped at `row_cnt`).
+    pub steps: u64,
+    /// Per-DS `(CDP_primary_val, CDP_secondary_val)` values, in DS order.
+    pub values: &'a [(f64, f64)],
+}
+
+/// Typed plan of the sections and ring rows to patch in an existing image.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FilePatch<'a> {
+    /// New `last_up` timestamp (`last_up_usec` is written as zero).
+    pub last_up: i64,
+    /// New per-DS preparation states.
+    pub pdp_preps: &'a [PdpPrepPatch<'a>],
+    /// New per-(RRA, DS) consolidation states, **RRA-major** file order
+    /// (`cdp_idx = rra_idx * ds_cnt + ds_idx`).
+    pub cdp_preps: &'a [CdpPrepPatch<'a>],
+    /// New ring pointers.
+    pub rra_ptrs: &'a [u64],
+    /// Bulk CDP writes to the ring buffers.
+    pub ring_runs: &'a [RingRunPatch<'a>],
+}
+
+/// Writes one encoded section into its byte range of `buf`, using the same
+/// `write_to` encoder as the full-image writer.
+fn write_section(
+    buf: &mut [u8],
+    off: usize,
+    len: usize,
+    write: impl FnOnce(&mut AlignedWriter<&mut [u8]>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut w = AlignedWriter::new(&mut buf[off..off + len]);
+    write(&mut w)?;
+    debug_assert_eq!(w.pos(), len);
+    Ok(())
+}
+
+/// Patches the changed sections of an existing file image from a typed plan.
+///
+/// Only `live_head`, `pdp_prep`, `cdp_prep`, `rra_ptr` and the ring-buffer
+/// rows that received a CDP are rewritten; the file prefix and all other
+/// structures are left byte-for-byte unchanged. `layout`, `ds_cnt` and
+/// `rra_rows` must describe the validated file that `buf` contains.
+pub(crate) fn patch_file_image(
+    buf: &mut [u8],
+    layout: &FileLayout,
+    ds_cnt: usize,
+    rra_rows: &[u64],
+    patch: &FilePatch<'_>,
+) -> Result<(), Error> {
+    write_section(buf, layout.live_head_off, LiveHead::ENCODED_LEN, |w| {
+        LiveHead {
+            last_up: patch.last_up,
+            last_up_usec: 0,
+        }
+        .write_to(w)
+    })?;
+
+    for (i, pdp) in patch.pdp_preps.iter().enumerate() {
+        // P112: last_ds is produced by the crate's own last_ds_text (length
+        // pre-validated by validate_last_ds_value), so too-long is an internal
+        // invariant, not caller input.
+        let last_ds = FixedStr::<LAST_DS_LEN>::new(pdp.last_ds)
+            .map_err(|e| Error::InternalInvariant(e.to_string()))?;
+        let prep = PdpPrep {
+            last_ds,
+            scratch: *pdp.scratch,
+        };
+        write_section(
+            buf,
+            layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN,
+            PdpPrep::ENCODED_LEN,
+            |w| prep.write_to(w),
+        )?;
+    }
+
+    for (idx, cdp) in patch.cdp_preps.iter().enumerate() {
+        let prep = CdpPrep {
+            scratch: *cdp.scratch,
+        };
+        write_section(
+            buf,
+            layout.cdp_prep_off + idx * CdpPrep::ENCODED_LEN,
+            CdpPrep::ENCODED_LEN,
+            |w| prep.write_to(w),
+        )?;
+    }
+
+    for (j, &cur_row) in patch.rra_ptrs.iter().enumerate() {
+        let ptr = RraPtr { cur_row };
+        write_section(
+            buf,
+            layout.rra_ptr_off + j * RraPtr::ENCODED_LEN,
+            RraPtr::ENCODED_LEN,
+            |w| ptr.write_to(w),
+        )?;
+    }
+
+    let mut rra_data_base = layout.data_off;
+    let mut rra_bases = Vec::with_capacity(rra_rows.len());
+    for &row_cnt in rra_rows {
+        rra_bases.push(rra_data_base);
+        rra_data_base += row_cnt as usize * ds_cnt * DOUBLE_SIZE;
+    }
+    for run in patch.ring_runs {
+        let row_cnt = rra_rows[run.rra_idx];
+        for k in 0..run.steps {
+            let row = (run.first_row + k) % row_cnt;
+            for (ds_idx, &(primary, secondary)) in run.values.iter().enumerate() {
+                let value = if k == 0 { primary } else { secondary };
+                let off = rra_bases[run.rra_idx] + (row as usize * ds_cnt + ds_idx) * DOUBLE_SIZE;
+                buf[off..off + DOUBLE_SIZE].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2117,6 +2259,220 @@ mod tests {
         let file = sample_file(&p, &rows);
         let mut w = AlignedWriter::new(Vec::new());
         let err = file.write_to(&mut w).unwrap_err();
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn patch_file_writes_changed_sections_and_ring_rows() {
+        let rows = [4u64, 3];
+        let mut p = build_parts(2, 2, &rows);
+        // A stale usec must be reset to zero by the patch, not preserved.
+        p.live.last_up_usec = 999;
+        let file = sample_file(&p, &rows);
+        let layout = file.layout().unwrap();
+        let mut w = AlignedWriter::new(Vec::new());
+        file.write_to(&mut w).unwrap();
+        let mut buf = w.into_inner();
+        let before = buf.clone();
+
+        let mut pdp0 = [0.0; PAR_COUNT];
+        for (k, v) in pdp0.iter_mut().enumerate() {
+            *v = (k + 1) as f64;
+        }
+        pdp0[PDP_UNKN_SEC_CNT] = 5.0;
+        pdp0[PDP_VAL] = 42.0;
+        let mut pdp1 = [0.0; PAR_COUNT];
+        for (k, v) in pdp1.iter_mut().enumerate() {
+            *v = (k + 10) as f64;
+        }
+        pdp1[PDP_VAL] = -7.5;
+        let pdp_preps = [
+            PdpPrepPatch {
+                last_ds: "42",
+                scratch: &pdp0,
+            },
+            PdpPrepPatch {
+                last_ds: "U",
+                scratch: &pdp1,
+            },
+        ];
+        let cdp_scratch: Vec<[f64; PAR_COUNT]> = (0..4)
+            .map(|i| {
+                let mut scratch = [0.0; PAR_COUNT];
+                for (k, v) in scratch.iter_mut().enumerate() {
+                    *v = (i * 100 + k) as f64;
+                }
+                scratch
+            })
+            .collect();
+        let cdp_preps: Vec<CdpPrepPatch<'_>> = cdp_scratch
+            .iter()
+            .map(|scratch| CdpPrepPatch { scratch })
+            .collect();
+        let ring_runs = [
+            RingRunPatch {
+                rra_idx: 0,
+                first_row: 2,
+                steps: 3,
+                values: &[(1.0, 2.0), (10.0, 20.0)],
+            },
+            RingRunPatch {
+                rra_idx: 1,
+                first_row: 1,
+                steps: 2,
+                values: &[(3.0, 4.0), (30.0, 40.0)],
+            },
+        ];
+        let patch = FilePatch {
+            last_up: 1_700_000_010,
+            pdp_preps: &pdp_preps,
+            cdp_preps: &cdp_preps,
+            rra_ptrs: &[2, 1],
+            ring_runs: &ring_runs,
+        };
+        patch_file_image(&mut buf, &layout, 2, &rows, &patch).unwrap();
+
+        // Everything before live_head (magic and definitions) is unchanged.
+        assert_eq!(
+            &buf[..layout.live_head_off],
+            &before[..layout.live_head_off]
+        );
+        let live = LiveHead::decode(
+            &buf[layout.live_head_off..layout.live_head_off + LiveHead::ENCODED_LEN],
+        )
+        .unwrap();
+        assert_eq!(live.last_up, 1_700_000_010);
+        assert_eq!(live.last_up_usec, 0);
+
+        for (i, (want_last_ds, want_scratch)) in
+            [("42", &pdp0), ("U", &pdp1)].into_iter().enumerate()
+        {
+            let off = layout.pdp_prep_off + i * PdpPrep::ENCODED_LEN;
+            let back = PdpPrep::decode(&buf[off..off + PdpPrep::ENCODED_LEN]).unwrap();
+            assert_eq!(back.last_ds.as_str(), Some(want_last_ds));
+            assert_eq!(back.scratch, *want_scratch);
+        }
+        for (i, want) in cdp_scratch.iter().enumerate() {
+            let off = layout.cdp_prep_off + i * CdpPrep::ENCODED_LEN;
+            let back = CdpPrep::decode(&buf[off..off + CdpPrep::ENCODED_LEN]).unwrap();
+            assert_eq!(back.scratch, *want);
+        }
+        for (j, want) in [2u64, 1].into_iter().enumerate() {
+            let off = layout.rra_ptr_off + j * RraPtr::ENCODED_LEN;
+            let back = RraPtr::decode(&buf[off..off + RraPtr::ENCODED_LEN]).unwrap();
+            assert_eq!(back.cur_row, want);
+        }
+
+        let bases = [layout.data_off, layout.data_off + 4 * 2 * DOUBLE_SIZE];
+        let cell = |base: usize, row: usize, ds_idx: usize| -> f64 {
+            let off = base + (row * 2 + ds_idx) * DOUBLE_SIZE;
+            f64::from_le_bytes(buf[off..off + DOUBLE_SIZE].try_into().unwrap())
+        };
+        // RRA 0: rows 2, 3, 0 (wrap); first row primary, others secondary.
+        assert_eq!(cell(bases[0], 2, 0), 1.0);
+        assert_eq!(cell(bases[0], 2, 1), 10.0);
+        assert_eq!(cell(bases[0], 3, 0), 2.0);
+        assert_eq!(cell(bases[0], 3, 1), 20.0);
+        assert_eq!(cell(bases[0], 0, 0), 2.0);
+        assert_eq!(cell(bases[0], 0, 1), 20.0);
+        assert_eq!(
+            cell(bases[0], 1, 0).to_bits(),
+            NAN_UNKNOWN.to_bits(),
+            "untouched row must keep its original bytes"
+        );
+        // RRA 1 starts after RRA 0's `row_cnt * ds_cnt` doubles.
+        assert_eq!(cell(bases[1], 1, 0), 3.0);
+        assert_eq!(cell(bases[1], 1, 1), 30.0);
+        assert_eq!(cell(bases[1], 2, 0), 4.0);
+        assert_eq!(cell(bases[1], 2, 1), 40.0);
+        assert_eq!(cell(bases[1], 0, 0).to_bits(), NAN_UNKNOWN.to_bits());
+    }
+
+    #[test]
+    fn patch_file_rejects_too_long_last_ds() {
+        let rows = [2u64];
+        let p = build_parts(1, 1, &rows);
+        let file = sample_file(&p, &rows);
+        let layout = file.layout().unwrap();
+        let mut w = AlignedWriter::new(Vec::new());
+        file.write_to(&mut w).unwrap();
+        let mut buf = w.into_inner();
+        let too_long = "x".repeat(31);
+        let scratch = [0.0; PAR_COUNT];
+        let pdp_preps = [PdpPrepPatch {
+            last_ds: &too_long,
+            scratch: &scratch,
+        }];
+        let patch = FilePatch {
+            last_up: 1_700_000_010,
+            pdp_preps: &pdp_preps,
+            cdp_preps: &[],
+            rra_ptrs: &[],
+            ring_runs: &[],
+        };
+        let err = patch_file_image(&mut buf, &layout, 1, &rows, &patch).unwrap_err();
+        assert!(
+            matches!(err, Error::InternalInvariant(ref m) if m.contains("string too long")),
+            "got {err:?}"
+        );
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn patch_file_propagates_native_range_errors_on_32_bit() {
+        let rows = [2u64];
+        let p = build_parts(1, 1, &rows);
+        let file = sample_file(&p, &rows);
+        let layout = file.layout().unwrap();
+        let mut w = AlignedWriter::new(Vec::new());
+        file.write_to(&mut w).unwrap();
+        let mut buf = w.into_inner();
+        let scratch = [0.0; PAR_COUNT];
+        let bad_pdp_scratch = {
+            let mut s = scratch;
+            s[PDP_UNKN_SEC_CNT] = 4294967296.0; // 2^32
+            s
+        };
+        let bad_cdp_scratch = {
+            let mut s = scratch;
+            s[CDP_UNKN_PDP_CNT] = 4294967296.0; // 2^32
+            s
+        };
+        let good_pdp_preps = [PdpPrepPatch {
+            last_ds: "",
+            scratch: &scratch,
+        }];
+        let bad_pdp_preps = [PdpPrepPatch {
+            last_ds: "",
+            scratch: &bad_pdp_scratch,
+        }];
+        let good_cdp_preps = [CdpPrepPatch { scratch: &scratch }];
+        let bad_cdp_preps = [CdpPrepPatch {
+            scratch: &bad_cdp_scratch,
+        }];
+        let mut patch = FilePatch {
+            last_up: i64::MAX,
+            pdp_preps: &good_pdp_preps,
+            cdp_preps: &good_cdp_preps,
+            rra_ptrs: &[0],
+            ring_runs: &[],
+        };
+        let err = patch_file_image(&mut buf, &layout, 1, &rows, &patch).unwrap_err();
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
+
+        patch.last_up = 1_700_000_000;
+        patch.pdp_preps = &bad_pdp_preps;
+        let err = patch_file_image(&mut buf, &layout, 1, &rows, &patch).unwrap_err();
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
+
+        patch.pdp_preps = &good_pdp_preps;
+        patch.cdp_preps = &bad_cdp_preps;
+        let err = patch_file_image(&mut buf, &layout, 1, &rows, &patch).unwrap_err();
+        assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
+
+        patch.cdp_preps = &good_cdp_preps;
+        patch.rra_ptrs = &[u64::MAX];
+        let err = patch_file_image(&mut buf, &layout, 1, &rows, &patch).unwrap_err();
         assert!(matches!(err, Error::InternalInvariant(_)), "got {err:?}");
     }
 
