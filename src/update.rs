@@ -22,6 +22,7 @@ use std::path::Path;
 
 use crate::api::{DsType, Timestamp, UpdateValue};
 use crate::atomic::write_bytes_atomic;
+use crate::compute::ComputeProgram;
 use crate::error::Error;
 use crate::format::{
     self, CdpPrep, FixedStr, PdpPrep, RraPtr, DOUBLE_SIZE, LAST_DS_LEN, ULONG_SIZE,
@@ -195,14 +196,32 @@ pub(crate) fn plan_update(
         )));
     }
 
-    // A COMPUTE data source read from a file must carry its RPN expression.
+    // Compile each COMPUTE program once for the whole update: every step
+    // batch below evaluates the same validated program. A COMPUTE data source
+    // read from a file must carry its program; a compile failure means the
+    // file state was built without validation (InternalInvariant).
+    let mut compute_programs: Vec<Option<ComputeProgram>> = Vec::with_capacity(ds_cnt);
+    let mut earlier_names: Vec<&str> = Vec::with_capacity(ds_cnt);
     for ds in &state.ds_defs {
-        if ds.ds_type == DsType::Compute && ds.expression.is_none() {
+        if let Some(expression) = &ds.expression {
+            let program = ComputeProgram::compile(expression, &ds.name, &earlier_names).map_err(
+                |reason| {
+                    Error::InternalInvariant(format!(
+                        "validated COMPUTE program for '{}' is invalid: {reason}",
+                        ds.name
+                    ))
+                },
+            )?;
+            compute_programs.push(Some(program));
+        } else if ds.ds_type == DsType::Compute {
             return Err(Error::CorruptFile(format!(
                 "COMPUTE data source '{}' has no expression",
                 ds.name
             )));
+        } else {
+            compute_programs.push(None);
         }
+        earlier_names.push(ds.name.as_str());
     }
 
     let step = state.pdp_step;
@@ -302,10 +321,9 @@ pub(crate) fn plan_update(
                         step,
                         open_pdp_new[i],
                     );
-                    let t = if let Some(expression) = &state.ds_defs[i].expression {
-                        pdp::compute_pdp(expression, &state.ds_defs, &pdp_temp)?
-                    } else {
-                        t
+                    let t = match &compute_programs[i] {
+                        Some(program) => program.evaluate(&pdp_temp),
+                        None => t,
                     };
                     pdp_temp.push(t);
                     pdp_preps[i] = st;
@@ -340,10 +358,9 @@ pub(crate) fn plan_update(
                 step,
                 pdp_new[i],
             );
-            let t = if let Some(expression) = &state.ds_defs[i].expression {
-                pdp::compute_pdp(expression, &state.ds_defs, &pdp_temp)?
-            } else {
-                t
+            let t = match &compute_programs[i] {
+                Some(program) => program.evaluate(&pdp_temp),
+                None => t,
             };
             pdp_temp.push(t);
             pdp_preps[i] = st;
@@ -604,7 +621,9 @@ pub fn update(path: &Path, ts: Timestamp, values: &[UpdateValue]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, MAX_FILE_SIZE};
+    use crate::api::{
+        ComputeExpression, ConsolidationFunction, CreateSpec, DataSourceSpec, DsType, MAX_FILE_SIZE,
+    };
     use crate::atomic::testkit::{open_real_then_inject, TempDir};
     use crate::atomic::{temp_path_for, write_bytes_atomic_with};
     use crate::format::{CDP_UNKN_PDP_CNT, CDP_VAL};
@@ -740,6 +759,20 @@ mod tests {
         let err = plan_update(&st, &res, &[]).unwrap_err();
         assert!(
             matches!(err, Error::CorruptFile(ref m) if m.contains("no expression")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn plan_update_rejects_unvalidated_compute_program() {
+        let mut st = minimal_state();
+        st.ds_defs[0].ds_type = DsType::Compute;
+        st.ds_defs[0].expression = Some(vec![ComputeExpression::Add]);
+        let res = resolved(1010, 10, 10);
+        let err = plan_update(&st, &res, &[]).unwrap_err();
+        assert!(
+            matches!(err, Error::InternalInvariant(ref m)
+                if m.contains("validated COMPUTE program for 'v' is invalid")),
             "got {err:?}"
         );
     }

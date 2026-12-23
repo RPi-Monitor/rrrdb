@@ -275,7 +275,7 @@ fn push_operand(
     program.push(token);
 }
 
-/// Generates a structurally valid 1..=19 instruction RPN program leaving one
+/// Generates a structurally valid 1..=19 instruction COMPUTE program leaving one
 /// stack value, so reference validation is reached instead of stack rejection.
 fn random_valid_expression(
     rng: &mut Rng,
@@ -329,7 +329,10 @@ fn random_valid_expression(
         program.push(ComputeExpression::If);
         depth -= 2;
     }
-    assert_eq!(depth, 1, "valid RPN generator must leave one value");
+    assert_eq!(
+        depth, 1,
+        "valid COMPUTE program generator must leave one value"
+    );
     program
 }
 

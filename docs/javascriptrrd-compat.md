@@ -76,12 +76,12 @@ RRDtool DS types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
 because the RPi-Monitor 2.13 perimeter uses only `GAUGE` and `DERIVE`.
 
 One reader artefact follows from that: for `COMPUTE`, the `par` union holds
-the RPN expression instead of heartbeat/min/max. `RRDDS.getMin()` and
-`getMax()` still read the doubles at fixed offsets `ds_def + 48` and
-`ds_def + 56` (`par[1]`/`par[2]`), which overlap the RPN node bytes. The
-reader therefore returns the double reinterpretation of those bytes rather
-than `NaN` (for the short expressions in `p51_compute_ds`, its `getDoubleAt`
-sees a zero exponent and returns `0.0`). The crate's file is correct
+the COMPUTE program's RPN nodes instead of heartbeat/min/max.
+`RRDDS.getMin()` and `getMax()` still read the doubles at fixed offsets
+`ds_def + 48` and `ds_def + 56` (`par[1]`/`par[2]`), which overlap the RPN node
+bytes. The reader therefore returns the double reinterpretation of those
+bytes rather than `NaN` (for the short COMPUTE programs in `p51_compute_ds`,
+its `getDoubleAt` sees a zero exponent and returns `0.0`). The crate's file is correct
 (`rrdtool fetch` matches every ring element); only these two metadata
 accessors expose that non-bound value.
 

@@ -19,7 +19,7 @@
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
 //!   `DCOUNTER`, `COMPUTE`), with oracle-verified semantics in
 //!   `docs/ds-types.md` and differential proof against RRDtool 1.11.0
-//!   (ADR-0003). `COMPUTE` uses a typed RPN expression over earlier DS PDPs
+//!   (ADR-0003). `COMPUTE` uses a typed COMPUTE program over earlier DS PDPs
 //!   and takes no update value.
 //! - **Consolidation functions**: `AVERAGE`, `MIN`, `MAX` and `LAST`
 //!   ([`ConsolidationFunction`]).
@@ -52,10 +52,10 @@
 //! or `COUNTER` value must be a finite integer whose signed decimal form fits
 //! in 29 characters, while `DCOUNTER` and `DDERIVE` values may be fractional
 //! or non-finite with a canonical decimal form fitting in 29 characters.
-//! `COMPUTE` is built with [`DataSourceSpec::compute`]: 1..=19 typed RPN
-//! instructions, `i16` constants, references only to earlier data sources
-//! (on-disk index at most `i16::MAX`), leaving one value on the RPN stack; it
-//! has no heartbeat or bounds.
+//! `COMPUTE` is built with [`DataSourceSpec::compute`]: a COMPUTE program of
+//! 1..=19 typed instructions, `i16` constants, references only to earlier
+//! data sources (on-disk index at most `i16::MAX`), leaving one value on the
+//! program stack; it has no heartbeat or bounds.
 //! `Timestamp::Now` uses whole seconds (sub-second updates are not in the
 //! supported perimeter). A non-positive `Timestamp::At(t)` on `create`
 //! behaves like `Timestamp::Now`, matching the oracle CLI.
@@ -198,6 +198,7 @@ compile_error!(
 
 pub mod api;
 mod atomic;
+mod compute;
 pub mod error;
 mod format;
 mod pdp;
@@ -500,8 +501,8 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
     }
 
     let mut ds_defs = Vec::with_capacity(ds_cnt);
-    let mut ds_indices = std::collections::HashMap::new();
-    for (ds_idx, ds) in spec.data_sources.iter().enumerate() {
+    let mut earlier: Vec<&str> = Vec::with_capacity(ds_cnt);
+    for ds in &spec.data_sources {
         // `None` bounds are stored as the oracle's NaN pattern (`U`).
         let mut def = DsDef::new(
             ds.name(),
@@ -513,38 +514,18 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
         // P64 A16/CA-4: internal invariant — validate() already checked the
         // DS name length/charset; reaching this means validate() was bypassed.
         .map_err(|e| Error::InternalInvariant(e.to_string()))?;
-        if let Some(program) = ds.expression() {
-            let mut rpn = Vec::with_capacity(program.len());
-            for node in program {
-                let (op, value) = match node {
-                    ComputeExpression::DataSource(name) => {
-                        let index = ds_indices.get(name.as_str()).copied().ok_or_else(|| {
-                            Error::InternalInvariant(format!(
-                                "validated COMPUTE source '{name}' disappeared"
-                            ))
-                        })?;
-                        (
-                            1,
-                            i16::try_from(index).map_err(|_| {
-                                Error::InternalInvariant("COMPUTE DS index exceeds i16".into())
-                            })?,
-                        )
-                    }
-                    ComputeExpression::Constant(value) => (0, *value),
-                    ComputeExpression::Add => (8, 0),
-                    ComputeExpression::Subtract => (10, 0),
-                    ComputeExpression::Multiply => (11, 0),
-                    ComputeExpression::Divide => (12, 0),
-                    ComputeExpression::GreaterThan => (22, 0),
-                    ComputeExpression::If => (25, 0),
-                    ComputeExpression::IsUnknown => (31, 0),
-                };
-                rpn.push(format::RpnNode { op, value });
-            }
-            def = def.with_rpn(rpn);
+        if let Some(expression) = ds.expression() {
+            let program = compute::ComputeProgram::compile(expression, ds.name(), &earlier)
+                .map_err(|reason| {
+                    Error::InternalInvariant(format!(
+                        "validated COMPUTE program for '{}' is invalid: {reason}",
+                        ds.name()
+                    ))
+                })?;
+            def = def.with_rpn(program.encode());
         }
         ds_defs.push(def);
-        ds_indices.insert(ds.name(), ds_idx);
+        earlier.push(ds.name());
     }
     let mut rra_defs = Vec::with_capacity(rra_cnt);
     for rra in &spec.archives {
@@ -953,7 +934,8 @@ mod tests {
         ));
         assert!(matches!(
             build_image(&missing, 0, &[0]),
-            Err(Error::InternalInvariant(message)) if message.contains("source 'missing' disappeared")
+            Err(Error::InternalInvariant(message))
+                if message.contains("unavailable data source 'missing'")
         ));
 
         let mut too_many = minimal_spec(&path);
@@ -976,7 +958,8 @@ mod tests {
         ));
         assert!(matches!(
             build_image(&too_many, 0, &[0]),
-            Err(Error::InternalInvariant(message)) if message.contains("DS index exceeds i16")
+            Err(Error::InternalInvariant(message))
+                if message.contains("on-disk DS index range")
         ));
     }
 

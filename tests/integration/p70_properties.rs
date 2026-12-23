@@ -821,7 +821,7 @@ fn prop_dderive_fractional_signed_differences() {
     assert!(negative > 0, "campaign produced no negative DDERIVE rates");
 }
 
-/// Evaluates a typed COMPUTE RPN program over two input PDPs (the model is
+/// Evaluates a typed COMPUTE program over two input PDPs (the model is
 /// independent of the crate's internal evaluator).
 fn model_compute(program: &[ComputeExpression], a: f64, b: f64) -> f64 {
     let mut stack: Vec<f64> = Vec::new();
@@ -879,7 +879,7 @@ fn model_compute(program: &[ComputeExpression], a: f64, b: f64) -> f64 {
     stack.pop().unwrap()
 }
 
-/// Generates a random valid typed RPN program over `a` and `b`, 1..=19
+/// Generates a random valid typed COMPUTE program over `a` and `b`, 1..=19
 /// instructions, ending with exactly one stack value.
 fn gen_compute_program(rng: &mut Rng) -> Vec<ComputeExpression> {
     let target = rng.range(1, 19) as usize;
@@ -939,11 +939,11 @@ fn gen_compute_program(rng: &mut Rng) -> Vec<ComputeExpression> {
     program
 }
 
-/// Property 12: a COMPUTE DS stores the evaluation of its random valid RPN
-/// program over the earlier input DS PDPs of the same update, including
+/// Property 12: a COMPUTE DS stores the evaluation of its random valid
+/// COMPUTE program over the earlier input DS PDPs of the same update, including
 /// unknown propagation and all supported operators.
 #[test]
-fn prop_compute_program_matches_typed_rpn_evaluation() {
+fn prop_compute_program_matches_model_evaluation() {
     use std::collections::HashSet;
 
     let dir = temp_dir("p70_compute", "cases");
@@ -1025,7 +1025,7 @@ fn prop_compute_program_matches_typed_rpn_evaluation() {
     assert_eq!(
         ops_seen.len(),
         9,
-        "campaign did not cover every RPN instruction: {ops_seen:?}"
+        "campaign did not cover every COMPUTE program instruction: {ops_seen:?}"
     );
 }
 

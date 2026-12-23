@@ -31,6 +31,11 @@ The rule that converts successive updates of a **data source** into **PDPs**
 (`GAUGE`, `DERIVE`, ...).
 _Avoid_: metric kind.
 
+**COMPUTE program**:
+The ordered instructions attached to a `COMPUTE` **data source** that derive
+its **PDPs** from the **PDPs** of earlier **data sources**.
+_Avoid_: expression, formula, cdef.
+
 **Primary data point (PDP)**:
 The value of one **data source** for one step interval, computed from the
 updates received in that interval.

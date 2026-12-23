@@ -240,8 +240,8 @@ non-finite canonical readings (`dcounter_nonfinite_readings_match_oracle`),
 and partial-step/multi-step time-jump updates
 (`dcounter_partial_steps_and_time_jump_match_oracle`).
 
-`COMPUTE` compares the stored RPN expression and updated/fetched values with
-RRDtool for `+`, `-`, `*`, `/`, `UN`, `GT` and `IF`. It also checks unknown
+`COMPUTE` compares the stored COMPUTE program's RPN encoding and
+updated/fetched values with RRDtool for `+`, `-`, `*`, `/`, `UN`, `GT` and `IF`. It also checks unknown
 propagation, zero/equal comparisons, named references, partial-step JKammler
 splits, an operand's heartbeat-forced `U`, and multi-step time jumps
 (`compute_operators_and_unknown_propagation_match_oracle`,

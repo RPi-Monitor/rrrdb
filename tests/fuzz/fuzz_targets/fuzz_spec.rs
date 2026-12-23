@@ -2,7 +2,7 @@
 //! bytes must return a structured `Error` or `Ok`, never panic. Validation is
 //! pure (no filesystem access), so the path is a dummy. The generator covers
 //! every DS type, including COMPUTE data sources with both invalid and
-//! structurally valid RPN programs over earlier data sources.
+//! structurally valid COMPUTE programs over earlier data sources.
 
 #![no_main]
 
@@ -57,7 +57,7 @@ fn push_operand(
     program.push(token);
 }
 
-/// Generates a structurally valid 1..=19 instruction RPN program leaving one
+/// Generates a structurally valid 1..=19 instruction COMPUTE program leaving one
 /// stack value, so reference validation is reached instead of stack rejection.
 fn valid_expression(
     c: &mut common::Cursor<'_>,
@@ -111,7 +111,7 @@ fn valid_expression(
         program.push(ComputeExpression::If);
         depth -= 2;
     }
-    debug_assert_eq!(depth, 1, "valid RPN generator must leave one value");
+    debug_assert_eq!(depth, 1, "valid COMPUTE program generator must leave one value");
     program
 }
 
