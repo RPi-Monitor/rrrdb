@@ -106,7 +106,7 @@ containers.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on a pinned environment
 (`ubuntu-24.04`, actions pinned by SHA) inside a prebuilt CI image
-(`ghcr.io/xavierberger/rrrdb/ci:latest`). The image is defined in
+(`ghcr.io/rpi-monitor/rrrdb/ci:latest`). The image is defined in
 `docker/ci/Dockerfile` and contains `rrdtool`, `nodejs`, `python3`, the
 32-bit link files, both pinned Rust toolchains, `cargo-llvm-cov` and
 `cargo-mutants`.

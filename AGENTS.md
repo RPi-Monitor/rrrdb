@@ -100,7 +100,7 @@ The branch protection rule on `main` (created, becomes active when the repo beco
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues (`XavierBerger/rrrdb`). See `docs/agents/issue-tracker.md`.
+Issues and specs live in GitHub Issues (`RPi-Monitor/rrrdb`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
