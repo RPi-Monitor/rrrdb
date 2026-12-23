@@ -18,8 +18,11 @@
 
 use std::path::Path;
 
-use crate::common::{case_seed, create_det, minimal_spec, temp_dir, Rng};
-use rrrdb::{update, CreateSpec, DataSourceSpec, DsType, RrdState, Timestamp, UpdateValue};
+use crate::common::{case_seed, create_det, temp_dir, Rng, CFS, INPUT_DS_TYPES};
+use rrrdb::{
+    update, ArchiveSpec, ComputeExpression, ConsolidationFunction, CreateSpec, DataSourceSpec,
+    Error, RrdState, Timestamp, UpdateValue,
+};
 
 /// Number of generated cases per property.
 const CASES: u64 = 300;
@@ -67,10 +70,71 @@ fn assert_reader_contract(state: &RrdState, input_len: usize) {
     assert_eq!(state.layout.total_len, input_len);
 }
 
-/// Bytes of a small valid RRD file written through the public API.
+/// Small valid RRD spec with every DS type: one input DS per type plus one
+/// COMPUTE DS over the first and third inputs (mirrors the fuzz harness base
+/// image).
+fn all_types_spec(path: &Path) -> CreateSpec {
+    let mut data_sources: Vec<DataSourceSpec> = INPUT_DS_TYPES
+        .iter()
+        .enumerate()
+        .map(|(i, &ds_type)| DataSourceSpec::input(format!("ds{i}"), ds_type, 600, None, None))
+        .collect();
+    data_sources.push(DataSourceSpec::compute(
+        "sum",
+        vec![
+            ComputeExpression::DataSource("ds0".into()),
+            ComputeExpression::DataSource("ds2".into()),
+            ComputeExpression::Add,
+        ],
+    ));
+    CreateSpec {
+        path: path.to_path_buf(),
+        start: Timestamp::At(10),
+        step: 10,
+        data_sources,
+        archives: vec![ArchiveSpec {
+            cf: ConsolidationFunction::Average,
+            xff: 0.5,
+            pdp_per_cdp: 1,
+            rows: 10,
+        }],
+        overwrite: false,
+    }
+}
+
+/// Bytes of a small valid RRD file (all DS types) written through the public
+/// API.
 fn valid_image(path: &Path) -> Vec<u8> {
-    create_det(&minimal_spec(path)).unwrap();
+    create_det(&all_types_spec(path)).unwrap();
     std::fs::read(path).unwrap()
+}
+
+/// Asserts that one `update` call either failed with the file byte-identical
+/// (atomicity, ADR-018/ADR-0018) or succeeded and left a file that still
+/// satisfies the reader contract. Returns whether the update succeeded.
+fn assert_update_atomic_or_valid(
+    path: &Path,
+    before: &[u8],
+    result: Result<(), Error>,
+    ctx: &str,
+) -> bool {
+    match result {
+        Err(_) => {
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                before,
+                "{ctx}: file modified by a failed update"
+            );
+            false
+        }
+        Ok(()) => {
+            let state = RrdState::open(path).unwrap_or_else(|e| {
+                panic!("{ctx}: file no longer parses after a successful update: {e}")
+            });
+            assert_reader_contract(&state, std::fs::metadata(path).unwrap().len() as usize);
+            true
+        }
+    }
 }
 
 #[test]
@@ -116,88 +180,267 @@ fn fuzz_update_on_mutated_file_is_atomic_or_keeps_valid_file() {
         } else {
             Timestamp::Now
         };
-        let values = match rng.below(3) {
-            0 => vec![UpdateValue::Unknown],
-            1 => vec![UpdateValue::Value(rng.next_u64() as f64)],
-            _ => vec![UpdateValue::Value(f64::from_bits(rng.next_u64()))],
+        // One value per input (non-COMPUTE) DS, mirroring the fuzz target.
+        let values: Vec<UpdateValue> = (0..INPUT_DS_TYPES.len())
+            .map(|_| match rng.below(4) {
+                0 => UpdateValue::Unknown,
+                1 => UpdateValue::Value(rng.below(1000) as f64),
+                2 => UpdateValue::Value(rng.next_u64() as f64),
+                _ => UpdateValue::Value(f64::from_bits(rng.next_u64())),
+            })
+            .collect();
+        // Sometimes submit a wrong-length vector to exercise that rejection
+        // path as the fuzz target does.
+        let submitted: &[UpdateValue] = if rng.below(4) == 0 {
+            &values[..1]
+        } else {
+            &values
         };
 
-        match update(&path, ts, &values) {
-            // ADR-018/ADR-0018: a failed update leaves the file byte-identical.
-            Err(_) => assert_eq!(
-                std::fs::read(&path).unwrap(),
-                img,
-                "case {case}: file modified by a failed update"
-            ),
-            // A successful update must leave a file that still parses.
-            Ok(()) => {
-                let state = RrdState::open(&path).unwrap_or_else(|e| {
-                    panic!("case {case}: file no longer parses after a successful update: {e}")
-                });
-                assert_reader_contract(&state, std::fs::metadata(&path).unwrap().len() as usize);
-            }
-        }
+        let result = update(&path, ts, submitted);
+        assert_update_atomic_or_valid(&path, &img, result, &format!("case {case}"));
     }
 }
 
 #[test]
+fn fuzz_update_all_types_valid_file_keeps_contract() {
+    let dir = temp_dir("p71", "update_valid");
+    let base = valid_image(&dir.path().join("base.rrd"));
+    let mut succeeded = 0u64;
+    for case in 0..CASES {
+        let mut rng = Rng::new(case_seed(BASE_SEED, 7, case));
+        let path = dir.path().join(format!("case_{case}.rrd"));
+        std::fs::write(&path, &base).unwrap();
+        let ts = Timestamp::At(10 + rng.range(1, 500) as i64 * 10);
+        let values: Vec<UpdateValue> = (0..INPUT_DS_TYPES.len())
+            .map(|_| {
+                if rng.below(5) == 0 {
+                    UpdateValue::Unknown
+                } else {
+                    match rng.below(4) {
+                        0 => UpdateValue::Value(rng.below(10_000) as f64),
+                        1 => UpdateValue::Value(rng.below(10_000) as f64 / 4.0),
+                        2 => UpdateValue::Value(-(rng.below(10_000) as f64)),
+                        _ => UpdateValue::Value(f64::from_bits(rng.next_u64())),
+                    }
+                }
+            })
+            .collect();
+        let result = update(&path, ts, &values);
+        if assert_update_atomic_or_valid(&path, &base, result, &format!("case {case}")) {
+            succeeded += 1;
+        }
+    }
+    assert!(
+        succeeded > 0,
+        "valid all-types updates never succeeded in the campaign"
+    );
+}
+
+/// Characters accepted by the data source name rule (`[A-Za-z0-9_-]`).
+const NAME_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+
+/// Builds a mostly valid data source name; one in ten exceeds
+/// `DS_NAME_MAX_LEN` to keep the length-rejection path exercised.
+fn random_name(rng: &mut Rng) -> String {
+    let len = if rng.below(10) == 0 {
+        rng.range(20, 27) as usize
+    } else {
+        rng.range(1, 19) as usize
+    };
+    (0..len)
+        .map(|_| NAME_CHARS[rng.below(NAME_CHARS.len() as u64) as usize] as char)
+        .collect()
+}
+
+/// Pushes one constant or data-source operand: either an earlier DS or an
+/// unavailable name, so both reference branches are exercised.
+fn push_operand(
+    rng: &mut Rng,
+    data_sources: &[DataSourceSpec],
+    program: &mut Vec<ComputeExpression>,
+) {
+    let token = match rng.below(4) {
+        0 => ComputeExpression::Constant(rng.next_u64() as i16),
+        1 | 2 => {
+            if data_sources.is_empty() {
+                ComputeExpression::DataSource(format!("p{}", rng.below(4)))
+            } else {
+                let idx = rng.below(data_sources.len() as u64) as usize;
+                ComputeExpression::DataSource(data_sources[idx].name().to_string())
+            }
+        }
+        _ => ComputeExpression::DataSource(format!("missing{}", rng.below(4))),
+    };
+    program.push(token);
+}
+
+/// Generates a structurally valid 1..=19 instruction RPN program leaving one
+/// stack value, so reference validation is reached instead of stack rejection.
+fn random_valid_expression(
+    rng: &mut Rng,
+    data_sources: &[DataSourceSpec],
+) -> Vec<ComputeExpression> {
+    let target = rng.range(1, 19) as usize;
+    let mut program = Vec::with_capacity(target);
+    push_operand(rng, data_sources, &mut program);
+    let mut depth = 1usize;
+    while program.len() < target {
+        let remaining = target - program.len();
+        let can_push = remaining > depth;
+        let can_unary = remaining >= depth;
+        let can_binary = depth >= 2 && remaining >= depth - 1;
+        let can_if = depth >= 3 && remaining >= depth - 2;
+        let choices = usize::from(can_push)
+            + usize::from(can_unary)
+            + usize::from(can_binary)
+            + usize::from(can_if);
+        let mut pick = rng.below(choices as u64) as usize;
+        if can_push {
+            if pick == 0 {
+                push_operand(rng, data_sources, &mut program);
+                depth += 1;
+                continue;
+            }
+            pick -= 1;
+        }
+        if can_unary {
+            if pick == 0 {
+                program.push(ComputeExpression::IsUnknown);
+                continue;
+            }
+            pick -= 1;
+        }
+        if can_binary {
+            if pick == 0 {
+                program.push(match rng.below(5) {
+                    0 => ComputeExpression::Add,
+                    1 => ComputeExpression::Subtract,
+                    2 => ComputeExpression::Multiply,
+                    3 => ComputeExpression::Divide,
+                    _ => ComputeExpression::GreaterThan,
+                });
+                depth -= 1;
+                continue;
+            }
+            pick -= 1;
+        }
+        debug_assert!(can_if && pick == 0);
+        program.push(ComputeExpression::If);
+        depth -= 2;
+    }
+    assert_eq!(depth, 1, "valid RPN generator must leave one value");
+    program
+}
+
+/// Generates an arbitrary instruction sequence, usually invalid for the stack.
+fn random_raw_expression(rng: &mut Rng) -> Vec<ComputeExpression> {
+    let len = rng.below(23) as usize;
+    let mut expression = Vec::with_capacity(len);
+    for _ in 0..len {
+        expression.push(match rng.below(9) {
+            0 => ComputeExpression::DataSource(format!("ds{}", rng.below(4))),
+            1 => ComputeExpression::Constant(rng.next_u64() as i16),
+            2 => ComputeExpression::Add,
+            3 => ComputeExpression::Subtract,
+            4 => ComputeExpression::Multiply,
+            5 => ComputeExpression::Divide,
+            6 => ComputeExpression::IsUnknown,
+            7 => ComputeExpression::GreaterThan,
+            _ => ComputeExpression::If,
+        });
+    }
+    expression
+}
+
+#[test]
 fn fuzz_spec_validate_never_panics() {
-    use rrrdb::{ArchiveSpec, ConsolidationFunction};
-    const CFS: [ConsolidationFunction; 4] = [
-        ConsolidationFunction::Average,
-        ConsolidationFunction::Maximum,
-        ConsolidationFunction::Minimum,
-        ConsolidationFunction::Last,
-    ];
+    let mut accepted = 0u64;
     for case in 0..CASES {
         let mut rng = Rng::new(case_seed(BASE_SEED, 4, case));
         let ds_cnt = rng.range(1, 3);
-        let mut data_sources = Vec::with_capacity(ds_cnt as usize);
+        let mut data_sources: Vec<DataSourceSpec> = Vec::with_capacity(ds_cnt as usize);
         for _ in 0..ds_cnt {
-            let name_len = rng.range(1, 24);
-            let name: String = (0..name_len)
-                .map(|_| rng.next_u64() as u8 as char)
-                .collect();
-            let ds_type = if rng.below(2) == 0 {
-                DsType::Gauge
-            } else {
-                DsType::Derive
-            };
-            let opt = |rng: &mut Rng| -> Option<f64> {
-                if rng.below(2) == 0 {
-                    None
+            let name = random_name(&mut rng);
+            if rng.below(4) == 0 {
+                let expression = if rng.below(2) == 0 {
+                    random_raw_expression(&mut rng)
                 } else {
-                    Some(f64::from_bits(rng.next_u64()))
-                }
-            };
-            data_sources.push(DataSourceSpec::Input {
-                name,
-                ds_type,
-                heartbeat: rng.next_u64(),
-                min: opt(&mut rng),
-                max: opt(&mut rng),
-            });
+                    random_valid_expression(&mut rng, &data_sources)
+                };
+                data_sources.push(DataSourceSpec::compute(name, expression));
+            } else {
+                let ds_type = INPUT_DS_TYPES[rng.below(INPUT_DS_TYPES.len() as u64) as usize];
+                let valid_shape = rng.below(2) == 0;
+                let heartbeat = if valid_shape {
+                    rng.range(1, 1_000_000)
+                } else {
+                    rng.next_u64()
+                };
+                let opt = |rng: &mut Rng| -> Option<f64> {
+                    if rng.below(2) == 0 {
+                        None
+                    } else {
+                        Some(f64::from_bits(rng.next_u64()))
+                    }
+                };
+                data_sources.push(DataSourceSpec::Input {
+                    name,
+                    ds_type,
+                    heartbeat,
+                    min: opt(&mut rng),
+                    max: opt(&mut rng),
+                });
+            }
         }
-        let rra_cnt = rng.range(1, 3);
+        let valid_shape = rng.below(2) == 0;
+        let rra_cnt = rng.range(1, 2);
         let archives = (0..rra_cnt)
-            .map(|_| ArchiveSpec {
-                cf: CFS[rng.below(CFS.len() as u64) as usize],
-                xff: f64::from_bits(rng.next_u64()),
-                pdp_per_cdp: rng.next_u64(),
-                rows: rng.next_u64(),
+            .map(|_| {
+                let xff = if valid_shape {
+                    rng.below(1000) as f64 / 1000.0
+                } else {
+                    f64::from_bits(rng.next_u64())
+                };
+                let pdp_per_cdp = if valid_shape {
+                    rng.range(1, 100)
+                } else {
+                    rng.next_u64()
+                };
+                let rows = if valid_shape {
+                    rng.range(1, 100)
+                } else {
+                    rng.next_u64()
+                };
+                ArchiveSpec {
+                    cf: CFS[rng.below(CFS.len() as u64) as usize],
+                    xff,
+                    pdp_per_cdp,
+                    rows,
+                }
             })
             .collect();
+        let (step, start) = if valid_shape {
+            (
+                rng.range(1, 1000),
+                Timestamp::At(rng.range(1, 1_000_000) as i64),
+            )
+        } else {
+            (rng.next_u64(), Timestamp::At(rng.next_u64() as i64))
+        };
         let spec = CreateSpec {
             path: Path::new("/nonexistent/rrrdb_p71_fuzz.rrd").to_path_buf(),
-            start: Timestamp::At(rng.next_u64() as i64),
-            step: rng.next_u64(),
+            start,
+            step,
             data_sources,
             archives,
             overwrite: true,
         };
-        // Must return Ok or a structured error, never panic.
-        let _ = spec.validate();
+        if spec.validate().is_ok() {
+            accepted += 1;
+        }
     }
+    assert!(accepted > 0, "campaign produced no valid generated specs");
 }
 
 #[test]

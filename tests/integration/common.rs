@@ -51,6 +51,25 @@ pub fn temp_dir(prefix: &str, tag: &str) -> TempDir {
 /// on step 10).
 pub const BASE: i64 = 1_699_999_980;
 
+/// Every input (non-COMPUTE) data source type, shared by property and fuzz
+/// replay generators.
+pub const INPUT_DS_TYPES: [DsType; 6] = [
+    DsType::Gauge,
+    DsType::Derive,
+    DsType::Absolute,
+    DsType::Counter,
+    DsType::DCounter,
+    DsType::DDerive,
+];
+
+/// Every consolidation function accepted by the crate.
+pub const CFS: [ConsolidationFunction; 4] = [
+    ConsolidationFunction::Average,
+    ConsolidationFunction::Maximum,
+    ConsolidationFunction::Minimum,
+    ConsolidationFunction::Last,
+];
+
 /// The five RRA families of the RPi-Monitor profiles:
 /// `(pdp_per_cdp, rows)` for each `AVERAGE` archive, `xff = 0.5`.
 pub const RPI_MONITOR_RRAS: [(u64, u64); 5] = [
