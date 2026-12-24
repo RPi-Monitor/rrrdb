@@ -637,6 +637,21 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_if_selects_then_at_stack_depth_above_four() {
+        let expression = [
+            ComputeExpression::Constant(100),
+            ComputeExpression::Constant(200),
+            ComputeExpression::Constant(1),
+            ComputeExpression::Constant(10),
+            ComputeExpression::Constant(20),
+            ComputeExpression::If,
+            ComputeExpression::Add,
+            ComputeExpression::Add,
+        ];
+        assert_eq!(evaluate(&expression, &[]), 310.0);
+    }
+
+    #[test]
     fn evaluate_propagates_unknown_values_and_comparisons() {
         let comparison = [
             ComputeExpression::DataSource("a".into()),
