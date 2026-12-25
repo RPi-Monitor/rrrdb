@@ -74,13 +74,18 @@ Classify the failure from the log:
   `file:line:col: mutation` line (the gate prints the same line after its
   `UNTRIAGED mutant ...:` prefix).
 
-Compare the extracted `file:line` coordinates with `docs/mutation-triage.md`
-at `headSha`, using the same rule as `scripts/check-mutant-triage.sh`: it
-extracts `file:line` (ignoring the column) and accepts the mutant when that
-string occurs as a literal substring anywhere in `docs/mutation-triage.md`
-(`grep -F`). An extracted coordinate missing from that file is untriaged,
-even when the log does not show a gate line (for example after a fatal
-error).
+Compare the extracted mutants with `docs/mutation-triage.md` at `headSha`,
+using the same rule as `scripts/check-mutant-triage.sh`: build the line-stable
+key `(file path, exact mutation description)` from each `file:line:col:
+mutation` line, ignoring line and column. Accept a mutant only when a file
+heading (`###` with the path in backticks) in the `Equivalent mutants` or
+`Timeouts` section has a `Mutation` cell containing that exact description in
+backticks (no substring or prefix matching) and still has `Count` occurrences
+available; earlier lines consume that count, and a `Count` cell covers
+identical occurrences of the same key. An extracted mutant whose key is
+missing or exceeds its recorded count is untriaged, even when the log does not
+show a gate line (for example after a fatal error). Coordinates in prose or
+historical tables do not satisfy a mutant.
 
 For every untriaged mutant, inspect the concerned code and existing tests at
 `headSha` and report:
@@ -92,13 +97,15 @@ For every untriaged mutant, inspect the concerned code and existing tests at
 - concrete proposed correction:
   - real survivor: the test to add/update (test name, assertion, expected
     behaviour);
-  - equivalent candidate: add the entry to `docs/mutation-triage.md` (or
-    update its shifted coordinate when an existing entry already proves the
-    same mutation), with a proof covering every supported width when the
-    mutation is width-dependent; state that equivalent decisions require
-    human approval (`docs/testing-strategy.md` §7);
+  - equivalent candidate: add the entry to `docs/mutation-triage.md` with the
+    exact line-stable key (file heading plus `cargo-mutants` mutation
+    description) and the proof covering every supported width when the
+    mutation is width-dependent, or update the existing entry's `Count` if
+    the same key gained an occurrence; a pure line shift needs no change.
+    State that equivalent decisions require human approval
+    (`docs/testing-strategy.md` §7);
   - timeout: the entry to add to the Timeouts section of
-    `docs/mutation-triage.md` with why it loops;
+    `docs/mutation-triage.md` with the same line-stable key and why it loops;
 - one targeted verification command, for example
   `cargo test <test_name>` followed by
   `cargo mutants --file src/<file>.rs -F '<function-or-coordinate>'`

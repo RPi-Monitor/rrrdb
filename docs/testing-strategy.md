@@ -208,6 +208,18 @@ The rule requires:
 
 ## 7. Mutant triage process
 
+Triage matching is line-stable and exact. The gate
+`scripts/check-mutant-triage.sh` keys each missed or timed-out mutant by its
+file path plus the exact `cargo-mutants` mutation description (the part after
+`file:line:col: `); line and column numbers are ignored, so a source line shift
+does not invalidate an existing entry unless the mutation itself changes.
+Registry entries under `Equivalent mutants` and `Timeouts` in
+[`mutation-triage.md`](mutation-triage.md) must match that key exactly, never
+as a substring or prefix, so one mutation cannot satisfy another. The `Count`
+column records the number of identical occurrences triaged; an extra occurrence
+or an undocumented key fails the gate. Coordinates in prose and historical
+campaign tables are informational only and need no refresh after code moves.
+
 For each surviving mutant:
 
 1. Read the mutation diff.
@@ -217,8 +229,9 @@ For each surviving mutant:
    relevant.
 4. Re-run the normal test and the mutant.
 5. If the mutation is equivalent, document the proof in
-   [`mutation-triage.md`](mutation-triage.md) and get human approval;
-   never reclassify it as equivalent just to pass the threshold.
+   [`mutation-triage.md`](mutation-triage.md) with its line-stable key and get
+   human approval; never reclassify it as equivalent just to pass the
+   threshold.
 
 The goal is zero relevant surviving mutants. A high score obtained through
 unreviewed exclusions does not meet the objective.

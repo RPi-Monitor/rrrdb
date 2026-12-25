@@ -1,6 +1,7 @@
 //! Entry point of the rrrdb crate integration tests.
 
 mod common;
+mod issue51_mutation_triage;
 mod p02_format_skeleton;
 mod p123_coverage_gate;
 mod p31_write_minimal;

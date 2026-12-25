@@ -11,7 +11,7 @@
 #   reports/mutation-i686-full/...         same, for --full
 #
 # Purpose: on the x86_64 mutation host, the two `<<`/`>>` mutants of
-# `read_time_t` (`src/format.rs:446`) are equivalent because TIME_T_SIZE == 8
+# `read_time_t` in `src/format.rs` are equivalent because TIME_T_SIZE == 8
 # (shift == 0; docs/mutation-triage.md); on a 32-bit target (shift == 32) they
 # are killed directly by the unit tests. The scoped run mutates only
 # src/format.rs — the file holding those target-specific equivalents — so its
@@ -68,9 +68,9 @@ case "$rc" in
     *) echo "cargo mutants (i686) failed (rc=$rc)" >&2; exit "$rc" ;;
 esac
 
-# Triage gate (shared with scripts/generate-reports.sh): the file:line of
-# every missed/timed-out mutant must be referenced in
-# docs/mutation-triage.md.
+# Triage gate (shared with scripts/generate-reports.sh): every missed or
+# timed-out mutant must have its line-stable key (file + exact mutation
+# description) recorded in docs/mutation-triage.md.
 bash scripts/check-mutant-triage.sh "$OUT_DIR/mutants.out"
 
 echo "==> OK (i686 campaign)"

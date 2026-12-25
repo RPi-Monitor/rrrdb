@@ -96,8 +96,9 @@ case "$rc" in
     *) echo "cargo mutants failed (rc=$rc)" >&2; exit "$rc" ;;
 esac
 
-# Triage gate (shared with scripts/run-mutants-i686.sh): the file:line of
-# every missed/timed-out mutant must be referenced in docs/mutation-triage.md.
+# Triage gate (shared with scripts/run-mutants-i686.sh): every missed or
+# timed-out mutant must have its line-stable key (file + exact mutation
+# description) recorded in docs/mutation-triage.md.
 bash scripts/check-mutant-triage.sh reports/mutation/mutants.out
 
 echo "==> HTML summary pages"
