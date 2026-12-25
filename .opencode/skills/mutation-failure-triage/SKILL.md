@@ -53,10 +53,21 @@ tree:
 
 ## 3. Analyze each failed mutation job
 
-Fetch failed steps for the job (`gh run view <run-id> --job <job-databaseId>
---log-failed`, or `gh run view <run-id> --log-failed` filtered by job name) and
-strip ANSI escapes when reading (both ESC sequences and the literal `^[[...m`
-caret form emitted by `gh`).
+Fetch the failed job log and run it through the read-only extractor in one
+command:
+
+```sh
+gh run view <run-id> --job <job-databaseId> --log-failed \
+  | python3 scripts/extract-mutation-log.py --ref <headSha>
+```
+
+The helper reads the log from stdin only, strips both real ESC escape sequences
+and the literal `^[[...m` caret form emitted by `gh`, and prints canonical
+`MISSED` / `TIMEOUT` / `UNTRIAGED` lines with coordinate (`file:line:col`),
+mutation and function. It compares every extracted mutant with
+`docs/mutation-triage.md` at `headSha` using `git show` for a local commit or
+read-only `gh api` otherwise; it creates no files and makes no git or GitHub
+state changes. Do not parse the log with ad-hoc regexes.
 
 Classify the failure from the log:
 
@@ -65,27 +76,24 @@ Classify the failure from the log:
   and stop analyzing that job;
 - `cargo mutants failed (rc=...)` or any other fatal error (exit codes other
   than 0/2/3): **non-mutant failure**; quote the fatal error and still report
-  any missed/timeout lines already printed;
-- `MISSED` / `TIMEOUT` lines and/or triage gate output: **mutant failure**.
-  Extract every `MISSED` and `TIMEOUT` line with its coordinate
-  (`file:line:col`), mutation and function, plus every
-  `UNTRIAGED mutant (not referenced in docs/mutation-triage.md): ...` line.
-  cargo-mutants formats each skipped mutant as one
+  any missed/timeout entries already printed;
+- `MISSED` / `TIMEOUT` entries and/or triage gate `UNTRIAGED` entries: **mutant
+  failure**. cargo-mutants formats each skipped mutant as one
   `file:line:col: mutation` line (the gate prints the same line after its
   `UNTRIAGED mutant ...:` prefix).
 
-Compare the extracted mutants with `docs/mutation-triage.md` at `headSha`,
-using the same rule as `scripts/check-mutant-triage.sh`: build the line-stable
-key `(file path, exact mutation description)` from each `file:line:col:
-mutation` line, ignoring line and column. Accept a mutant only when a file
-heading (`###` with the path in backticks) in the `Equivalent mutants` or
-`Timeouts` section has a `Mutation` cell containing that exact description in
-backticks (no substring or prefix matching) and still has `Count` occurrences
-available; earlier lines consume that count, and a `Count` cell covers
-identical occurrences of the same key. An extracted mutant whose key is
-missing or exceeds its recorded count is untriaged, even when the log does not
-show a gate line (for example after a fatal error). Coordinates in prose or
-historical tables do not satisfy a mutant.
+Registry comparison (`--ref <headSha>` in the extractor) uses the same rule as
+`scripts/check-mutant-triage.sh`: build the line-stable key `(file path, exact
+mutation description)` from each `file:line:col: mutation` line, ignoring line
+and column. Accept a mutant only when a file heading (`###` with the path in
+backticks) in the `Equivalent mutants` or `Timeouts` section has a `Mutation`
+cell containing that exact description in backticks (no substring or prefix
+matching) and still has `Count` occurrences available; earlier lines consume
+that count, and a `Count` cell covers identical occurrences of the same key. An
+extracted mutant whose key is missing or exceeds its recorded count is printed
+as `UNTRIAGED`, even when the log does not show a gate line (for example after
+a fatal error). Coordinates in prose or historical tables do not satisfy a
+mutant.
 
 For every untriaged mutant, inspect the concerned code and existing tests at
 `headSha` and report:
