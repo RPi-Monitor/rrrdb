@@ -18,12 +18,16 @@ the crate with the reference implementation.
 All seven RRDtool DS types (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`,
 `COUNTER`, `DCOUNTER`, `COMPUTE`) are retained. For each type the suite covers
 create, update, read/re-read and comparison of `rrdtool info` and
-`rrdtool fetch`; foreign oracle files for every type (including version `0005`
-for `DCOUNTER`/`DDERIVE`) are read and updated in
-`foreign_oracle_files_are_read_and_updated_for_all_ds_types`. The target
-reader behaviour for all seven types is documented in
-[`docs/javascriptrrd-compat.md`](javascriptrrd-compat.md) and
-[`docs/ds-types.md`](ds-types.md).
+`rrdtool fetch`; `create` writes version `0005` when the file contains
+`DCOUNTER` or `DDERIVE` and `0003` otherwise, matching the oracle. Foreign
+oracle files for every type (including version `0005` for
+`DCOUNTER`/`DDERIVE`) are read and updated in
+`foreign_oracle_files_are_read_and_updated_for_all_ds_types`; legacy/foreign
+version-`0003` files containing `DCOUNTER`/`DDERIVE` are covered by
+`foreign_0003_double_ds_files_are_read_and_updated_like_oracle` (both sides
+accept them and preserve `0003`). The target reader behaviour for all seven
+types is documented in [`docs/javascriptrrd-compat.md`](javascriptrrd-compat.md)
+and [`docs/ds-types.md`](ds-types.md).
 
 ## Protocol
 
@@ -49,11 +53,11 @@ Two fields are non-deterministic or intentionally different and are
 stripped before comparison:
 
 - `filename = ...` (path differs between the two files);
-- `rra[N].cur_row = ...` (see accepted differences below);
-- for `DCOUNTER` and `DDERIVE` scenarios, `rrd_version = ...` (accepted difference
-  #6 below; all other scenarios compare it).
+- `rra[N].cur_row = ...` (see accepted differences below).
 
-Decimal commas (FR locale) are normalized to dots before comparison.
+`rrd_version` is compared exactly: `0005` for files containing `DCOUNTER` or
+`DDERIVE`, `0003` otherwise. Decimal commas (FR locale) are normalized to dots
+before comparison.
 
 ## Mandatory cases
 
@@ -78,6 +82,7 @@ Decimal commas (FR locale) are normalized to dots before comparison.
 | `DDERIVE` fractional and negative differences, non-finite readings, `U`, bounds, heartbeat and unreadable baseline | `dderive_fractional_negative_and_unknown_match_oracle`, `dderive_nonfinite_readings_match_oracle`, `dderive_bounds_and_heartbeat_match_oracle` |
 | `DDERIVE` partial steps and time jump | `dderive_partial_steps_and_time_jump_match_oracle` |
 | `DDERIVE` overlong canonical value rejected by crate | `dderive_overlong_value_rejected_by_crate` |
+| Foreign legacy `0003` files containing `DCOUNTER`/`DDERIVE` | `foreign_0003_double_ds_files_are_read_and_updated_like_oracle` |
 | `ABSOLUTE` first value, decreasing, `U`, bounds and heartbeat | `absolute_first_decreasing_u_and_values_match_oracle`, `absolute_bounds_and_heartbeat_match_oracle` |
 | `ABSOLUTE` partial steps, time jump and non-finite readings | `absolute_partial_steps_and_time_jump_match_oracle`, `absolute_nonfinite_readings_match_oracle` |
 | `COMPUTE` operators, unknown propagation and named references | `compute_operators_and_unknown_propagation_match_oracle`, `compute_named_references_follow_data_source_order` |
@@ -133,21 +138,6 @@ here; each one is an explicit, documented decision (see [`docs/adr/`](adr/)):
    submit canonical decimal tokens. Exact values not representable as `f64`
    are outside the typed API's domain. This is an API expressiveness limit,
    not a behaviour difference for values the API can represent.
-6. **Format version of `DCOUNTER`/`DDERIVE` files**: RRDtool 1.11.0
-   `rrd_create.c` stamps files containing `DCOUNTER` or `DDERIVE` as version
-   `0005`, while the crate writes version `0003` per ADR-0001 and ADR-0002.
-   The binary layout is identical (`rrd_open.c` only branches on versions
-   below `0003` and rejects versions above `0005`): RRDtool reads, updates
-   and fetches crate `0003` `DCOUNTER` and `DDERIVE` files with identical
-   results, and the
-   vendored `javascriptrrd` accepts `0003` but rejects `0005`. The crate
-   accepts foreign `0003` and `0005` files for reading and updating, keeping
-   the original version header on update; the differential `info` comparison
-   strips `rrd_version` for `DCOUNTER` and `DDERIVE` scenarios only, and
-   `foreign_oracle_files_are_read_and_updated_for_all_ds_types` verifies the
-   read/update path on oracle `0005` files. All other header fields and the
-   full data match.
-
 Non-positive `start` is **not** an accepted difference anymore: since P64
 (action D1 impl., REQ-2, decided 2026-12-05), any non-positive `start`
 (`Timestamp::At(t)` with `t <= 0`) behaves as `Timestamp::Now` in `create`,
@@ -252,7 +242,7 @@ invalid stack programs and forward or self references before writing a file.
 
 `ABSOLUTE` mirrors the oracle's `DST_ABSOLUTE` branch (`rate = v / Δt`,
 `pdp_new = v`, no baseline needed so `last_ds` is never read back): the suite
-compares both `rrdtool info` (including `rrd_version = "0003"`) and
+compares both `rrdtool info` (including the exact `rrd_version`) and
 `rrdtool fetch` across first values, decreasing/negative/zero/fractional
 readings and `U` before/after
 (`absolute_first_decreasing_u_and_values_match_oracle`), rate-based min/max

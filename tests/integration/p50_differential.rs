@@ -6,7 +6,8 @@
 //! then the observable results are compared:
 //! - `rrdtool info` on both files, normalized (strip `filename` and the
 //!   non-deterministic `cur_row` — both sides random since ADR-023), with
-//!   locale-independent decimal dots;
+//!   locale-independent decimal dots; `rrd_version` is compared exactly
+//!   (`0003`, or `0005` when the file contains `DCOUNTER`/`DDERIVE`);
 //! - `rrdtool fetch` on both files at each RRA's resolution, parsed into
 //!   (timestamp, values) rows and compared with NaN equality + epsilon;
 //! - rejection parity for invalid inputs.
@@ -533,28 +534,6 @@ fn apply_updates(oracle: &Path, ours: &Path, updates: &[(i64, Vec<String>)]) {
 fn assert_info_eq(oracle: &Path, ours: &Path, ctx: &str) {
     let oi = normalize_info(&rrdtool(&["info", oracle.to_str().unwrap()]));
     let mi = normalize_info(&rrdtool(&["info", ours.to_str().unwrap()]));
-    assert_eq!(
-        oi, mi,
-        "info mismatch ({ctx}):\n--- oracle ---\n{oi}\n--- ours ---\n{mi}"
-    );
-}
-
-/// Compares `rrdtool info` while ignoring `rrd_version`: RRDtool 1.11.0
-/// stamps DCOUNTER/DDERIVE files as version `0005`, while the crate targets
-/// version `0003` (ADR-0001, ADR-0002) with the same on-disk layout. See
-/// accepted difference #6 in `docs/differential-tests.md`.
-fn assert_info_eq_ignoring_version(oracle: &Path, ours: &Path, ctx: &str) {
-    let strip = |s: String| -> String {
-        s.lines()
-            .filter(|line| !line.starts_with("rrd_version ="))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let oi = strip(normalize_info(&rrdtool(&[
-        "info",
-        oracle.to_str().unwrap(),
-    ])));
-    let mi = strip(normalize_info(&rrdtool(&["info", ours.to_str().unwrap()])));
     assert_eq!(
         oi, mi,
         "info mismatch ({ctx}):\n--- oracle ---\n{oi}\n--- ours ---\n{mi}"
@@ -2160,7 +2139,7 @@ fn dcounter_first_update_and_direction_reversals_match_oracle() {
             (BASE + 110, vec!["0".into()]),    // stagnation → 0
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter direction reversals info");
+    assert_info_eq(&oracle, &ours, "dcounter direction reversals info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2195,7 +2174,7 @@ fn dderive_fractional_negative_and_unknown_match_oracle() {
             (BASE + 50, vec!["10.25".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE fractional signed difference");
+    assert_info_eq(&oracle, &ours, "DDERIVE fractional signed difference");
     assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 60, 10, "DDERIVE");
 
     seed_last_ds_pair(&oracle, &ours, "unreadable");
@@ -2240,7 +2219,7 @@ fn dderive_nonfinite_readings_match_oracle() {
             .collect();
         apply_updates(&oracle, &ours, &updates);
         let ctx = format!("dderive nonfinite {values:?}");
-        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_info_eq(&oracle, &ours, &ctx);
         assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
     }
 }
@@ -2300,7 +2279,7 @@ fn dderive_bounds_and_heartbeat_match_oracle() {
             (BASE + 50, vec!["223".into()]),   // rate 1 within bounds
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE bounds info");
+    assert_info_eq(&oracle, &ours, "DDERIVE bounds info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2332,7 +2311,7 @@ fn dderive_bounds_and_heartbeat_match_oracle() {
             (BASE + 101, vec!["50.75".into()]), // elapsed 10 → rate 0.5
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE heartbeat info");
+    assert_info_eq(&oracle, &ours, "DDERIVE heartbeat info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2366,7 +2345,7 @@ fn dderive_partial_steps_and_time_jump_match_oracle() {
             (BASE + 35, vec!["25.25".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE partial info");
+    assert_info_eq(&oracle, &ours, "DDERIVE partial info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2394,7 +2373,7 @@ fn dderive_partial_steps_and_time_jump_match_oracle() {
             (BASE + 100, vec!["200.5".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DDERIVE time jump info");
+    assert_info_eq(&oracle, &ours, "DDERIVE time jump info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2469,7 +2448,7 @@ fn dcounter_above_2_53_and_precision_loss_match_oracle() {
             .collect();
         apply_updates(&oracle, &ours, &updates);
         let ctx = format!("dcounter precision {tag}");
-        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_info_eq(&oracle, &ours, &ctx);
         let end = BASE + 10 * (values.len() as i64 + 1);
         assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, end, 10, &ctx);
     }
@@ -2497,7 +2476,7 @@ fn dcounter_29_char_boundary_matches_oracle() {
             (BASE + 30, vec!["10000000000000000000000000000".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter 29-char info");
+    assert_info_eq(&oracle, &ours, "dcounter 29-char info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2564,7 +2543,7 @@ fn dcounter_interleaved_unknown_matches_oracle() {
             (BASE + 50, vec!["350".into()]),    // rate 5
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter interleaved U info");
+    assert_info_eq(&oracle, &ours, "dcounter interleaved U info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2605,7 +2584,7 @@ fn dcounter_bounds_and_heartbeat_match_oracle() {
             (BASE + 50, vec!["-100".into()]),  // crossing → rate -80 < min → NaN
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter bounds info");
+    assert_info_eq(&oracle, &ours, "dcounter bounds info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2634,7 +2613,7 @@ fn dcounter_bounds_and_heartbeat_match_oracle() {
             (BASE + 50, vec!["300".into()]), // elapsed 10 → rate 5
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter heartbeat info");
+    assert_info_eq(&oracle, &ours, "dcounter heartbeat info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2668,7 +2647,7 @@ fn dcounter_partial_steps_and_time_jump_match_oracle() {
             (BASE + 35, vec!["25.25".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DCOUNTER partial info");
+    assert_info_eq(&oracle, &ours, "DCOUNTER partial info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2696,7 +2675,7 @@ fn dcounter_partial_steps_and_time_jump_match_oracle() {
             (BASE + 100, vec!["200.5".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "DCOUNTER time jump info");
+    assert_info_eq(&oracle, &ours, "DCOUNTER time jump info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2739,7 +2718,7 @@ fn dcounter_seeded_foreign_last_ds_matches_oracle() {
             ],
         );
         let ctx = format!("dcounter seeded last_ds={seed:?}");
-        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_info_eq(&oracle, &ours, &ctx);
         assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 30, 10, &ctx);
     }
 }
@@ -2802,7 +2781,7 @@ fn dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle() {
             (BASE + 30, vec!["20".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter skipped parse on U info");
+    assert_info_eq(&oracle, &ours, "dcounter skipped parse on U info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2831,7 +2810,7 @@ fn dcounter_unparseable_last_ds_skipped_on_u_and_heartbeat_matches_oracle() {
             (BASE + 50, vec!["20".into()]),
         ],
     );
-    assert_info_eq_ignoring_version(&oracle, &ours, "dcounter skipped parse on heartbeat info");
+    assert_info_eq(&oracle, &ours, "dcounter skipped parse on heartbeat info");
     assert_fetch_eq(
         &oracle,
         &ours,
@@ -2867,7 +2846,7 @@ fn dcounter_nonfinite_readings_match_oracle() {
             .collect();
         apply_updates(&oracle, &ours, &updates);
         let ctx = format!("dcounter nonfinite {values:?}");
-        assert_info_eq_ignoring_version(&oracle, &ours, &ctx);
+        assert_info_eq(&oracle, &ours, &ctx);
         assert_fetch_eq(&oracle, &ours, "AVERAGE", BASE, BASE + 40, 10, &ctx);
     }
 }
@@ -3116,6 +3095,10 @@ fn absolute_nonfinite_readings_match_oracle() {
 /// `rrrdb::update` with the same observable result as `rrdtool update`. The
 /// starting file is copied so both update paths begin from identical bytes
 /// (including `cur_row`), and the version header is preserved.
+///
+/// A separate test below covers legacy/foreign version-`0003` files that
+/// contain `DCOUNTER` or `DDERIVE`, which RRDtool 1.11.0 also accepts and
+/// keeps at `0003`.
 #[test]
 fn foreign_oracle_files_are_read_and_updated_for_all_ds_types() {
     struct Case {
@@ -3299,5 +3282,88 @@ fn foreign_oracle_files_are_read_and_updated_for_all_ds_types() {
             case.tag
         );
         assert_eq!(RrdState::open(&ours).unwrap().last_up, end);
+    }
+}
+
+/// Legacy/foreign files stamped `0003` even though they contain `DCOUNTER`
+/// or `DDERIVE` are accepted by RRDtool 1.11.0 and by the crate on read and
+/// update, and both preserve the `0003` header. `create` itself always writes
+/// `0005` for these types.
+#[test]
+fn foreign_0003_double_ds_files_are_read_and_updated_like_oracle() {
+    type DoubleDsCase<'a> = (&'a str, &'a str, DsType, &'a [(i64, &'a str)]);
+    let cases: &[DoubleDsCase<'_>] = &[
+        (
+            "dderive",
+            "DS:dd:DDERIVE:600:U:U",
+            DsType::DDerive,
+            &[(10, "1.5"), (20, "2.25"), (30, "U"), (40, "3.75")],
+        ),
+        (
+            "dcounter",
+            "DS:dc:DCOUNTER:600:U:U",
+            DsType::DCounter,
+            &[(10, "10.5"), (20, "12.25"), (30, "-5"), (40, "-4.5")],
+        ),
+    ];
+
+    for &(tag, ds_def, ds_type, updates) in cases {
+        let dir = temp_dir("p50", &format!("foreign_0003_{tag}"));
+        let source = dir.path().join("source.rrd");
+        rrdtool(&[
+            "create",
+            source.to_str().unwrap(),
+            "--step",
+            "10",
+            "--start",
+            &BASE.to_string(),
+            ds_def,
+            "RRA:AVERAGE:0.5:1:100",
+        ]);
+        let source_bytes = std::fs::read(&source).unwrap();
+        assert_eq!(
+            &source_bytes[4..9],
+            b"0005\0",
+            "{tag}: oracle create stamps DCOUNTER/DDERIVE files as 0005"
+        );
+        let mut legacy = source_bytes;
+        legacy[4..9].copy_from_slice(b"0003\0");
+
+        let oracle = dir.path().join("oracle_updated.rrd");
+        let ours = dir.path().join("crate_updated.rrd");
+        std::fs::write(&oracle, &legacy).unwrap();
+        std::fs::write(&ours, &legacy).unwrap();
+
+        let state = RrdState::open(&ours).unwrap();
+        assert_eq!(state.ds_defs[0].ds_type, ds_type, "{tag}: read DS type");
+
+        let mut end = BASE;
+        for &(offset, value) in updates {
+            let ts = BASE + offset;
+            end = ts;
+            rrdtool(&["update", oracle.to_str().unwrap(), &format!("{ts}:{value}")]);
+            update(&ours, Timestamp::At(ts), &[parse_update_value(value)]).unwrap();
+        }
+
+        assert_info_eq(&oracle, &ours, &format!("legacy {tag} info"));
+        assert_fetch_eq(
+            &oracle,
+            &ours,
+            "AVERAGE",
+            BASE,
+            end + 20,
+            10,
+            &format!("legacy {tag} fetch"),
+        );
+        assert_eq!(
+            &std::fs::read(&oracle).unwrap()[4..9],
+            b"0003\0",
+            "{tag}: oracle preserves legacy 0003"
+        );
+        assert_eq!(
+            &std::fs::read(&ours).unwrap()[4..9],
+            b"0003\0",
+            "{tag}: crate preserves legacy 0003"
+        );
     }
 }

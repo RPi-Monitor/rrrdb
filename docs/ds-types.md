@@ -149,14 +149,12 @@ stack. Holt-Winters CFs are out of scope (see below).
 - **Min/max bounds**: apply to the computed rate.
 - **`U` handling**: same as `DERIVE` — breaks the baseline chain.
 - **Storage**: `dst[20]` = `"DCOUNTER"`. `last_ds` stores the previous
-  reading as a decimal string (can contain a decimal point). RRDtool 1.11.0
-  `create` stamps files containing `DCOUNTER` or `DDERIVE` as format version
-  `0005`, while the binary layout is identical to version `0003`; the crate
-  writes `0003` (ADR-0001, ADR-0002), which RRDtool 1.11.0 reads, updates
-  and fetches identically, and which `javascriptrrd` accepts (`0005` is not
-  accepted by the vendored reader). Foreign `0005` files are accepted by
-  `RrdState::open`/`from_bytes` and `update`; the version header is
-  preserved on update.
+  reading as a decimal string (can contain a decimal point). Files containing
+  `DCOUNTER` or `DDERIVE` are stamped version `0005` by RRDtool 1.11.0 and by
+  the crate (ADR-0001, ADR-0002); the binary layout is identical to version
+  `0003`. The vendored `javascriptrrd` accepts `0003` but rejects `0005`.
+  Read and update accept both `0003` and `0005` files (including legacy
+  `0003` files containing these types), preserving the version header.
 
 ### `COMPUTE`
 
@@ -198,6 +196,11 @@ dst[20]     — type name (NUL-padded): "GAUGE", "DERIVE", "ABSOLUTE",
 par[10]     — unival union (80 bytes on 64-bit, 40 on 32-bit)
 ```
 
+Format version: RRDtool 1.11.0 and the crate stamp a file as `0005` when it
+contains at least one `DCOUNTER` or `DDERIVE` data source, and as `0003`
+otherwise. Both versions share the layout below. Read and update accept
+either version and preserve the existing header.
+
 For non-COMPUTE types, `par` holds:
 - `par[0]` (as `unsigned long`): heartbeat
 - `par[2]`, `par[3]` (as doubles): min, max
@@ -220,10 +223,11 @@ The `pdp_prep` section per DS holds:
 The vendored `javascriptrrd` (`tests/fixtures/javascriptrrd/rrdFile.js`):
 
 - **DS type**: `RRDDS.prototype.getType()` returns the `dst[20]` string
-  as-is. It does **not** validate, filter, or reject any DS type — all
-  seven types are exposed to the caller. P51 runs the full reader path over
-  crate-produced files for every type, with each ring element matching
-  `rrdtool fetch` (`docs/javascriptrrd-compat.md`).
+  as-is. It does **not** validate, filter, or reject any DS type. P51 runs
+  the full reader path over crate-produced `0003` files for `GAUGE`,
+  `DERIVE`, `ABSOLUTE`, `COUNTER` and `COMPUTE`, with each ring element
+  matching `rrdtool fetch`, and asserts explicit rejection of `0005` files
+  containing `DCOUNTER` or `DDERIVE` (`docs/javascriptrrd-compat.md`).
 - **COMPUTE min/max**: `getMin()`/`getMax()` read `par[1]`/`par[2]` at fixed
   offsets (`ds_def + 48`/`+ 56`). For `COMPUTE` those bytes hold RPN nodes,
   so the reader returns their double reinterpretation (zero-exponent bytes
@@ -234,9 +238,10 @@ The vendored `javascriptrrd` (`tests/fixtures/javascriptrrd/rrdFile.js`):
   behaviour is at the moment undefined."* Holt-Winters CFs
   (`HWPREDICT`, `SEASONAL`, `DEVPREDICT`, `FAILURES`, etc.) fall into
   this undefined category.
-- **Implication**: `javascriptrrd` can read files containing any DS type
-  (it exposes the type string and the stored CDP values), but the
-  RPi-Monitor templates only use `GAUGE` and `DERIVE`.
+- **Implication**: for `0003` files `javascriptrrd` exposes any DS type
+  string and the stored CDP values; files containing `DCOUNTER` or `DDERIVE`
+  are stamped `0005` and rejected by its version check. The RPi-Monitor
+  templates only use `GAUGE` and `DERIVE`, which remain on `0003`.
 
 ## Holt-Winters CFs — out of scope
 

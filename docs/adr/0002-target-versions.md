@@ -1,3 +1,3 @@
 # Target versions
 
-The crate targets RRD format version `0003`, the `javascriptrrd` reader embedded in RPi-Monitor 2.13, and RRDtool 1.11.0 (Debian `librrds-perl` build) as the test oracle. No compatibility is promised with other readers or RRDtool versions.
+The crate targets RRD format versions `0003` and `0005` (same on-disk layout), RRDtool 1.11.0 (Debian `librrds-perl` build) as the test oracle, and the `javascriptrrd` reader embedded in RPi-Monitor 2.13 for `0003` files, including the RPi-Monitor `GAUGE`/`DERIVE` perimeter. `create` writes `0005` when the file contains at least one `DCOUNTER` or `DDERIVE`, otherwise `0003`; foreign `0003` and `0005` files are accepted by read/update and their version header is preserved, matching the oracle. The vendored `javascriptrrd` accepts only versions `0001`/`0003`/`0004`, so `DCOUNTER`/`DDERIVE` files are outside its compatibility perimeter. No compatibility is promised with other readers or RRDtool versions.

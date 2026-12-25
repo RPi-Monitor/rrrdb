@@ -1,9 +1,11 @@
 # Rust Round Robin DataBase - rrrdb
 
-Native Rust library that creates and updates RRD files in the standard `0003`
-format. On the supported perimeter, a file produced by `rrrdb` cannot be
-distinguished from one produced by RRDtool 1.11.0 by the same operations;
-accepted differences are documented in [`docs/differential-tests.md`](docs/differential-tests.md).
+Native Rust library that creates and updates RRD files in the standard
+`0003` format (or `0005` when a file contains `DCOUNTER` or `DDERIVE`,
+matching RRDtool 1.11.0). On the supported perimeter, a file produced by
+`rrrdb` cannot be distinguished from one produced by RRDtool 1.11.0 by the
+same operations; accepted differences are documented in
+[`docs/differential-tests.md`](docs/differential-tests.md).
 The crate supports the `GAUGE`, `DERIVE`, `ABSOLUTE`, `COUNTER`, `DCOUNTER`,
 `DDERIVE` and `COMPUTE` data source types (ADR-0003).
 
@@ -57,11 +59,14 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
 
 ## Supported perimeter
 
-- **Format**: writes standard RRD binary version `0003`, readable by RRDtool
-  1.11.0 and the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
-  Foreign `0003` and `0005` files are accepted for reading and updating; the
-  version header is preserved by `update` (`0005` is RRDtool's
-  `DCOUNTER`/`DDERIVE` stamp with the identical layout).
+- **Format**: writes standard RRD binary version `0003`, or `0005` when at
+  least one DS is `DCOUNTER` or `DDERIVE` (identical layout, matching RRDtool
+  1.11.0). Files are readable by RRDtool 1.11.0; `0003` files are also
+  readable by the `javascriptrrd` reader of RPi-Monitor 2.13 (ADR-0001/0002).
+  The vendored `javascriptrrd` rejects `0005`, so `DCOUNTER`/`DDERIVE` are
+  outside its compatibility perimeter. Foreign `0003` and `0005` files are
+  accepted for reading and updating; the version header is preserved by
+  `update`.
 - **Data source types**: all seven RRDtool types (`GAUGE`, `DERIVE`,
   `ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`) are supported for
   create, read, update and re-read, with oracle-verified semantics and
@@ -117,6 +122,8 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   [`docs/testing-strategy.md`](docs/testing-strategy.md) and
   [`docs/run-tests.md`](docs/run-tests.md).
 - Architecture decisions: [`docs/adr/`](docs/adr/).
+- v0.1 final human review package:
+  [`docs/v0.1-review.md`](docs/v0.1-review.md).
 
 ## Development
 

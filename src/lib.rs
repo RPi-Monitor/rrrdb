@@ -1,20 +1,22 @@
 //! # rrrdb — native Rust crate compatible with the RRDtool file format
 //!
 //! `rrrdb` creates and updates RRD files in the standard binary format
-//! version `0003`. On the supported perimeter, a file produced by this crate
-//! cannot be distinguished from one produced by RRDtool 1.11.0 by the same
-//! operations; accepted differences are documented in
-//! `docs/differential-tests.md`. The crate is a pure library: std-only, no
-//! FFI, no runtime `rrdtool` call, and 100 % safe Rust.
+//! (`0003`, or `0005` when a file contains `DCOUNTER` or `DDERIVE`). On the
+//! supported perimeter, a file produced by this crate cannot be distinguished
+//! from one produced by RRDtool 1.11.0 by the same operations; accepted
+//! differences are documented in `docs/differential-tests.md`. The crate is a
+//! pure library: std-only, no FFI, no runtime `rrdtool` call, and 100 % safe
+//! Rust.
 //!
 //! ## Supported perimeter
 //!
-//! - **Format**: writes standard RRD version `0003` and reads/updates foreign
-//!   `0003` and `0005` files (RRDtool stamps `DCOUNTER`/`DDERIVE` files as
-//!   `0005` with the identical layout), as read by RRDtool 1.11.0 (test
-//!   oracle) and the `javascriptrrd` reader embedded in RPi-Monitor 2.13
-//!   (ADR-0001, ADR-0002). Other format versions and big-endian hosts are
-//!   rejected (big-endian at compile time).
+//! - **Format**: writes standard RRD version `0003`, or `0005` when at least
+//!   one data source is `DCOUNTER` or `DDERIVE` (same on-disk layout, matching
+//!   RRDtool 1.11.0), and reads/updates both versions. Files are readable by
+//!   RRDtool 1.11.0 (test oracle); `0003` files are also readable by the
+//!   `javascriptrrd` reader embedded in RPi-Monitor 2.13, which rejects
+//!   `0005` (ADR-0001, ADR-0002). Other format versions and big-endian hosts
+//!   are rejected (big-endian at compile time).
 //! - **Data source types**: all seven RRDtool types are supported through
 //!   [`DsType`] (`GAUGE`, `DERIVE`, `ABSOLUTE`, `DDERIVE`, `COUNTER`,
 //!   `DCOUNTER`, `COMPUTE`), with oracle-verified semantics in
@@ -232,7 +234,9 @@ use format::{
     NAN_UNKNOWN,
 };
 
-/// Creates a new RRD file (version `0003`) from a specification (P32).
+/// Creates a new RRD file (version `0003`, or `0005` when at least one data
+/// source is `DCOUNTER` or `DDERIVE`, matching RRDtool 1.11.0) from a
+/// specification (P32).
 ///
 /// The spec is validated first; when `spec.overwrite` is `false`, an
 /// already-existing target (including a symlink) is rejected with
@@ -450,6 +454,7 @@ fn draw_cur_rows(rows: &[u64]) -> Vec<u64> {
 /// Owned RRD file image built from a `CreateSpec`.
 #[derive(Debug)]
 struct FileImage {
+    version: [u8; 5],
     head: StatHead,
     ds_defs: Vec<DsDef>,
     rra_defs: Vec<RraDef>,
@@ -464,6 +469,7 @@ impl FileImage {
     /// Borrowed view of this image, as expected by [`RrdFile::write_to`].
     fn rrd_file(&self) -> RrdFile<'_> {
         RrdFile {
+            version: self.version,
             head: self.head.clone(),
             ds_defs: &self.ds_defs,
             rra_defs: &self.rra_defs,
@@ -490,6 +496,15 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
     debug_assert!(!spec.archives.is_empty());
     let ds_cnt = spec.data_sources.len();
     let rra_cnt = spec.archives.len();
+    let version = if spec
+        .data_sources
+        .iter()
+        .any(|ds| matches!(ds.ds_type(), DsType::DCounter | DsType::DDerive))
+    {
+        format::RRD_VERSION_0005
+    } else {
+        format::RRD_VERSION
+    };
     let rows: Vec<u64> = spec.archives.iter().map(|r| r.rows).collect();
     if format::compute_layout(ds_cnt as u64, rra_cnt as u64, &rows).is_none() {
         // P64 A16/CA-4: internal invariant — CreateSpec::validate() already
@@ -558,6 +573,7 @@ fn build_image(spec: &CreateSpec, last_up: i64, cur_rows: &[u64]) -> Result<File
         }
     }
     Ok(FileImage {
+        version,
         head: StatHead {
             ds_cnt: ds_cnt as u64,
             rra_cnt: rra_cnt as u64,
@@ -642,6 +658,59 @@ mod tests {
         let cookie_off = format::align_up(9usize, format::DOUBLE_ALIGN);
         let cookie = f64::from_le_bytes(bytes[cookie_off..cookie_off + 8].try_into().unwrap());
         assert_eq!(cookie, format::FLOAT_COOKIE);
+    }
+
+    #[test]
+    fn created_file_version_is_0005_for_double_ds_and_0003_otherwise() {
+        let dir = test_dir("version_selection");
+        for (i, ds_type) in [
+            DsType::Gauge,
+            DsType::Derive,
+            DsType::Absolute,
+            DsType::DDerive,
+            DsType::Counter,
+            DsType::DCounter,
+            DsType::Compute,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("v{i}.rrd"));
+            let mut spec = minimal_spec(&path);
+            if ds_type == DsType::Compute {
+                spec.data_sources = vec![
+                    DataSourceSpec::input("base", DsType::Gauge, 600, None, None),
+                    DataSourceSpec::compute(
+                        "computed",
+                        vec![ComputeExpression::DataSource("base".into())],
+                    ),
+                ];
+            } else {
+                spec.data_sources[0] = DataSourceSpec::input("value", ds_type, 600, None, None);
+            }
+            create_with_cur_row(&spec, &[0]).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let expected = if matches!(ds_type, DsType::DCounter | DsType::DDerive) {
+                b"0005\0"
+            } else {
+                b"0003\0"
+            };
+            assert_eq!(&bytes[4..9], expected, "single DS type {ds_type:?}");
+        }
+
+        let path = dir.path().join("mixed.rrd");
+        let mut spec = minimal_spec(&path);
+        spec.data_sources = vec![
+            DataSourceSpec::input("g", DsType::Gauge, 600, None, None),
+            DataSourceSpec::input("dc", DsType::DCounter, 600, None, None),
+        ];
+        create_with_cur_row(&spec, &[0]).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            &bytes[4..9],
+            b"0005\0",
+            "one double DS among mixed types selects 0005"
+        );
     }
 
     #[test]
