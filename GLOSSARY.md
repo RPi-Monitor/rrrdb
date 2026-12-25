@@ -1,8 +1,9 @@
 # rrrdb
 
 A standalone Rust library that creates and updates RRD files in the standard
-version `0003` format, matching the RRDtool reference behaviour on the supported
-perimeter.
+`0003` format, or `0005` when a file contains `DCOUNTER` or `DDERIVE`, matching
+the RRDtool reference behaviour on the supported perimeter; `update` preserves
+the existing version header.
 
 ## Language
 
@@ -18,8 +19,10 @@ perimeter; accepted differences are documented in `docs/differential-tests.md`.
 _Avoid_: approximate parity.
 
 **RRD file**:
-A binary Round Robin Database file in standard version `0003` format, readable
-by `javascriptrrd` and the **oracle**.
+A binary Round Robin Database file in standard version `0003` format, or version
+`0005` when it contains a `DCOUNTER` or `DDERIVE` **data source** (identical
+layout, matching the **oracle**). Both versions are readable by the **oracle**;
+**`javascriptrrd`** accepts `0003` and rejects `0005`.
 
 **Data source (DS)**:
 A named input in an **RRD file** with a **data source type** and a heartbeat,
@@ -66,4 +69,5 @@ _Avoid_: preset.
 
 **`javascriptrrd`**:
 The JavaScript reader embedded in RPi-Monitor 2.13 that reads raw **RRD files**
-served by the web server; it is a target consumer of the crate.
+served by the web server; it accepts version `0003` files and rejects version
+`0005` files, and is a target consumer of the crate for `0003` files.
