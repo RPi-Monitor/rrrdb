@@ -1,6 +1,6 @@
 # Test environment image for rrrdb, multi-architecture.
 #
-# This image contains ONLY the environment (Debian + rrdtool + Rust):
+# This image contains ONLY the environment (Debian + rrdtool + python3 + Rust):
 # the source code is NOT copied (no COPY) — it is volume-mounted at
 # docker run time, which avoids rebuilding the image on every code change.
 #
@@ -22,6 +22,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         rrdtool \
         nodejs \
+        python3 \
         ca-certificates \
         curl \
         build-essential \

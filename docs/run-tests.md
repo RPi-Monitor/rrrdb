@@ -11,7 +11,7 @@ sudo apt-get install -y rrdtool python3 libc6-dev-i386 lib32gcc-15-dev
 | Package | Why |
 |---|---|
 | `rrdtool` | Test oracle only, used in integration tests — never a runtime dependency of the crate (ADR-0001) |
-| `python3` | Renders the HTML report pages (`scripts/render_reports_html.py`) |
+| `python3` | Renders the HTML report pages (`scripts/render_reports_html.py`) and runs the coverage-gate script (`scripts/check_coverage_gate.py`) for the P123 integration tests |
 | `libc6-dev-i386` | 32-bit C startup files (`Scrt1.o`, `crti.o`, `crtn.o`) and 32-bit `libc`/`libm`/`libpthread`/`libdl`/`librt`/`libutil` link scripts in `/usr/lib32/`, required to link the `i686-unknown-linux-gnu` coverage run on the host (`cc -m32`) |
 | `lib32gcc-15-dev` | 32-bit `libgcc_s.so` (under `/usr/lib/gcc/x86_64-linux-gnu/<ver>/32/`), required by the `-lgcc_s` link flag of the i686 coverage run |
 
@@ -172,7 +172,8 @@ binary layout, which must be validated separately.
 `./run-tests.sh` handles this automatically:
 
 1. **Environment image** (`rrrdb-env:amd64|arm64|armhf`): built once per
-   architecture from `tests/docker/Dockerfile` (Debian + `rrdtool` + Rust),
+   architecture from `tests/docker/Dockerfile` (Debian + `rrdtool` +
+   `python3` + Rust),
    and only when the `Dockerfile` changes. The source code is **not** copied
    into the image.
 2. **Tests**: `docker run --platform <p> -v "$PWD:/rrrdb" rrrdb-env:<tag>` mounts
