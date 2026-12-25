@@ -24,7 +24,9 @@ published as one complete image. It:
    (same filesystem), fsync's it, then `rename(2)`s it over `path`.
 
 The file prefix (magic, version, `float_cookie`) is preserved byte-for-byte:
-updating a foreign version-`0005` file keeps version `0005` on disk.
+updating a `0003` or `0005` file keeps its version on disk, including a
+foreign legacy `0003` file containing `DCOUNTER` or `DDERIVE` (matching
+RRDtool 1.11.0).
 
 Because `rename` is atomic on the same filesystem, the file at `path` is
 **always either the complete previous state or the complete new state —

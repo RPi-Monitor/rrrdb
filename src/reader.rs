@@ -1,9 +1,9 @@
 //! Reading and validating an existing RRD file (P40).
 //!
 //! [`RrdState::open`] loads a file from disk and [`RrdState::from_bytes`]
-//! parses an in-memory image. Both accept version `0003` and foreign version
-//! `0005` files (RRDtool's `DCOUNTER`/`DDERIVE` header; the layout is
-//! identical) and fully validate the structure — magic, version,
+//! parses an in-memory image. Both accept version `0003` and version `0005`
+//! files (RRDtool's `DCOUNTER`/`DDERIVE` header; the layout is identical) and
+//! fully validate the structure — magic, version,
 //! `float_cookie`, section counts, every header structure, DS names
 //! (same rules as `create`), `last_up_usec` range, ring buffer indices and
 //! the exact input length against the computed layout — and reject anything
@@ -184,8 +184,8 @@ impl RrdState {
     /// Returns [`Error::Io`] when the file cannot be read (missing file,
     /// non-regular path such as a directory or a FIFO) and
     /// [`Error::CorruptFile`] when its content is not a valid version-`0003`
-    /// or foreign version-`0005` RRD file (ADR-0002, ADR-0005; version `0005`
-    /// is RRDtool's `DCOUNTER`/`DDERIVE` header with the identical layout),
+    /// or version-`0005` RRD file (ADR-0002, ADR-0005; version `0005` is
+    /// RRDtool's `DCOUNTER`/`DDERIVE` header with the identical layout),
     /// including when it exceeds [`MAX_FILE_SIZE`] bytes (P101 — checked
     /// before reading).
     ///
@@ -240,8 +240,8 @@ impl RrdState {
 
     /// Parses and validates an in-memory RRD file image.
     ///
-    /// The whole structure is checked: magic/version (`0003` or foreign
-    /// `0005`)/`float_cookie`, section counts, every header structure, DS
+    /// The whole structure is checked: magic/version (`0003` or `0005`)/
+    /// `float_cookie`, section counts, every header structure, DS
     /// names (non-empty, at most 19 bytes of `[A-Za-z0-9_-]`, NUL-padded),
     /// `last_up_usec` below one second, ring buffer indices and the exact
     /// input length against the computed layout. Any inconsistency is
@@ -628,6 +628,7 @@ mod tests {
 
     fn encode_file(p: &Parts, rows: &[u64]) -> Vec<u8> {
         let file = RrdFile {
+            version: RRD_VERSION,
             head: p.head.clone(),
             ds_defs: &p.ds,
             rra_defs: &p.rras,

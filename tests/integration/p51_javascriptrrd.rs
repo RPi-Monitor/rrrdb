@@ -7,7 +7,9 @@
 //! reader executed under Node (`tests/harness/read-rrd.js`). The test
 //! asserts the full read path of the reader:
 //! - acceptance: `RRDFile` does not throw (magic, version `0003`,
-//!   `magic_float` endianness/width detection);
+//!   `magic_float` endianness/width detection); rejection with
+//!   `Unsupported RRD version 0005.` is asserted for files containing
+//!   `DCOUNTER` or `DDERIVE`, which the crate stamps `0005` like RRDtool;
 //! - metadata: `min_step`, `last_update`, DS names/types and input-DS
 //!   min/max (for `COMPUTE`, the reader's fixed-offset RPN reinterpretation
 //!   is asserted as the documented accepted difference), RRA
@@ -17,10 +19,13 @@
 //!   the same file (oracle). Ring row `r` (0 = oldest) has timestamp
 //!   `floor(last_up / rra_step) * rra_step - (rows - 1 - r) * rra_step`.
 //!
-//! Scenarios cover the RPi-Monitor perimeter (`GAUGE`, `DERIVE`) and every
-//! other DS type (`ABSOLUTE`, `DDERIVE`, `COUNTER`, `DCOUNTER`, `COMPUTE`),
+//! Acceptance scenarios cover the RPi-Monitor perimeter (`GAUGE`, `DERIVE`)
+//! and every other `0003` DS type (`ABSOLUTE`, `COUNTER`, `COMPUTE`),
 //! proving that the reader ignores `dst` rather than rejecting unknown types
-//! (accepted difference, see `docs/javascriptrrd-compat.md`).
+//! (accepted difference, see `docs/javascriptrrd-compat.md`). Files with
+//! `DDERIVE` or `DCOUNTER` are stamped `0005` by the crate (matching
+//! RRDtool) and explicitly rejected by the vendored reader, which only
+//! accepts versions `0001`/`0003`/`0004`.
 //!
 //! Like P50, this suite shells out to host tools (`node`, `rrdtool`) and is
 //! skipped on the i686 measurement proxy, which has no `rrdtool` binary.
@@ -97,6 +102,26 @@ fn read_with_javascriptrrd(file: &Path) -> JsRead {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     JsRead { map }
+}
+
+/// Runs the vendored `javascriptrrd` reader and asserts that it rejects the
+/// file with the expected error message (version `0005` files).
+fn reject_with_javascriptrrd(file: &Path, expected: &str, ctx: &str) {
+    let out = Command::new("node")
+        .arg(harness_path())
+        .arg(file)
+        .output()
+        .expect("failed to run node (nodejs is required for the P51 tests)");
+    assert!(
+        !out.status.success(),
+        "{ctx}: javascriptrrd unexpectedly accepted {}",
+        file.display()
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(expected),
+        "{ctx}: expected javascriptrrd rejection containing {expected:?}, got {stderr:?}"
+    );
 }
 
 // --- spec builders ---
@@ -398,10 +423,11 @@ fn p51_absolute_ds() {
     check_file(&file, &create_spec, last_up, "absolute");
 }
 
-/// `DDERIVE` DS: fractional readings producing signed double-precision
-/// differences, with unknown updates.
+/// `DDERIVE` DS: the crate stamps the file `0005` like RRDtool, and the
+/// vendored `javascriptrrd` explicitly rejects that version (outside the
+/// RPi-Monitor compatibility perimeter).
 #[test]
-fn p51_dderive_ds() {
+fn p51_dderive_rejected_as_version_0005() {
     let dir = temp_dir("p51", "dderive");
     let file = dir.path().join("dd.rrd");
     let dss = vec![ds_spec("dd", DsType::DDerive, 600, None, None)];
@@ -419,9 +445,18 @@ fn p51_dderive_ds() {
         };
         updates.push((ts, vec![v]));
     }
-    let last_up = apply_updates(&file, &updates);
+    apply_updates(&file, &updates);
 
-    check_file(&file, &create_spec, last_up, "dderive");
+    assert_eq!(
+        &std::fs::read(&file).unwrap()[4..9],
+        b"0005\0",
+        "DDERIVE file must carry version 0005"
+    );
+    reject_with_javascriptrrd(
+        &file,
+        "Unsupported RRD version 0005.",
+        "DDERIVE version 0005",
+    );
 }
 
 /// `COUNTER` DS: integer readings crossing the 32-bit wrap (overflow
@@ -456,10 +491,11 @@ fn p51_counter_ds() {
     check_file(&file, &create_spec, last_up, "counter");
 }
 
-/// `DCOUNTER` DS: fractional signed readings, direction reversal and
-/// unknown updates.
+/// `DCOUNTER` DS: the crate stamps the file `0005` like RRDtool, and the
+/// vendored `javascriptrrd` explicitly rejects that version (outside the
+/// RPi-Monitor compatibility perimeter).
 #[test]
-fn p51_dcounter_ds() {
+fn p51_dcounter_rejected_as_version_0005() {
     let dir = temp_dir("p51", "dcounter");
     let file = dir.path().join("dcnt.rrd");
     let dss = vec![ds_spec("dcnt", DsType::DCounter, 600, None, None)];
@@ -483,9 +519,18 @@ fn p51_dcounter_ds() {
         };
         updates.push((ts, vec![v]));
     }
-    let last_up = apply_updates(&file, &updates);
+    apply_updates(&file, &updates);
 
-    check_file(&file, &create_spec, last_up, "dcounter");
+    assert_eq!(
+        &std::fs::read(&file).unwrap()[4..9],
+        b"0005\0",
+        "DCOUNTER file must carry version 0005"
+    );
+    reject_with_javascriptrrd(
+        &file,
+        "Unsupported RRD version 0005.",
+        "DCOUNTER version 0005",
+    );
 }
 
 /// `COMPUTE` DS (sum and comparison over two input DS): only the input DS

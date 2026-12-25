@@ -118,13 +118,14 @@ normal signed difference. `DDERIVE` always uses the signed double difference
 RRDtool 1.11.0 `rrd_create.c` stamps any file containing `DCOUNTER` or
 `DDERIVE` as format version `0005` (`RRD_VERSION5`); the on-disk layout is
 identical to version `0003` (`rrd_open.c` only branches on versions below
-`0003` and rejects versions above `0005`). The crate writes `0003`
-(ADR-0001, ADR-0002): RRDtool reads, updates and fetches crate `0003`
-`DCOUNTER` and `DDERIVE` files identically, and the vendored `javascriptrrd`
-accepts `0003` but rejects `0005`. The reader accepts both `0003` and foreign
-`0005` files; `update` preserves the version header. Differential tests strip
-`rrd_version` for `DCOUNTER` and `DDERIVE` scenarios (accepted difference #6
-in `docs/differential-tests.md`).
+`0003` and rejects versions above `0005`). The crate's `create` writes `0005`
+when at least one DS is `DCOUNTER` or `DDERIVE`, and `0003` otherwise,
+matching the oracle (ADR-0001, ADR-0002). The vendored `javascriptrrd`
+accepts `0003` but rejects `0005`, so `DCOUNTER`/`DDERIVE` files are outside
+its compatibility perimeter. Read and update accept both `0003` and `0005`
+files (including legacy/foreign `0003` files containing `DCOUNTER` or
+`DDERIVE`), and `update` preserves the version header, matching the oracle.
+Differential tests compare `rrd_version` exactly for all scenarios.
 
 ## Non-positive `start`
 
@@ -140,7 +141,7 @@ uses native C unsigned arithmetic: `last_up % pdp_step`, the boundary
 subtraction and the step index wrap modulo 2^N, then the result is
 reinterpreted as a native signed `long` for `pre_int`. The crate reproduces
 this with native-width `usize` arithmetic, `wrapping_sub` and signed
-reinterpretation (ADR-0020). Differential tests seed foreign files with
+reinterpretation. Differential tests seed foreign files with
 `last_up = -15` and update at `-5` and `+5`; absolute pre-epoch CLI updates
 use at-style calendar expressions (`00:00 01.01.70-5s@42`) with `TZ=UTC`
 because numeric negative CLI timestamps are relative to `now`.

@@ -1,7 +1,7 @@
-//! Private Rust model of the RRD file format, version `0003` (ADR-0002).
-//! Foreign files stamped `0005` by RRDtool for `DCOUNTER`/`DDERIVE` are
-//! accepted on read because their binary layout is identical; the crate still
-//! writes `0003`.
+//! Private Rust model of the RRD file format, versions `0003` and `0005`
+//! (ADR-0002). The binary layout is identical; `create` writes `0005` when the
+//! file contains a `DCOUNTER` or `DDERIVE` data source, matching RRDtool
+//! 1.11.0, and `0003` otherwise. Both versions are accepted on read.
 //!
 //! Layout reference: the `rrdcreate` documentation and the fields actually
 //! read by the target consumer `javascriptrrd`. The format reuses the native C memory layout (ADR-007):
@@ -23,13 +23,12 @@ use crate::error::Error;
 /// RRD file magic (4 bytes: `RRD` + NUL).
 pub const RRD_MAGIC: [u8; 4] = *b"RRD\0";
 
-/// RRD format version written by this crate (ADR-0002): 4 characters + NUL.
+/// Default RRD format version (ADR-0002): 4 characters + NUL.
 pub const RRD_VERSION: [u8; 5] = *b"0003\0";
 
-/// RRDtool 1.11.0 stamps files containing `DCOUNTER` or `DDERIVE` as version
-/// `0005`; the binary layout is identical to `0003` (accepted difference #6
-/// in `docs/differential-tests.md`), so foreign `0005` files are accepted on
-/// read, and `update` preserves the version field without rewriting it.
+/// RRD format version `0005` used by RRDtool 1.11.0 and this crate when a
+/// file contains at least one `DCOUNTER` or `DDERIVE` data source; the binary
+/// layout is identical to `0003`.
 pub(crate) const RRD_VERSION_0005: [u8; 5] = *b"0005\0";
 
 /// RRD format magic float. Readers (rrdtool, javascriptrrd) use it to detect
@@ -508,9 +507,12 @@ impl<'a> AlignedReader<'a> {
 }
 
 /// Writes the file prefix: magic, version and `float_cookie` (with alignment).
-pub(crate) fn write_magic<W: Write>(w: &mut AlignedWriter<W>) -> Result<(), Error> {
+pub(crate) fn write_magic<W: Write>(
+    w: &mut AlignedWriter<W>,
+    version: &[u8; 5],
+) -> Result<(), Error> {
     w.write_bytes(&RRD_MAGIC)?;
-    w.write_bytes(&RRD_VERSION)?;
+    w.write_bytes(version)?;
     w.write_double(FLOAT_COOKIE) // implicit padding before the double
 }
 
@@ -799,7 +801,7 @@ impl RraDef {
     }
 }
 
-/// `live_head` (version `0003`): `last_up` (time_t) + `last_up_usec` (long).
+/// `live_head` (versions `0003`/`0005`): `last_up` (time_t) + `last_up_usec` (long).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveHead {
     /// Timestamp of the last update (seconds).
@@ -1097,6 +1099,8 @@ pub(crate) fn compute_layout(ds_cnt: u64, rra_cnt: u64, rows: &[u64]) -> Option<
 /// buffers (initialized to NaN = unknown). `write_to` serializes it with the
 /// exact C layout computed by [`compute_layout`].
 pub(crate) struct RrdFile<'a> {
+    /// Version field written in the prefix (`RRD_VERSION` or `RRD_VERSION_0005`).
+    pub version: [u8; 5],
     /// `stat_head` body (counts + step).
     pub head: StatHead,
     /// `ds_def[ds_cnt]`.
@@ -1144,7 +1148,7 @@ impl RrdFile<'_> {
             .layout()
             .ok_or_else(|| Error::InternalInvariant("file layout overflows".into()))?;
 
-        write_magic(w)?;
+        write_magic(w, &self.version)?;
         self.head.write_to(w)?;
         for ds in self.ds_defs {
             ds.write_to(w)?;
@@ -1602,7 +1606,7 @@ mod tests {
     #[test]
     fn magic_round_trip_and_expected_bytes() {
         let mut w = AlignedWriter::new(Vec::new());
-        write_magic(&mut w).unwrap();
+        write_magic(&mut w, &RRD_VERSION).unwrap();
         let buf = w.into_inner();
         assert_eq!(&buf[0..4], b"RRD\0");
         assert_eq!(&buf[4..9], b"0003\0");
@@ -1614,6 +1618,18 @@ mod tests {
         let mut r = AlignedReader::new(&buf);
         read_magic(&mut r).unwrap();
         assert_eq!(r.pos(), cookie_off + 8);
+    }
+
+    #[test]
+    fn magic_writes_version_0005_when_requested() {
+        let mut w = AlignedWriter::new(Vec::new());
+        write_magic(&mut w, &RRD_VERSION_0005).unwrap();
+        let buf = w.into_inner();
+        assert_eq!(&buf[0..4], b"RRD\0");
+        assert_eq!(&buf[4..9], b"0005\0");
+        let mut r = AlignedReader::new(&buf);
+        read_magic(&mut r).unwrap();
+        assert_eq!(r.pos(), buf.len());
     }
 
     #[test]
@@ -2014,6 +2030,7 @@ mod tests {
 
     fn sample_file<'a>(p: &'a SampleParts, rows: &'a [u64]) -> RrdFile<'a> {
         RrdFile {
+            version: RRD_VERSION,
             head: p.head.clone(),
             ds_defs: &p.ds,
             rra_defs: &p.rras,
@@ -2155,6 +2172,7 @@ mod tests {
         let mut head = p.head.clone();
         head.ds_cnt = 2; // ds_defs/pdp_preps too short
         let file = RrdFile {
+            version: RRD_VERSION,
             head,
             ds_defs: &p.ds,
             rra_defs: &p.rras,
@@ -2172,6 +2190,7 @@ mod tests {
         let mut head = p.head.clone();
         head.rra_cnt = 3; // rra_defs/rows/ptrs too short
         let file = RrdFile {
+            version: RRD_VERSION,
             head,
             ds_defs: &p.ds,
             rra_defs: &p.rras,
@@ -2193,6 +2212,7 @@ mod tests {
             scratch: [0.0; PAR_COUNT],
         });
         let file = RrdFile {
+            version: RRD_VERSION,
             head: p.head.clone(),
             ds_defs: &p.ds,
             rra_defs: &p.rras,
@@ -2213,6 +2233,7 @@ mod tests {
             scratch: [0.0; PAR_COUNT],
         });
         let file = RrdFile {
+            version: RRD_VERSION,
             head: p.head.clone(),
             ds_defs: &p.ds,
             rra_defs: &p.rras,
@@ -2230,6 +2251,7 @@ mod tests {
         // rra_ptrs shorter than rra_cnt
         let ptrs = &p.ptrs[..1];
         let file = RrdFile {
+            version: RRD_VERSION,
             head: p.head.clone(),
             ds_defs: &p.ds,
             rra_defs: &p.rras,
@@ -2247,6 +2269,7 @@ mod tests {
         // rows shorter than rra_cnt
         let short_rows = &rows[..1];
         let file = RrdFile {
+            version: RRD_VERSION,
             head: p.head.clone(),
             ds_defs: &p.ds,
             rra_defs: &p.rras,

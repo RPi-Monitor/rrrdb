@@ -80,8 +80,8 @@ fn e2e_sequence_of_updates() {
 }
 
 #[test]
-fn e2e_update_foreign_version_0005_preserves_version_and_integrity() {
-    let dir = temp_dir("p45_it", "foreign_0005");
+fn e2e_update_legacy_0003_double_ds_preserves_version_and_integrity() {
+    let dir = temp_dir("p45_it", "legacy_0003");
     let path = dir.path().join("x.rrd");
     let base = 1_700_000_000i64;
     create_det(&spec_single_ds(
@@ -92,7 +92,13 @@ fn e2e_update_foreign_version_0005_preserves_version_and_integrity() {
     ))
     .unwrap();
     let mut bytes = std::fs::read(&path).unwrap();
-    bytes[4..9].copy_from_slice(b"0005\0");
+    assert_eq!(
+        &bytes[4..9],
+        b"0005\0",
+        "create stamps DCOUNTER files as version 0005"
+    );
+    // Simulate a legacy/foreign file stamped 0003 despite its DCOUNTER DS.
+    bytes[4..9].copy_from_slice(b"0003\0");
     std::fs::write(&path, &bytes).unwrap();
 
     let st = RrdState::open(&path).unwrap();
@@ -108,7 +114,7 @@ fn e2e_update_foreign_version_0005_preserves_version_and_integrity() {
     update(&path, Timestamp::At(base + 10), &[UpdateValue::Value(10.0)]).unwrap();
     update(&path, Timestamp::At(base + 20), &[UpdateValue::Value(10.5)]).unwrap();
     let after = std::fs::read(&path).unwrap();
-    assert_eq!(&after[4..9], b"0005\0");
+    assert_eq!(&after[4..9], b"0003\0");
     let st = RrdState::open(&path).unwrap();
     assert_eq!(st.last_up, base + 20);
     assert_eq!(st.pdp_preps[0].last_ds, "10.5");

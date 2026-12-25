@@ -1,9 +1,9 @@
 //! P40 — integration tests for reading and validating an existing RRD file:
 //! `RrdState::open` / `RrdState::from_bytes` must accept files produced by
-//! `create` and foreign version-`0005` files, and reject, with
-//! `Error::CorruptFile`, any file that is not a complete, consistent
-//! version-`0003` or `0005` RRD image (bad magic/version, header truncated
-//! at any boundary, invalid indices, wrong length).
+//! `create` (version `0003` or `0005`) and foreign version-`0005` files, and
+//! reject, with `Error::CorruptFile`, any file that is not a complete,
+//! consistent version-`0003` or `0005` RRD image (bad magic/version, header
+//! truncated at any boundary, invalid indices, wrong length).
 
 use std::path::Path;
 
