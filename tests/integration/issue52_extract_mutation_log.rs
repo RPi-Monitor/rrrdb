@@ -4,6 +4,7 @@
 //! extracted mutants with the triage registry at a git ref without writing.
 
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -25,14 +26,24 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-fn run_extractor(input: &str, args: &[&str], cwd: &Path) -> (i32, String, String) {
-    let mut child = Command::new("python3")
+fn run_extractor_with_env(
+    input: &str,
+    args: &[&str],
+    cwd: &Path,
+    envs: &[(&str, String)],
+) -> (i32, String, String) {
+    let mut command = Command::new("python3");
+    command
         .arg(script_path())
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let mut child = command
         .spawn()
         .expect("python3 must be installed to run the mutation-log helper tests");
     child
@@ -47,6 +58,10 @@ fn run_extractor(input: &str, args: &[&str], cwd: &Path) -> (i32, String, String
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+fn run_extractor(input: &str, args: &[&str], cwd: &Path) -> (i32, String, String) {
+    run_extractor_with_env(input, args, cwd, &[])
 }
 
 fn expected_mixed() -> String {
@@ -271,6 +286,77 @@ TIMEOUT src/pdp.rs:66:11: replace += with *= in strtod_prefix\n"
         std::fs::read_to_string(repo.path().join("docs/mutation-triage.md")).unwrap(),
         both_docs,
         "working-tree registry must remain untouched"
+    );
+}
+
+#[test]
+fn ref_comparison_falls_back_to_read_only_gh_api_for_nonlocal_sha() {
+    let repo = init_repo("ref_remote");
+    let bin = temp_dir("issue52", "gh_stub");
+    let bin_dir = bin.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let args_path = bin.path().join("gh-args.txt");
+    let registry_path = bin.path().join("registry.md");
+    std::fs::write(
+        &registry_path,
+        registry(
+            "",
+            &table("src/pdp.rs", &[("replace += with *= in strtod_prefix", 1)]),
+        ),
+    )
+    .unwrap();
+    let gh_stub = bin_dir.join("gh");
+    std::fs::write(
+        &gh_stub,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$GH_STUB_ARGS_FILE\"\ncat \"$GH_STUB_REGISTRY_FILE\"\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&gh_stub).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&gh_stub, permissions).unwrap();
+
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    let envs = [
+        ("PATH", path),
+        (
+            "GH_STUB_ARGS_FILE",
+            args_path.to_string_lossy().into_owned(),
+        ),
+        (
+            "GH_STUB_REGISTRY_FILE",
+            registry_path.to_string_lossy().into_owned(),
+        ),
+    ];
+    let remote_sha = "0123456789abcdef0123456789abcdef01234567";
+    let input = "\
+MISSED   src/lib.rs:360:26: replace * with + in build_image in 0s build + 0s test\n\
+TIMEOUT  src/pdp.rs:66:11: replace += with *= in strtod_prefix in 0s build + 20s test\n";
+
+    let status_before = git(repo.path(), &["status", "--porcelain"]);
+    let (code, stdout, stderr) =
+        run_extractor_with_env(input, &["--ref", remote_sha], repo.path(), &envs);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "\
+MISSED src/lib.rs:360:26: replace * with + in build_image\n\
+TIMEOUT src/pdp.rs:66:11: replace += with *= in strtod_prefix\n\
+UNTRIAGED src/lib.rs:360:26: replace * with + in build_image\n"
+    );
+
+    let args = std::fs::read_to_string(&args_path).unwrap();
+    assert_eq!(
+        args,
+        format!(
+            "api\nrepos/{{owner}}/{{repo}}/contents/docs/mutation-triage.md?ref={remote_sha}\n-H\nAccept: application/vnd.github.raw+json\n"
+        ),
+        "gh api must be called read-only with the raw content endpoint"
+    );
+    assert_eq!(
+        git(repo.path(), &["status", "--porcelain"]),
+        status_before,
+        "helper must not modify the repository"
     );
 }
 
