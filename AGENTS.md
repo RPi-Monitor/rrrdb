@@ -65,7 +65,6 @@ rrrdb/
 
 - Interaction with the user: French.
 - Code, code comments, error messages, steering documents (`AGENTS.md`, instructions) and reference documentation (`README.md`, `docs/`, `GLOSSARY.md`, `CODING_STANDARDS.md`): English.
-- Prefix shell commands with `rtk` where relevant (e.g. `rtk git status`, `rtk ls`, `rtk grep`, `rtk diff`).
 
 ## 7. ADR before writing
 
