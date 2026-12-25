@@ -117,6 +117,8 @@ rustdoc examples (`cargo doc --open`, checked by `cargo test --doc`).
   [`docs/testing-strategy.md`](docs/testing-strategy.md) and
   [`docs/run-tests.md`](docs/run-tests.md).
 - Architecture decisions: [`docs/adr/`](docs/adr/).
+- v0.1 final human review package:
+  [`docs/v0.1-review.md`](docs/v0.1-review.md).
 
 ## Development
 

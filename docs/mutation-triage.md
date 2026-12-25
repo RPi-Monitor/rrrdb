@@ -84,6 +84,13 @@ the mutation score as killed.
 | 2026-12-22 | COMPUTE coverage follow-up mutations in changed lines of `src/api.rs`, `src/lib.rs`, `src/pdp.rs`, `src/reader.rs`, `src/update.rs` (#17) | 32 | 29 | 0 | 3 | 0 | 29/29 |
 | 2026-12-22 | Targeted `src/pdp.rs` (#18) | 261 | 247 | 7 | 6 | 1 | 254/254 |
 | 2026-12-23 | Full (nightly) | 929 | 856 | 7 | 52 | 14 | 863/863 |
+| 2026-12-24 | Full (nightly) | 952 | 875 | 7 | 56 | 13 | 882/883 raw, 883/883 after `d29629f` |
+| 2026-12-24 | Scoped i686 `src/format.rs` | 220 | 197 | 0 | 22 | 1 | 197/197 |
+
+The 2026-12-24 full campaign had one actionable survivor,
+`src/compute.rs:331:44` (`-` → `/` in `ComputeProgram::evaluate`), killed by
+the test added in `d29629f` (confirmed by a targeted re-run: 1 caught). The
+other 13 missed mutants of that campaign are equivalent and listed above.
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible
