@@ -9,8 +9,8 @@
 # description (the part after `file:line:col: `). Coordinates are ignored, so
 # source line shifts preserve entries; matching is exact, not substring-based.
 # Run from the repository root.
-# Exit code: 0 when every survivor/timeout is triaged, 1 otherwise, 2 on
-# registry/usage errors.
+# Exit code: 0 when every survivor/timeout is triaged, 1 otherwise, 2 on a
+# missing or invalid registry.
 
 set -uo pipefail
 

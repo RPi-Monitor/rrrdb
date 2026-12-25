@@ -146,6 +146,25 @@ fn rejects_description_prefix_collision() {
 }
 
 #[test]
+fn rejects_reported_description_that_prefixes_registered_key() {
+    let docs = registry(
+        &table(
+            "src/rra.rs",
+            &[("replace > with >= in set_bulk_values_extra", 1, "proof")],
+        ),
+        "",
+    );
+    let line = "src/rra.rs:228:23: replace > with >= in set_bulk_values";
+    let dir = write_fixture("reverse_desc_prefix", &docs, &format!("{line}\n"), "");
+    let (code, stderr) = run_gate(dir.path());
+    assert_eq!(
+        code, 1,
+        "reported key that prefixes a registered key must fail, stderr: {stderr}"
+    );
+    assert!(stderr.contains(line), "unexpected stderr: {stderr}");
+}
+
+#[test]
 fn rejects_unknown_mutation_at_documented_line() {
     let key = "replace DsType::is_supported -> bool with true";
     let docs = registry(&table("src/api.rs", &[(key, 1, "equivalent proof")]), "");
@@ -192,7 +211,36 @@ fn accepts_escaped_pipe_in_mutation_description() {
 }
 
 #[test]
-fn repository_registry_parses_without_entries() {
+fn rejects_invalid_registry_with_error_exit() {
+    let docs = "# Mutation triage registry\n\n\
+                ## Equivalent mutants\n\n\
+                ### `src/lib.rs`\n\n\
+                | Mutation | Count | Proof |\n\
+                | :--- | ---: | :--- |\n\
+                | `replace * with + in build_image` | 0 | proof |\n";
+    let dir = write_fixture("invalid_registry", docs, "", "");
+    let (code, stderr) = run_gate(dir.path());
+    assert_eq!(code, 2, "invalid registry must error, stderr: {stderr}");
+    assert!(
+        stderr.contains("invalid registry docs/mutation-triage.md"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn rejects_missing_registry_with_error_exit() {
+    let dir = temp_dir("issue51", "missing_registry");
+    std::fs::create_dir_all(dir.path().join("mutants.out")).unwrap();
+    let (code, stderr) = run_gate(dir.path());
+    assert_eq!(code, 2, "missing registry must error, stderr: {stderr}");
+    assert!(
+        stderr.contains("missing registry docs/mutation-triage.md"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn repository_registry_parses_with_empty_listings() {
     let dir = temp_dir("issue51", "repository");
     let docs_dir = dir.path().join("docs");
     std::fs::create_dir_all(&docs_dir).unwrap();
