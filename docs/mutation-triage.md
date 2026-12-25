@@ -21,14 +21,14 @@ width-dependent.
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/format.rs:466` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, [`testing-strategy.md`](testing-strategy.md) §6). |
-| `src/format.rs:763` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
+| `src/format.rs:465` | `AlignedReader::read_time_t`: `<<` → `>>` and `>>` → `<<` in `((acc << shift) as i64) >> shift` | On the 64-bit mutation target `TIME_T_SIZE == 8`, so `shift = 64 - 8*8 = 0` and both shifts are the identity. The 32-bit path (`shift = 32`) is not equivalent; it is killed directly by the scoped i686 campaign (`scripts/run-mutants-i686.sh`, [`testing-strategy.md`](testing-strategy.md) §6). |
+| `src/format.rs:765` | `RraDef::ENCODED_LEN`: `2 * ULONG_SIZE` → `2 + ULONG_SIZE` | The difference is absorbed by the enclosing `align_up(..., DOUBLE_ALIGN)`: 64-bit `align_up(24+16,8) = align_up(24+10,8) = 40`; 32-bit `align_up(20+8,8) = align_up(20+6,8) = 32`. The constant is identical on both widths. |
 
 ### `src/lib.rs`
 
 | Coordinate | Mutation | Proof |
 | :--- | :--- | :--- |
-| `src/lib.rs:536` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
+| `src/lib.rs:551` | `ds_cnt * rra_cnt` → `ds_cnt + rra_cnt` and → `ds_cnt / rra_cnt` in `build_image` | The value only feeds `Vec::with_capacity`; the real length is fixed by the following `push` loop. No byte, field or error changes. |
 
 ### `src/api.rs`
 
@@ -86,11 +86,18 @@ the mutation score as killed.
 | 2026-12-23 | Full (nightly) | 929 | 856 | 7 | 52 | 14 | 863/863 |
 | 2026-12-24 | Full (nightly) | 952 | 875 | 7 | 56 | 13 | 882/883 raw, 883/883 after `d29629f` |
 | 2026-12-24 | Scoped i686 `src/format.rs` | 220 | 197 | 0 | 22 | 1 | 197/197 |
+| 2026-12-25 | Full (manual, `0fb62d6`) | 952 | 876 | 7 | 56 | 13 | 883/883 |
+| 2026-12-25 | Scoped i686 `src/format.rs` (`0fb62d6`) | 220 | 197 | 0 | 22 | 1 | 197/197 |
 
 The 2026-12-24 full campaign had one actionable survivor,
 `src/compute.rs:331:44` (`-` → `/` in `ComputeProgram::evaluate`), killed by
 the test added in `d29629f` (confirmed by a targeted re-run: 1 caught). The
 other 13 missed mutants of that campaign are equivalent and listed above.
+
+The 2026-12-25 full campaign on `0fb62d6` found only equivalent survivors
+(the same 13 equivalents, with the shifted coordinates above refreshed); its
+7 timeouts are the documented looping mutants. Both 2026-12-25 campaigns
+reach their effective-score ceilings once those coordinates are referenced.
 
 Targeted campaigns and the scoped i686 campaign (`src/format.rs`) are reported
 in the corresponding ticket. The final full campaign before the reproducible
