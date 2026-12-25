@@ -247,3 +247,7 @@ Each completed ticket shows:
   campaign was run (nightly/manual or explicit request);
 - compatibility results if the ticket touches the format or calculations;
 - limits and the human decision still expected.
+
+Volatile test, coverage and mutation counts are read from generated reports
+and test output rather than hard-coded in review or compatibility documents;
+see [`run-tests.md`](run-tests.md#documentation-metrics) for the commands.

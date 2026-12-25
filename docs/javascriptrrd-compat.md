@@ -90,9 +90,9 @@ its `getDoubleAt` sees a zero exponent and returns `0.0`). The crate's file is c
 (`rrdtool fetch` matches every ring element); only these two metadata
 accessors expose that non-bound value.
 
-Latest local run: 8/8 P51 tests pass; full suite 392 unit + 189 integration
-tests and 14 doc tests pass; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D
-warnings` clean.
+The P51 suite runs with `cargo test --test integration p51`. Current test and
+coverage figures are produced by `./scripts/generate-reports.sh`
+([run-tests.md](run-tests.md)); they are not duplicated in this document.
 
 ## Notes and limits
 

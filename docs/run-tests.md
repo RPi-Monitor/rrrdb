@@ -144,6 +144,21 @@ The multi-architecture Docker tests (`./run-tests.sh`) remain local for now.
 The Docker test image itself is pinned: `debian:bookworm` by digest and the
 1.97.1 toolchain (see `tests/docker/Dockerfile`).
 
+## Documentation metrics
+
+Documentation does not hard-code volatile test, coverage or mutation counts
+(number of tests, production lines/branches, campaign scores). The source of
+truth is the generated reports and test output:
+
+- `cargo test` — current test results;
+- `./scripts/generate-reports.sh --coverage-only` — combined x86_64 + i686
+  coverage gate and `reports/coverage/lcov.info`;
+- `./scripts/generate-reports.sh --mutation` — coverage plus the full
+  mutation campaign and `reports/mutation/`.
+
+Historical mutation campaigns are recorded in
+[mutation-triage.md](mutation-triage.md).
+
 ## Local tests (x86_64) by hand
 
 ```sh
