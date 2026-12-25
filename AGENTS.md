@@ -4,7 +4,7 @@ This document describes the repository organization and the rules that apply to 
 
 ## 1. Project
 
-`rrrdb` is a pure Rust library (std-only, no FFI, no `rrdtool` at runtime) that creates and updates RRD files in the standard `0003` format, or `0005` when a file contains `DCOUNTER` or `DDERIVE`, matching RRDtool 1.11.0; `update` preserves the existing version header. Within the supported perimeter, a file produced by `rrrdb` must not be distinguishable from one produced by the RRDtool 1.11.0 oracle by the same operations; accepted differences are documented in `docs/differential-tests.md`. The full Rust port of RPi-Monitor is a separate project that will link `rrrdb` statically; `javascriptrrd` (RPi-Monitor 2.13) is the target consumer of the `0003` files and rejects `0005`.
+`rrrdb` is a pure Rust library (std-only, no FFI, no `rrdtool` at runtime) that creates RRD files in the standard `0003` format, or `0005` when a file contains `DCOUNTER` or `DDERIVE`, matching RRDtool 1.11.0; `update` preserves the existing version header. Within the supported perimeter, a file produced by `rrrdb` must not be distinguishable from one produced by the RRDtool 1.11.0 oracle by the same operations; accepted differences are documented in `docs/differential-tests.md`. The full Rust port of RPi-Monitor is a separate project that will link `rrrdb` statically; `javascriptrrd` (RPi-Monitor 2.13) is the target consumer of the `0003` files and rejects `0005`.
 
 Permanent goals: 100% coverage (lines/regions/branches) and 100% mutation testing on eligible non-equivalent mutants. All RRDtool data source types are supported; supported platforms are Linux x86_64, i686, arm64 and armhf.
 
@@ -92,9 +92,8 @@ All issue work happens on a **dedicated branch**, never directly on `main`:
 4. `git push -u origin feat/issue-N-slug`
 5. Create the PR (`gh pr create --title "..." --body "..."`)
 6. `@code-review` reviews the PR (Standards + Spec axes)
-7. Merge via the PR
-
-Rerun `@code-review` after follow-up commits touching `src/` or format/architecture decisions.
+7. Rerun `@code-review` after follow-up commits touching `src/` or format/architecture decisions
+8. Merge via the PR
 
 The branch protection rule on `main` (created, becomes active when the repo becomes public) will make this step mandatory: PR + required status checks before merge.
 
